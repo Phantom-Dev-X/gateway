@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Studio Index — Local AI Gateway</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Studio Index AI Gateway</h1>
+          <p class="subtitle">Local Failover Router &amp; Visual Key Manager · <code>http://localhost:4000</code></p>
+        </div>
+      </div>
+      <div class="topbar-status" style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-secondary btn-sm" id="mode-toggle-btn" title="Click to switch between Plan Mode and Build Mode">Mode: PLAN</button>
+        <span class="pill pill-muted" id="tokens-saved-pill" title="Estimated tokens saved by Smart Token Saver">Tokens Saved: 0</span>
+        <span class="pill pill-active" id="gateway-status">Gateway Online</span>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="keys">API Keys</button>
+      <button class="tab" data-tab="groups">Intelligence Groups</button>
+      <button class="tab" data-tab="connect">Connect Clients</button>
+    </nav>
+
+    <main>
+      <!-- TAB 1: API KEYS -->
+      <section id="tab-keys" class="tab-panel active">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Add API Key</h2>
+              <p class="muted">Paste any key to auto-detect (<code>AIzaSy</code>, <code>AQ.</code>, <code>gsk_</code>, <code>sk-or-</code>, <code>csk-</code>, <code>ghp_</code>, <code>github_pat_</code>, <code>cfut_</code>) or select Mistral / Codestral / SambaNova manually.</p>
+            </div>
+            <button class="btn btn-secondary" id="open-custom-provider-btn">+ Add Custom Provider</button>
+          </div>
+
+          <form id="add-key-form" class="key-form">
+            <div class="form-row">
+              <div class="field grow-2">
+                <label for="api-key-input">API Key</label>
+                <input id="api-key-input" type="password" placeholder="Paste your API key here..." autocomplete="off" required />
+                <div class="detect-hint" id="detect-hint">Waiting for key paste...</div>
+              </div>
+              <div class="field">
+                <label for="provider-select">Provider</label>
+                <select id="provider-select" required></select>
+              </div>
+              <div class="field" id="account-id-field" style="display:none;">
+                <label for="account-id-input">Cloudflare Account ID</label>
+                <input id="account-id-input" type="text" placeholder="32-char Account ID" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="key-label-input">Label (optional)</label>
+                <input id="key-label-input" type="text" placeholder="e.g. Personal Free Tier" />
+              </div>
+              <div class="field align-end">
+                <button type="submit" class="btn btn-primary">Add Key</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Configured Keys</h2>
+            <button class="btn btn-ghost btn-sm" id="refresh-keys-btn">Refresh Status</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Provider</th>
+                  <th>Label</th>
+                  <th>Key</th>
+                  <th>Status</th>
+                  <th>Enabled</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="keys-tbody"></tbody>
+            </table>
+          </div>
+          <div id="custom-providers-section" class="custom-providers-bar hidden">
+            <h3>Custom Providers</h3>
+            <div id="custom-providers-list" class="chip-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: INTELLIGENCE GROUPS -->
+      <section id="tab-groups" class="tab-panel">
+        <div class="groups-toolbar">
+          <p class="muted">Failover stays strictly within each group. Models without an active key are automatically skipped.</p>
+          <button class="btn btn-ghost btn-sm" id="reset-groups-btn">Reset Default Chains</button>
+        </div>
+        <div id="groups-grid" class="groups-grid"></div>
+      </section>
+
+      <!-- TAB 3: CONNECT CLIENTS -->
+      <section id="tab-connect" class="tab-panel">
+        <div class="connect-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>OpenCode Desktop</h2>
+                <p class="muted">Writes provider config to <code id="opencode-path">%USERPROFILE%\.config\opencode\opencode.json</code></p>
+              </div>
+              <button class="btn btn-primary" id="auto-opencode-btn">One-Click Auto-Configure</button>
+            </div>
+            <pre class="code-block" id="opencode-snippet"></pre>
+            <button class="btn btn-secondary btn-sm copy-btn" data-target="opencode-snippet">Copy JSON</button>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Claude Desktop (Settings → Developer)</h2>
+                <p class="muted">Writes MCP server to <code id="claude-path">%APPDATA%\Claude\claude_desktop_config.json</code></p>
+              </div>
+              <button class="btn btn-primary" id="auto-claude-btn">One-Click Auto-Configure</button>
+            </div>
+            <pre class="code-block" id="claude-snippet"></pre>
+            <button class="btn btn-secondary btn-sm copy-btn" data-target="claude-snippet">Copy JSON</button>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Antigravity &amp; Anthropic CLI Tools</h2>
+                <p class="muted">Point any OpenAI-compatible or Anthropic-compatible client to localhost:4000.</p>
+              </div>
+            </div>
+            <pre class="code-block" id="antigravity-snippet"></pre>
+            <button class="btn btn-secondary btn-sm copy-btn" data-target="antigravity-snippet">Copy Settings</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: ADD CUSTOM PROVIDER -->
+  <div id="custom-provider-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="card-header">
+        <h2>Add Custom Provider</h2>
+        <button class="btn btn-ghost btn-sm" id="close-custom-provider-btn">✕</button>
+      </div>
+      <form id="custom-provider-form" class="stack">
+        <div class="field">
+          <label for="cp-name">Provider Name</label>
+          <input id="cp-name" type="text" placeholder="e.g. Together AI or DeepInfra" required />
+        </div>
+        <div class="field">
+          <label for="cp-url">OpenAI-Compatible Base URL</label>
+          <input id="cp-url" type="url" placeholder="https://api.together.xyz/v1" required />
+        </div>
+        <div class="field">
+          <label for="cp-model">Model ID</label>
+          <input id="cp-model" type="text" placeholder="e.g. meta-llama/Llama-3.3-70B-Instruct-Turbo" required />
+        </div>
+        <div class="field">
+          <label for="cp-key">API Key</label>
+          <input id="cp-key" type="password" placeholder="Paste API key..." required />
+        </div>
+        <div class="field">
+          <label for="cp-group">Add to Intelligence Group (optional)</label>
+          <select id="cp-group">
+            <option value="">Don't add to a group yet</option>
+            <option value="OPUS">OPUS (Architecture / Hard Debugging)</option>
+            <option value="SONNET">SONNET (Everyday React / Tailwind / Supabase)</option>
+            <option value="HAIKU">HAIKU (Fast Simple Tasks)</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="cancel-custom-provider-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Custom Provider</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

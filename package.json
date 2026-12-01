@@ -1,0 +1,17 @@
+{
+  "name": "studio-index-ai-gateway",
+  "version": "1.0.0",
+  "description": "Lightweight Local AI Gateway & Visual Key Manager for Studio Index",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "mcp": "node mcp/server.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  }
+}
