@@ -14,5 +14,6 @@
     "@modelcontextprotocol/sdk": "^1.12.1",
     "cors": "^2.8.5",
     "express": "^4.21.2"
-  }
+  },
+  "packageManager": "pnpm@10.28.2"
 }

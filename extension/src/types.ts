@@ -80,8 +80,13 @@ export type ToWebview =
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
   | { type: "busy"; busy: boolean }
   | { type: "restoreHistory"; entries: UiHistEntry[] }
-  | { type: "planReady"; plan: string }
+  | { type: "chatLoaded"; id: string; entries: UiHistEntry[] }
+  | { type: "chatList"; chats: { id: string; title: string; updatedAt: number; count: number }[]; activeId: string; legacyAvailable: boolean }
+  | { type: "draftPlan"; draft: string }
+  | { type: "planFinalizing" }
+  | { type: "planReady"; plan: string; paused?: boolean }
   | { type: "planCleared" }
+  | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
   | { type: "planFinished" }
   | { type: "shellPolicy"; enabled: boolean };
 
@@ -98,6 +103,11 @@ export type FromWebview =
   | { type: "attachDropped"; path: string }
   | { type: "attachImage" }
   | { type: "toggleAutoShell" }
-  | { type: "persistHistory"; entries: UiHistEntry[] }
+  | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
+  | { type: "listChats" }
+  | { type: "openChat"; id: string }
+  | { type: "deleteChat"; id: string }
+  | { type: "importLegacy" }
+  | { type: "discussPlan" }
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel };

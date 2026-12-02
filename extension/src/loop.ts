@@ -29,9 +29,9 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
     `You are Studio Index Coder, a coding agent in the IDE. Workspace: ${rootName}. ` +
     `Mode: ${mode}. ` +
     `Use the provided tools. Paths are workspace-relative. ` +
-    `Prefer edit_file (exact unique target) over write_file. ` +
+    `Prefer edit_file over write_file. Read the current file; for repeated targets use a narrow line range with the SHA-256 from read_file, never guess. ` +
     `Read only the lines you need (default 200). ` +
-    `In plan mode you may only read/search/list/ask/recall; never edit files or run commands. ` +
+    `In plan mode you may only read/search/list/ask/recall; never edit files or run commands. When an actual actionable draft plan is ready, call offer_plan_finalization with the full draft; do not call it for ordinary discussion or questions. ` +
     (autoCommands ? `In build mode shell commands can run automatically; use only necessary commands. ` : `Shell commands require user approval. `) +
     `In staged builds edit only the approved files. ` +
     `Ask via ask_question when requirements are ambiguous. ` +
@@ -63,6 +63,9 @@ export class AgentLoop {
   /** When true, the next final assistant text is captured as the plan. */
   private capturingPlan = false;
   private planRunning = false;
+  private currentStage = 0;
+  private totalStages = 0;
+  private hasDraftPlan = false;
   private planAbort: AbortController | null = null;
   private activePlanId: string | null = null;
   private allTouched = new Set<string>();
@@ -87,11 +90,37 @@ export class AgentLoop {
     return this.finalizedPlan;
   }
 
+  conversationSnapshot(): { messages: ChatMessage[]; imageRefs: [string, string][] } {
+    // Keep only complete tool exchanges; interrupted requests cannot be replayed safely.
+    const messages: ChatMessage[] = [];
+    for (let i = 0; i < this.history.length; i++) {
+      const m = this.history[i];
+      if (m.role === "tool") continue;
+      if (m.role === "assistant" && m.tool_calls?.length) {
+        const expected = new Set(m.tool_calls.map(t => t.id));
+        const replies: ChatMessage[] = [];
+        while (i + 1 < this.history.length && this.history[i + 1].role === "tool") replies.push(this.history[++i]);
+        if (replies.length === expected.size && new Set(replies.map(r => r.tool_call_id)).size === expected.size && replies.every(r => !!r.tool_call_id && expected.has(r.tool_call_id))) messages.push(m, ...replies);
+      } else messages.push(m);
+    }
+    return { messages: JSON.parse(JSON.stringify(messages)), imageRefs: [...this.imageRefs] };
+  }
+
+  restoreConversation(messages: ChatMessage[], imageRefs: [string, string][]) {
+    if (this.busy || this.planRunning) throw new Error("Stop the current operation before switching chats.");
+    this.history = JSON.parse(JSON.stringify(messages || []));
+    this.imageRefs = new Map(Array.isArray(imageRefs) ? imageRefs : []);
+    // Pending questions and finalized/partially run plans are never silently resumed.
+    this.finalizedPlan = null; this.hasDraftPlan = false; this.capturingPlan = false;
+    this.activePlanId = null; this.allTouched.clear();
+  }
+
   clear() {
     this.stop();
     this.history = [];
     this.finalizedPlan = null;
     this.capturingPlan = false;
+    this.hasDraftPlan = false;
     this.activePlanId = null;
     this.allTouched.clear();
     this.imageRefs.clear();
@@ -100,27 +129,40 @@ export class AgentLoop {
     this.post({ type: "busy", busy: false });
   }
 
+  get awaitingPlanDecision(): boolean { return this.hasDraftPlan || !!this.finalizedPlan; }
+
+  discussPlan() {
+    if (this.busy) return;
+    this.hasDraftPlan = false; this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear();
+  }
+
   /**
    * Ask the model (with full exploration history) for a standalone plan
    * tagged [DIFFICULTY: …]. Captures the final reply as finalizedPlan.
    */
   async finalizePlan(model: GatewayModel) {
-    if (this.busy || !this.history.length) return;
+    if (this.busy || !this.hasDraftPlan) return;
+    this.hasDraftPlan = false;
     this.finalizedPlan = null;
     this.activePlanId = null;
     this.allTouched.clear();
     this.post({ type: "planCleared" });
     this.capturingPlan = true;
-    await this.send(FINALIZE_PLAN_PROMPT, [], model);
+    this.post({ type: "planFinalizing" });
+    await this.send(FINALIZE_PLAN_PROMPT, [], model, { quiet: true });
   }
 
   /** User approval starts an explicit, sequential stage loop. Shell auto-approval is opt-in. */
   async executePlan(_model: GatewayModel) {
     if (this.busy || this.planRunning || !this.finalizedPlan) return;
     if (!vscode.workspace.isTrusted) {
-      this.post({ type: "chatEnd", error: "Trust this workspace in VS Code before executing a plan." }); return;
+      this.post({ type: "chatEnd", error: "Trust this workspace in VS Code before executing a plan." });
+      this.post({ type: "planReady", plan: this.finalizedPlan }); return;
     }
     const plan: StagePlan = parsePlan(this.finalizedPlan);
+    this.totalStages = plan.stages.length; this.currentStage = 0;
+    const conversationBeforeStages = this.history;
+    let latestReceipt = "";
     this.planRunning = true;
     this.busy = true;
     this.planAbort = new AbortController();
@@ -138,6 +180,8 @@ export class AgentLoop {
         if (next.status === "needs_final_verification") break;
         if (next.status !== "active" || !next.stage) throw new Error(`Unexpected plan state: ${next.status}`);
         const stage = next.stage;
+        this.currentStage = stage.number;
+        this.post({ type: "stageProgress", stage: stage.number, total: this.totalStages, phase: "working", detail: "Reading and working on the approved stage." });
         const allowedFiles = plan.stages[stage.number - 1]?.files;
         if (!allowedFiles?.length) throw new Error("Missing approved file scope for this stage.");
         // Resolve before execution, refusing paths outside the workspace and symlinks escaping it.
@@ -154,34 +198,44 @@ export class AgentLoop {
         if (signal.aborted) break;
         if (result.error || result.failed) throw new Error(result.error || `Stage ${stage.number} had a failed or rejected tool. Review changes and retry.`);
         const receipt = parseReceipt(result.output);
+        latestReceipt = receipt;
         if (!result.touched.length) throw new Error(`Stage ${stage.number} did not make a recorded file change. Paused for review; do not assume it completed.`);
+        this.post({ type: "stageProgress", stage: stage.number, total: this.totalStages, phase: "checking", detail: "Running available file checks." });
         const checks = await this.checkFiles(result.touched, signal);
         if (checks.some(c => !c.passed)) throw new Error(`Stage ${stage.number} checks failed: ${checks.filter(c => !c.passed).map(c => c.details).join("; ")}`);
         const completed = await this.gateway.planRequest("POST", `/${id}/stages/${stage.number}/complete`, { receipt, checks }, signal);
         if (!completed.advanced) throw new Error(`Stage ${stage.number} was not advanced.`);
+        this.post({ type: "stageProgress", stage: stage.number, total: this.totalStages, phase: "completed", detail: "Stage recorded as completed." });
       }
       if (signal.aborted) throw new Error("Plan stopped. Review any partial changes before resuming.");
       const files = [...this.allTouched];
       if (!files.length) throw new Error("No changed files recorded for final review. Plan paused.");
       this.history = [];
+      this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "review", detail: "Final integration review is in progress." });
       const review = await this.send(`Final integration review only. Read and inspect these changed files: ${files.join(", ")}. ` +
         `Look for conflicts, missing integration, and obvious errors. Do not modify files or run commands. ` +
         `End with VERDICT: PASS only if the reviewed changes are consistent; otherwise VERDICT: FAIL with details.`,
-        [], "SONNET", { forceMode: "build", stage: true, internal: true, reviewOnly: true });
+        [], "SONNET", { forceMode: "build", stage: false, internal: true, reviewOnly: true });
       if (signal.aborted) throw new Error("Plan stopped during final review.");
       const pass = !review.error && !review.failed && review.reads > 0 && /^VERDICT:\s*PASS\s*$/m.test(review.output) && !/^VERDICT:\s*FAIL\b/m.test(review.output);
       await this.gateway.planRequest("POST", `/${id}/finalize`, { passed: pass, summary: review.output.slice(0, 3500) || "Final review did not complete." }, signal);
       if (!pass) throw new Error("Final review did not pass or could not inspect files. Review the output; plan remains unfinished.");
       this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear();
       this.post({ type: "planCleared" });
+      this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "finished", detail: "Final AI review passed; independent review is still required." });
       this.post({ type: "planFinished" });
-      this.post({ type: "chatEnd" });
     } catch (e: any) {
       error = e?.name === "AbortError" || signal.aborted ? "Plan stopped. Review any partial changes before resuming." : String(e?.message || e);
-      this.post({ type: "chatEnd", error });
+      this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "paused", detail: error });
     } finally {
+      // Stage prompts are intentionally isolated; do not replace the user's conversation with the final review.
+      this.history = conversationBeforeStages;
+      const status = error ? `Plan "${plan.title}" paused: ${error}` : `Plan "${plan.title}" finished; final AI review passed. Independent review is still required.`;
+      this.history.push({ role: "assistant", content: status + (latestReceipt ? ` Last stage receipt (model-reported): ${latestReceipt}` : "") });
       this.planRunning = false; this.planAbort = null; this.abort = null; this.busy = false;
+      this.post({ type: "chatEnd", error });
       this.post({ type: "busy", busy: false });
+      if (error && this.finalizedPlan) this.post({ type: "planReady", plan: this.finalizedPlan, paused: true });
     }
   }
 
@@ -227,6 +281,7 @@ export class AgentLoop {
     if (this.pendingQuestion && this.pendingQuestion.callId === callId) {
       this.pendingQuestion.resolve(answer);
       this.pendingQuestion = null;
+      if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "working", detail: "Continuing after your answer." });
       this.post({ type: "busy", busy: true });
     }
   }
@@ -236,6 +291,7 @@ export class AgentLoop {
     if (this.pendingApproval && this.pendingApproval.callId === callId) {
       this.pendingApproval.resolve(approved);
       this.pendingApproval = null;
+      if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "working", detail: approved ? "Approval received; continuing." : "Request rejected; checking outcome." });
       this.post({ type: "busy", busy: true });
     }
   }
@@ -244,7 +300,7 @@ export class AgentLoop {
     userText: string,
     attachments: Attachment[],
     model: GatewayModel,
-    opts?: { forceMode?: GatewayMode; stage?: boolean; internal?: boolean; reviewOnly?: boolean; allowedPaths?: string[] }
+    opts?: { forceMode?: GatewayMode; stage?: boolean; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[] }
   ): Promise<{ output: string; error?: string; failed: boolean; touched: string[]; reads: number }> {
     if (this.busy && !opts?.internal) return { output: "", error: "Agent is busy", failed: true, touched: [], reads: 0 };
     this.busy = true;
@@ -252,7 +308,11 @@ export class AgentLoop {
     const signal = this.abort.signal;
     this.post({ type: "busy", busy: true });
     this.post({ type: "chatStart" });
-    this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection })) });
+    if (!opts?.quiet && !opts?.internal) {
+      this.hasDraftPlan = false;
+      if (this.finalizedPlan) { this.finalizedPlan = null; this.post({ type: "planCleared" }); }
+    }
+    if (!opts?.quiet) this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection })) });
 
     const mode = opts?.forceMode ?? this.getMode();
     const system: ChatMessage = {
@@ -262,6 +322,7 @@ export class AgentLoop {
 
     let error: string | undefined;
     let output = ""; let failed = false; const touched: string[] = []; let reads = 0;
+    let offeredDraft = ""; let editRecoveryAttempts = 0;
     try {
       const parts: string[] = [];
       for (const attachment of attachments) {
@@ -283,11 +344,11 @@ export class AgentLoop {
         let assistantText = "";
         const onDelta = (t: string) => {
           assistantText += t;
-          this.post({ type: "assistantDelta", text: t });
+          if (!opts?.quiet) this.post({ type: "assistantDelta", text: t });
         };
 
         const result = await this.gateway.chatStream(
-          { model, messages, tools: (opts?.reviewOnly ? TOOLS.filter(t => !isMutating(t.function.name)) : TOOLS) as unknown as unknown[], tool_choice: "auto", stream: true, gateway_plan_stage: !!opts?.stage },
+          { model, messages, ...(opts?.quiet ? {} : { tools: (opts?.reviewOnly ? TOOLS.filter(t => !isMutating(t.function.name) && t.function.name !== "offer_plan_finalization") : TOOLS) as unknown as unknown[], tool_choice: "auto" }), stream: true, gateway_plan_stage: !!opts?.stage },
           onDelta,
           signal
         );
@@ -295,6 +356,7 @@ export class AgentLoop {
         // Prefer accumulated result content if deltas were missed
         const finalContent = result.content || assistantText;
         if (result.finish_reason === "length") { error = "Model response was truncated; stage paused."; failed = true; break; }
+        if (opts?.quiet && result.tool_calls.length) { error = "Finalization unexpectedly requested a tool; no tool was run. Please retry."; failed = true; break; }
         if (result.tool_calls.length === 0) {
           output = finalContent;
           if (finalContent) {
@@ -310,6 +372,7 @@ export class AgentLoop {
             }
           } else if (this.capturingPlan) {
             this.capturingPlan = false;
+            error = "Finalization returned no plan. Please ask for a draft and try again."; failed = true;
           }
           break;
         }
@@ -329,7 +392,8 @@ export class AgentLoop {
 
         for (const tc of result.tool_calls) {
           if (signal.aborted) break;
-          this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
+          if (opts?.stage && !opts.reviewOnly && ["edit_file", "write_file", "save_image"].includes(tc.name)) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "editing", detail: `Attempting ${tc.name}.` });
+          if (tc.name !== "offer_plan_finalization") this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
 
           let toolOutput: string;
           let toolOk = true;
@@ -352,6 +416,15 @@ export class AgentLoop {
           } else if (mode === "plan" && isMutating(tc.name)) {
             toolOk = false;
             toolOutput = "Plan mode is read-only: edits and shell commands are blocked. Approve a plan or switch to Build mode first.";
+          } else if (tc.name === "offer_plan_finalization") {
+            let draft = "";
+            try { draft = String(JSON.parse(tc.arguments || "{}").draft || "").trim(); } catch { /* invalid arguments */ }
+            if (mode !== "plan" || opts?.stage || draft.length < 60 || draft.length > 12000) {
+              toolOk = false; toolOutput = "Only offer finalization in Plan mode after providing an actual actionable draft plan (60–12000 characters).";
+            } else {
+              offeredDraft = draft;
+              toolOutput = "The draft will be shown to the user with a finalization question. This does not approve or execute it.";
+            }
           } else if (tc.name === "inspect_image") {
             let args: any;
             try { args = JSON.parse(tc.arguments || "{}"); } catch { args = null; }
@@ -398,13 +471,18 @@ export class AgentLoop {
             toolOutput = res.output;
           }
 
-          if (!toolOk) failed = true;
+          const recoverableEdit = !!opts?.stage && tc.name === "edit_file" && !toolOk && editRecoveryAttempts < 2 && /target not found|target is not unique|SHA-256 mismatch|changed since read|Line range is outside/i.test(toolOutput);
+          if (recoverableEdit) {
+            editRecoveryAttempts++;
+            toolOutput += " Re-read the current file and retry with fresh exact context or a SHA-256-verified range. Do not use a guessed line number.";
+          }
+          if (!toolOk && !recoverableEdit) failed = true;
           if (toolOk && ["read_file", "search_files", "list_files"].includes(tc.name)) reads++;
           if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); } }
             catch { failed = true; }
           }
-          this.post({
+          if (tc.name !== "offer_plan_finalization") this.post({
             type: "toolEnd",
             callId: tc.id,
             name: tc.name,
@@ -419,13 +497,13 @@ export class AgentLoop {
           };
           messages.push(toolMsg);
           this.history.push(toolMsg);
-          if (opts?.stage && !toolOk) {
+          if (opts?.stage && !toolOk && !recoverableEdit) {
             error = `Stage paused after ${tc.name} failed or was rejected: ${toolOutput.slice(0, 300)}`;
             break;
           }
         }
 
-        this.post({ type: "assistantDone" });
+        if (!opts?.quiet) this.post({ type: "assistantDone" });
         if (error) break;
 
         if (signal.aborted) break;
@@ -445,10 +523,14 @@ export class AgentLoop {
       if (!this.planRunning) { this.busy = false; this.abort = null; }
       this.pendingApproval = null;
       this.pendingQuestion = null;
-      this.post({ type: "assistantDone" });
+      if (!opts?.quiet) this.post({ type: "assistantDone" });
       if (!opts?.internal) {
         this.post({ type: "chatEnd", error });
         this.post({ type: "busy", busy: false });
+        if (!error && !signal.aborted && offeredDraft && !opts?.quiet) {
+          this.hasDraftPlan = true;
+          this.post({ type: "draftPlan", draft: offeredDraft });
+        }
       }
     }
     return { output, error, failed, touched, reads };
@@ -468,6 +550,7 @@ export class AgentLoop {
   private waitApproval(callId: string, name: string, args: string, diff?: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       this.pendingApproval = { callId, resolve };
+      if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
       this.post({ type: "approvalRequest", callId, name, args, diff });
     });
   }
@@ -475,6 +558,7 @@ export class AgentLoop {
   private waitImageApproval(callId: string, filename: string, provider: string, reason: string, question: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       this.pendingApproval = { callId, resolve };
+      if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for image approval." });
       this.post({ type: "imageApprovalRequest", callId, filename, provider, reason, question });
     });
   }
@@ -482,6 +566,7 @@ export class AgentLoop {
   private waitQuestion(callId: string, question: string, options?: string[]): Promise<string> {
     return new Promise<string>((resolve) => {
       this.pendingQuestion = { callId, resolve };
+      if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for your answer." });
       this.post({ type: "questionRequest", callId, question, options });
     });
   }

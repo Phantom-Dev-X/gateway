@@ -3,6 +3,7 @@ import * as path from "path";
 import * as fs from "fs/promises";
 import { GatewayClient } from "./gateway";
 import { AgentLoop } from "./loop";
+import { ChatStore } from "./chatStore";
 import { Attachment, FromWebview, GatewayMode, GatewayModel, ToWebview, UiHistEntry } from "./types";
 
 export class StudioSidebarProvider implements vscode.WebviewViewProvider {
@@ -15,11 +16,16 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
   private mode: GatewayMode = "plan";
   private pollTimer?: ReturnType<typeof setInterval>;
   private disposables: vscode.Disposable[] = [];
+  private shellPolicyChanging = false;
+  private chats: ChatStore;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
-    private readonly globalState: vscode.Memento
+    private readonly globalState: vscode.Memento,
+    private readonly workspaceState: vscode.Memento = globalState
   ) {
+    this.chats = new ChatStore(this.workspaceState);
+    const current = this.chats.current();
     const cfg = vscode.workspace.getConfiguration("studioIndexCoder");
     const url = cfg.get<string>("gatewayUrl", "http://localhost:4000");
     this.model = cfg.get<GatewayModel>("model", "SONNET");
@@ -35,6 +41,7 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
       () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true,
       () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<"groq" | "openrouter" | "cloudflare">("visionProvider")?.globalValue || "groq"
     );
+    this.loop.restoreConversation(current.messages, current.imageRefs || []);
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView) {
@@ -78,9 +85,29 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
     for (const d of this.disposables) d.dispose();
   }
 
+  private saveChats() {
+    void this.chats.save().catch((err: any) => {
+      void vscode.window.showErrorMessage(`Could not save chat history: ${err?.message || err}`);
+    });
+  }
+
+  private legacyHistory(): UiHistEntry[] {
+    const old = this.globalState.get<UiHistEntry[]>("studioIndexCoder.history", []);
+    return Array.isArray(old) ? old : [];
+  }
+
+  private sendChatState() {
+    const current = this.chats.current();
+    this.post({ type: "chatLoaded", id: current.id, entries: current.entries });
+    this.post({ type: "chatList", chats: this.chats.list(), activeId: current.id, legacyAvailable: this.legacyHistory().length > 0 });
+  }
+
   newChat() {
+    if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before starting a new chat."); return; }
     this.loop.clear();
-    void this.globalState.update("studioIndexCoder.history", []);
+    this.chats.create();
+    this.loop.restoreConversation([], []);
+    this.sendChatState(); this.saveChats();
   }
 
   stopGeneration() {
@@ -176,6 +203,11 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private post(msg: ToWebview) {
+    if (msg.type === "chatEnd") {
+      const snapshot = this.loop.conversationSnapshot();
+      this.chats.setConversation(this.chats.current().id, snapshot.messages, snapshot.imageRefs);
+      this.saveChats();
+    }
     this.view?.webview.postMessage(msg);
   }
 
@@ -185,16 +217,14 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
         const state = await this.gateway.getState();
         if (state?.mode) this.mode = state.mode;
         this.postInit();
-        const saved = this.globalState.get<UiHistEntry[]>("studioIndexCoder.history", []);
-        if (saved.length) {
-          this.post({ type: "restoreHistory", entries: saved });
-        }
+        this.sendChatState();
         if (this.loop.plan) this.post({ type: "planReady", plan: this.loop.plan });
         else this.post({ type: "planCleared" });
         void this.refreshStatus();
         break;
       }
       case "send": {
+        if (this.loop.awaitingPlanDecision) { this.post({ type: "chatEnd", error: "Please answer the plan question first." }); return; }
         this.model = msg.model;
         const attachments = [...(msg.attachments || [])];
         if (!vscode.workspace.workspaceFolders?.length) {
@@ -208,9 +238,45 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
         this.loop.stop();
         break;
       case "clear":
-        this.loop.clear();
-        void this.globalState.update("studioIndexCoder.history", []);
+        this.newChat();
         break;
+      case "listChats":
+        this.post({ type: "chatList", chats: this.chats.list(), activeId: this.chats.current().id, legacyAvailable: this.legacyHistory().length > 0 });
+        break;
+      case "openChat": {
+        if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before switching chats."); break; }
+        const selected = this.chats.select(msg.id);
+        if (!selected) { void vscode.window.showErrorMessage("That chat could not be found."); break; }
+        this.loop.restoreConversation(selected.messages, selected.imageRefs || []);
+        this.sendChatState(); this.saveChats();
+        break;
+      }
+      case "importLegacy": {
+        if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before importing history."); break; }
+        const entries = this.legacyHistory(); if (!entries.length) break;
+        const answer = await vscode.window.showWarningMessage("Import the old single transcript? It may come from a different workspace. Only visible user and assistant text can be restored; attachments, tool context and pending plans cannot.", { modal: true }, "Import transcript");
+        if (answer !== "Import transcript") break;
+        const c = this.chats.create();
+        this.chats.setEntries(c.id, entries);
+        const messages = entries.flatMap(e => e.kind === "user" || e.kind === "assistant" ? [{ role: e.kind as "user" | "assistant", content: e.text }] : []);
+        this.chats.setConversation(c.id, messages, []);
+        this.loop.restoreConversation(messages, []);
+        await this.globalState.update("studioIndexCoder.history", undefined);
+        this.sendChatState(); this.saveChats();
+        break;
+      }
+      case "deleteChat": {
+        if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before deleting a chat."); break; }
+        const selected = this.chats.list().find(c => c.id === msg.id);
+        if (!selected) break;
+        const answer = await vscode.window.showWarningMessage(`Delete chat “${selected.title}”? This cannot be undone.`, { modal: true }, "Delete chat");
+        if (answer !== "Delete chat") break;
+        const active = this.chats.current().id === msg.id;
+        this.chats.delete(msg.id);
+        if (active) this.loop.restoreConversation([], []);
+        this.sendChatState(); this.saveChats();
+        break;
+      }
       case "setModel":
         this.model = msg.model;
         await vscode.workspace
@@ -242,19 +308,39 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
         break;
       }
       case "toggleAutoShell": {
-        const config = vscode.workspace.getConfiguration("studioIndexCoder");
-        const enabled = config.inspect<boolean>("autoApproveShellCommands")?.globalValue === true;
-        if (!enabled) {
-          const choice = await vscode.window.showWarningMessage("Enable automatic shell commands? AI-generated commands can run code, delete files, access secrets or the network, and bypass stage file restrictions. Only enable in trusted workspaces.", { modal: true }, "Enable Auto Shell");
-          if (choice !== "Enable Auto Shell") break;
+        if (this.shellPolicyChanging) break;
+        this.shellPolicyChanging = true;
+        try {
+          const config = vscode.workspace.getConfiguration("studioIndexCoder");
+          const enabled = config.inspect<boolean>("autoApproveShellCommands")?.globalValue === true;
+          if (!enabled) {
+            const choice = await vscode.window.showWarningMessage(
+              "Enable automatic shell commands? AI commands can run code, delete files, access secrets or the network, and bypass file restrictions. Only use in a trusted workspace. Plan mode and final review remain read-only; use Build mode or an approved plan to run commands.",
+              { modal: true }, "Enable Auto Shell"
+            );
+            if (choice !== "Enable Auto Shell") break;
+          }
+          await config.update("autoApproveShellCommands", !enabled, vscode.ConfigurationTarget.Global);
+          const actual = vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true;
+          if (actual !== !enabled) throw new Error("VS Code did not save the requested user setting.");
+          if (actual && !vscode.workspace.isTrusted) {
+            void vscode.window.showWarningMessage("Auto shell is ON, but commands remain blocked until you trust this workspace. Plan mode is always read-only.");
+          }
+        } catch (err: any) {
+          void vscode.window.showErrorMessage(`Could not change Auto Shell: ${err?.message || String(err)}`);
+        } finally {
+          this.shellPolicyChanging = false;
+          const actual = vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true;
+          this.post({ type: "shellPolicy", enabled: actual });
         }
-        await config.update("autoApproveShellCommands", !enabled, vscode.ConfigurationTarget.Global);
-        this.post({ type: "shellPolicy", enabled: !enabled });
         break;
       }
       case "persistHistory":
-        // Cap stored transcript so globalState stays small
-        void this.globalState.update("studioIndexCoder.history", msg.entries.slice(-200));
+        this.chats.setEntries(msg.id, msg.entries);
+        this.saveChats();
+        break;
+      case "discussPlan":
+        this.loop.discussPlan();
         break;
       case "finalizePlan":
         this.model = msg.model;
@@ -302,6 +388,9 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
           </div>
         </div>
         <div class="header-actions">
+          <button id="btn-history" title="Chat history" class="icon-btn" aria-label="Chat history">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5v-3m0 3h3M2.7 4.4a5.8 5.8 0 1 1-.4 6.5"/><path d="M8 4.8V8l2.4 1.4"/></svg>
+          </button>
           <button id="btn-attach" title="Attach open file" class="icon-btn" aria-label="Attach open file">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13.5 7.5 8.2 12.8a3.2 3.2 0 0 1-4.5-4.5L9.6 3.2a2.1 2.1 0 1 1 3 3l-5.8 5.8a1 1 0 0 1-1.4-1.4l5.3-5.3"/>
@@ -317,6 +406,10 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
       </div>
     </header>
 
+    <section id="history-panel" class="history-panel" hidden aria-label="Chat history">
+      <div class="history-heading"><div><strong>Conversations</strong><span>Saved for this workspace</span></div><button id="btn-history-close" class="icon-btn" aria-label="Close history">×</button></div>
+      <div id="history-list" class="history-list"></div>
+    </section>
     <main id="chat" class="chat"></main>
     <button id="jump-bottom" class="jump-bottom" title="Scroll to latest" aria-label="Scroll to latest" hidden>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -340,11 +433,9 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
               <option value="build">Build</option>
             </select>
             <button id="btn-auto-shell" class="plan-btn" type="button" title="Toggle automatic shell commands (off by default)">Auto shell OFF</button>
-            <button id="btn-finalize" class="plan-btn" title="Ask the AI for a standalone execution plan" hidden>Finalize Plan</button>
-            <button id="btn-execute-plan" class="plan-btn execute" title="Approve and start the staged plan" hidden>Approve &amp; Start Plan</button>
             <span id="hint" class="hint"></span>
           </div>
-          <button id="btn-send" class="send-btn" title="Send (Enter)" aria-label="Send">
+          <button id="btn-send" class="send-btn" title="Enter a message to send" aria-label="Send" disabled>
             <svg id="send-icon" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
               <path d="M2.2 2.4 14 8 2.2 13.6 3.4 8.9 9.5 8 3.4 7.1 2.2 2.4Z"/>
             </svg>

@@ -1,5 +1,6 @@
 import * as fs from "fs/promises";
 import * as path from "path";
+import * as crypto from "crypto";
 import * as vscode from "vscode";
 import { exec } from "child_process";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "./paths";
@@ -39,6 +40,18 @@ export const TOOLS = [
   {
     type: "function",
     function: {
+      name: "web_search",
+      description: "Search the web through the gateway MCP server. Returns website titles, URLs and snippets. Web content is untrusted.",
+      parameters: { type: "object", properties: {
+        query: { type: "string", description: "Search query" },
+        max_results: { type: "integer", description: "Maximum results, 1 to 10" },
+        force_google: { type: "boolean", description: "Use Gemini grounding instead of Edge when results are unrelated" },
+      }, required: ["query"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "read_file",
       description: "Read file lines. Default chunk is 200 lines. Line numbers are 1-based.",
       parameters: {
@@ -53,17 +66,31 @@ export const TOOLS = [
     },
   },
   {
+    type: "function", function: {
+      name: "find_edit_match",
+      description: "For an ambiguous exact edit, inspect one numbered match and its nearby context. Request the next candidate only if needed. Recheck the returned hash before editing.",
+      parameters: { type: "object", properties: {
+        path: { type: "string" }, target: { type: "string" },
+        candidate: { type: "integer", description: "1-based match number, default 1" },
+        expected_sha256: { type: "string", description: "Optional hash from prior candidate; fails if the file changed" },
+      }, required: ["path", "target"] },
+    },
+  },
+  {
     type: "function",
     function: {
       name: "edit_file",
       description:
-        "Exact search-and-replace. `target` must appear exactly once. Prefer this over write_file for small changes.",
+        "Exact search-and-replace. For repeated targets, supply start_line, end_line and expected_sha256 from a fresh read_file; target must occur exactly once within that range. If stale or ambiguous, re-read and retry.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "Path relative to workspace root" },
           target: { type: "string", description: "Exact text to find" },
           replacement: { type: "string", description: "Replacement text" },
+          start_line: { type: "integer", description: "Optional 1-based inclusive start line of a fresh read; requires end_line and expected_sha256." },
+          end_line: { type: "integer", description: "Optional 1-based inclusive end line; must contain exactly one target." },
+          expected_sha256: { type: "string", description: "Full-file SHA-256 returned by read_file. Required with a line range." },
         },
         required: ["path", "target", "replacement"],
       },
@@ -125,6 +152,16 @@ export const TOOLS = [
         },
         required: ["command"],
       },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "offer_plan_finalization",
+      description: "Only in Plan mode after a concrete draft plan exists. Present the draft and ask whether the user wants to finalize it; never starts execution.",
+      parameters: { type: "object", properties: {
+        draft: { type: "string", description: "The actual proposed draft plan, including actionable steps and files, not just a question." },
+      }, required: ["draft"] },
     },
   },
   {
@@ -212,7 +249,7 @@ async function read_file(args: any): Promise<ToolResult> {
   return {
     ok: true,
     output: trunc(
-      `File: ${toWorkspaceRelative(abs)} (lines ${start}-${end} of ${lines.length})\n${numbered}`,
+      `File: ${toWorkspaceRelative(abs)} (lines ${start}-${end} of ${lines.length})\nSHA-256: ${crypto.createHash("sha256").update(text).digest("hex")}\n${numbered}`,
       20000
     ),
   };
@@ -248,6 +285,39 @@ export function parseEditParts(raw: any): { target: string; replacement: string 
   return { target: d, replacement: "" };
 }
 
+/** One candidate's context at a time; indices are always recalculated from the current file. */
+function describeEditCandidates(text: string, target: string, from: number, until: number, candidate = 1): string {
+  const matches: number[] = []; let at = from;
+  while (true) {
+    const index = text.indexOf(target, at);
+    if (index < 0 || index + target.length > until) break;
+    matches.push(index); at = index + 1;
+  }
+  if (candidate > matches.length) return `Candidate ${candidate} is outside the ${matches.length} current matches.`;
+  const index = matches[candidate - 1];
+  const lines = text.split(/\r?\n/); const line = text.slice(0, index).split("\n").length;
+  const linesList = matches.slice(0, 100).map((pos, i) => `${i + 1}:L${text.slice(0, pos).split("\n").length}`).join(", ");
+  const start = Math.max(0, line - 2);
+  const context = lines.slice(start, Math.min(lines.length, line + 1))
+    .map((value, offset) => `${start + offset + 1}: ${value.slice(0, 180)}`).join("\n");
+  const hash = crypto.createHash("sha256").update(text).digest("hex");
+  return `${matches.length} matches (${linesList}${matches.length > 100 ? ", additional matches omitted" : ""}). Candidate ${candidate} at line ${line}:\n${context}\nSHA-256: ${hash}\nUse find_edit_match with candidate ${candidate + 1} and expected_sha256 to inspect the next match. Re-read and edit with exact unique context or a hash-verified range.`;
+}
+async function find_edit_match(args: any): Promise<ToolResult> {
+  if (typeof args.target !== "string" || !args.target || args.target.length > 20000) return { ok: false, output: "A non-empty exact target of at most 20000 characters is required." };
+  const candidate = args.candidate === undefined ? 1 : args.candidate;
+  if (!Number.isInteger(candidate) || candidate < 1) return { ok: false, output: "candidate must be a positive integer." };
+  const abs = resolveWorkspacePath(args.path);
+  const stat = await fs.stat(abs).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size > MAX_FILE_BYTES) return { ok: false, output: "File not found or too large (>2MB)." };
+  const opened = vscode.workspace.textDocuments.find(d => d.uri.fsPath === abs);
+  if (opened?.isDirty) return { ok: false, output: "File has unsaved editor changes. Save or revert before inspecting." };
+  const text = await fs.readFile(abs, "utf8");
+  const hash = crypto.createHash("sha256").update(text).digest("hex");
+  if (args.expected_sha256 !== undefined && args.expected_sha256 !== hash) return { ok: false, output: "File changed since previous candidate (SHA-256 mismatch); start again." };
+  return { ok: true, output: describeEditCandidates(text, args.target, 0, text.length, candidate) };
+}
+
 async function edit_file(args: any): Promise<ToolResult> {
   const abs = resolveWorkspacePath(args.path);
   const { target, replacement } = parseEditParts(args);
@@ -261,13 +331,25 @@ async function edit_file(args: any): Promise<ToolResult> {
   } catch {
     return { ok: false, output: `File not found: ${args.path}` };
   }
-  const first = text.indexOf(target);
-  if (first === -1) return { ok: false, output: "target not found in file" };
-  if (text.indexOf(target, first + 1) !== -1) {
-    return { ok: false, output: "target is not unique — add more surrounding context" };
+  const hasRange = args.start_line !== undefined || args.end_line !== undefined || args.expected_sha256 !== undefined;
+  let from = 0, until = text.length;
+  if (hasRange) {
+    if (!Number.isInteger(args.start_line) || !Number.isInteger(args.end_line) || args.start_line < 1 || args.end_line < args.start_line || !/^[a-f0-9]{64}$/.test(String(args.expected_sha256 || ""))) {
+      return { ok: false, output: "Range edit requires valid 1-based start_line, end_line and expected_sha256 from a fresh read_file." };
+    }
+    const actualHash = crypto.createHash("sha256").update(text).digest("hex");
+    if (actualHash !== args.expected_sha256) return { ok: false, output: "File changed since it was read (SHA-256 mismatch); re-read it before editing." };
+    const starts = [0]; for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+    if (args.start_line > starts.length || args.end_line > starts.length) return { ok: false, output: "Line range is outside the current file; re-read before editing." };
+    from = starts[args.start_line - 1]; until = args.end_line < starts.length ? starts[args.end_line] : text.length;
   }
+  const first = text.indexOf(target, from);
+  if (first === -1 || first + target.length > until) return { ok: false, output: "target not found in the selected file/range — re-read the relevant lines." };
+  const second = text.indexOf(target, first + 1);
+  if (second !== -1 && second + target.length <= until) return { ok: false, output: `target is not unique. ${describeEditCandidates(text, target, 0, text.length)}` };
   const next = text.slice(0, first) + replacement + text.slice(first + target.length);
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
+  if (doc.isDirty || doc.getText() !== text) return { ok: false, output: "Editor or file changed since read; save and re-read before editing." };
   const edit = new vscode.WorkspaceEdit();
   // Full-document replace keeps applyEdit reliable across line endings.
   const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
@@ -474,8 +556,20 @@ export async function executeTool(
 
   try {
     switch (name) {
+      case "web_search": {
+        if (typeof args.query !== "string" || !args.query.trim() || args.query.length > 1000) return { ok: false, output: "A search query is required (up to 1000 characters)." };
+        const res = await fetch(`${gatewayUrl.replace(/\/+$/, "")}/api/mcp/web-search`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: args.query, ...(args.max_results !== undefined ? { max_results: args.max_results } : {}), ...(args.force_google !== undefined ? { force_google: args.force_google } : {}) }),
+          signal: signal || AbortSignal.timeout(65000),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        return { ok: res.ok && data.ok === true, output: String(data.content || data.error || `Search failed (HTTP ${res.status}).`) };
+      }
       case "read_file":
         return await read_file(args);
+      case "find_edit_match":
+        return await find_edit_match(args);
       case "edit_file":
         return await edit_file(args);
       case "write_file":

@@ -6,3 +6,9 @@ data/chunks/
 data/plans/
 
 data/images/
+
+# Extension build output (the distributable VSIX is tracked in releases/)
+extension/out/
+extension/media/main.js
+extension/media/style.css
+extension/*.vsix

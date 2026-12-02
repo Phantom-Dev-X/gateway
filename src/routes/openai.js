@@ -86,7 +86,7 @@ router.post('/chat/completions', async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const transformPayload = createOpenAIStreamTagger(result.group, result.candidate.displayName, stagePlan ? 'build' : undefined);
+  const transformPayload = createOpenAIStreamTagger(result.group, `${result.provider.name} / ${result.candidate.modelId}`, stagePlan ? 'build' : undefined);
   const reader = result.response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';

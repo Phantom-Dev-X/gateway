@@ -315,7 +315,7 @@ router.post('/messages', async (req, res) => {
     }
   });
 
-  const tag = formatModelTag(result.group, result.candidate.displayName);
+  const tag = formatModelTag(result.group, `${result.provider.name} / ${result.candidate.modelId}`);
   let tagSent = false;
   let textBlockIndex = null;
   let nextBlockIndex = 0;

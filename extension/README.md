@@ -5,8 +5,8 @@ A VS Code coding sidebar for the local Studio Index Gateway. This build requires
 ## Approve and run a staged plan
 
 1. Open a **trusted** workspace, start the updated gateway, and configure an active Groq key.
-2. In Plan mode, discuss the task, then click **Finalize Plan**. The agent produces a JSON plan with independently assigned HAIKU/SONNET/OPUS gateway groups, a prompt and explicit file scope per stage.
-3. Review the plan in chat and click **Approve & Start Plan**. Finalizing alone does not start it.
+2. In Plan mode, discuss the task. When the AI has prepared an actionable draft, it should present the draft and ask whether you want to finalize it. Answer **Yes, finalize** to create the structured plan in the background. If the model does not offer the question, ask it to prepare an actionable draft plan and offer to finalize it.
+3. Review the readable stages in chat and answer **Approve and start** to execute. Finalizing alone does not start it. If you discuss changes instead, create and approve a new plan.
 4. Stages run sequentially with a fresh conversation and the previous cumulative receipt. Each stage is routed to the matching Groq model. If Groq or the model is unavailable, or a request exceeds its limits, the plan pauses; it does not silently switch to another provider.
 5. Successful file changes are checked. JS/CJS/MJS files get `node --check`, which parses without executing the file; other files only get an existence check. A final read-only AI review looks for integration conflicts. A pass is not a guarantee of correctness—review the diff and run project-specific tests yourself.
 
@@ -29,10 +29,10 @@ Original images and summaries are stored unencrypted on the gateway machine in g
 ## Build and test
 
 ```sh
-npm ci
-npx tsc --noEmit
-npm test
-npm run package
+pnpm install --frozen-lockfile
+pnpm exec tsc --noEmit
+pnpm test
+pnpm run package
 ```
 
 Install the generated `.vsix` with VS Code's **Extensions: Install from VSIX...** command. No live-provider or IDE integration test is included; the automated tests use mocked provider/VS Code behavior.
@@ -46,3 +46,19 @@ When the agent requests a **new** inspection, the sidebar shows the provider, th
 MCP clients that advertise form elicitation get their own approval prompt, and clients without it cannot request an uncached re-inspection. Client UI and elicitation must genuinely ask the user; a misbehaving MCP client could lie. Cached answers need no upload or approval. The initial description remains available by image ID; that record lists note IDs for up to ten recent follow-ups, each retrievable with `recall_memory`. For older notes use query `image_notes:<imageId>:<offset>` (start at 10, follow `nextOffset`). Image and note text may contain private information. Original images and notes persist on the gateway until deleted.
 
 Cloudflare Workers AI is also available as `studioIndexCoder.visionProvider: cloudflare`. Add a Cloudflare API token and account ID in the gateway dashboard and accept any model license Cloudflare requires. It uses `@cf/meta/llama-3.2-11b-vision-instruct` through the Workers AI OpenAI-compatible endpoint. Cloudflare's daily free allowance is shared across Workers AI; paid-plan overages may be billed. This path is not live-provider tested. There is no automatic provider fallback.
+
+### Repeated edit targets
+
+`read_file` reports 1-based line numbers and a SHA-256 hash of the current disk content. For repeated exact text, `edit_file` can use a narrow start/end line range and that fresh full-file hash. The target must still match exactly once in the selected range, and the edit is rejected if the file changed or the editor is dirty. During a staged build, up to two recoverable ambiguous or stale edits may be retried after reading fresh content; other failures still pause the stage. Line numbers are not a substitute for the hash and exact text checks.
+
+### Chat history
+
+Click the clock/history icon in the sidebar header to browse, open, continue or delete conversations for the current workspace. The extension saves the displayed transcript and completed-turn model context in VS Code workspace state on the local extension host; it is not end-to-end encrypted and can contain chat content, tool results and attachment text. Keep secrets out of chats. Do not share the extension host's state with untrusted users. A stopped or interrupted request may not have a complete model response. Pending approvals and finalized or partially run plans are not resumed automatically when opening a chat; review changes and make a new plan. Old versions retained only one transcript: if available, the history panel offers an explicit import after warning that the transcript could belong to another workspace and that only visible user/assistant text is restored.
+
+When an edit target is ambiguous the tool reports up to five candidate line numbers and nearby context to help the AI make a better choice. It will not silently choose the first match or use a fuzzy match; it must still use unique exact context or a fresh hash-verified line range. Stage retries remain bounded.
+
+### Stage progress and stopping
+
+The plan progress card lists each stage and its current observed state. Stop during a question or approval cancels that pending request and pauses the plan; it does not undo file changes. While the current VS Code session remains open, you can explicitly resume, which retries the current stage from its beginning, or discuss instead (discarding the resumable state). Review partial changes first. Interrupted plans and approvals are not automatically resumed after switching chats or restarting VS Code.
+
+The extension's `web_search` uses the updated gateway's MCP search bridge. Other MCP tools are not automatically exposed in this extension. Edge and/or configured Gemini grounding must be available for actual results. The gateway routes approved execution-stage chat to Groq; normal chat and final review need a configured non-Groq chat provider. Groq vision remains separately selectable.

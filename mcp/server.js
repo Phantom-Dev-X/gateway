@@ -571,7 +571,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         isError: true,
         content: [{
           type: 'text',
-          text: 'No search results found (and Gemini fallback is currently rate-limited). Try a different query or pass a direct URL to fetch_url.'
+          text: 'No search results found. Edge search may be unavailable or returned no matches; Gemini grounding may have no active key or may have failed. Check gateway configuration and try again.'
         }]
       };
     } catch (err) {

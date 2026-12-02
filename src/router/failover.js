@@ -16,61 +16,14 @@ function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream }
   return callOpenAICompat({ provider, apiKey, accountId, modelId, payload, stream });
 }
 
-function shouldAutoRouteToHaiku(group, payload) {
-  if (group === 'HAIKU') return false;
-  const msgs = payload?.messages || [];
-  if (msgs.length <= 2) return false;
-  const last = msgs[msgs.length - 1];
-  if (last?.role !== 'user' || typeof last.content !== 'string') return false;
-  const text = last.content.trim().toLowerCase();
-  if (text.length === 0 || text.length > 45) return false;
-  return /^(yes|ok|okay|yep|sure|go ahead|do it|proceed|continue|try again|run it|run npm (install|run dev|run build)|fix it|thanks|thank you)[.! ]*$/.test(text);
-}
-
-function extractPlanRoutingMeta(payload) {
-  const msgs = payload?.messages || [];
-  const joined = msgs
-    .slice(-4)
-    .map((m) => (typeof m?.content === 'string' ? m.content : ''))
-    .join('\n');
-
-  const isPlanHandoff = joined.includes('[APPROVED PLAN HANDOFF') || /\[DIFFICULTY:\s*(OPUS|SONNET|HAIKU)\]/i.test(joined);
-  const diffMatch = joined.match(/\[DIFFICULTY:\s*(OPUS|SONNET|HAIKU)\]/i);
-  const difficulty = diffMatch ? diffMatch[1].toUpperCase() : null;
-  const estTokens = Math.ceil(JSON.stringify(payload || {}).length / 4);
-
-  return { isPlanHandoff, difficulty, estTokens };
-}
-
-/**
- * Executes a chat completion within a single intelligence group (OPUS, SONNET, or HAIKU).
- * Rotates across all active keys for a provider before failing over to the next model in THAT SAME GROUP.
- * For finalized/difficulty-ranked plans, tries Groq's matching tier first (when under TPM budget),
- * and allows OPUS -> SONNET fallback (never down to HAIKU unless explicitly marked HAIKU).
- */
+/** Explicit staged execution uses its mapped Groq model. Ordinary requests use
+ * the requested group and never silently enter Groq or reinterpret user text as a handoff. */
 export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false }) {
-  const planMeta = extractPlanRoutingMeta(payload);
-  let group = stagePlan ? resolveModelGroup(requestedModel) : (planMeta.difficulty || resolveModelGroup(requestedModel));
-  if (!stagePlan && !planMeta.isPlanHandoff && shouldAutoRouteToHaiku(group, payload)) {
-    group = 'HAIKU';
-  }
+  const group = resolveModelGroup(requestedModel);
   const groups = getGroups();
   const candidates = stagePlan
     ? [{ ...GROQ_PLAN_MODELS[group], enabled: true }]
-    : [...(groups[group] || []).filter((m) => m.enabled !== false)];
-
-  if (!stagePlan && planMeta.isPlanHandoff && planMeta.estTokens < 4500 && GROQ_PLAN_MODELS[group]) {
-    candidates.unshift({ ...GROQ_PLAN_MODELS[group], enabled: true });
-  }
-
-  // If a plan is OPUS-grade and all OPUS models fail, cascade to SONNET (never down to HAIKU)
-  if (!stagePlan && planMeta.isPlanHandoff && group === 'OPUS') {
-    for (const m of (groups.SONNET || []).filter((x) => x.enabled !== false)) {
-      if (!candidates.some((c) => c.providerId === m.providerId && c.modelId === m.modelId)) {
-        candidates.push(m);
-      }
-    }
-  }
+    : [...(groups[group] || []).filter((m) => m.enabled !== false && m.providerId !== 'groq')];
 
   const attempts = [];
 
@@ -105,7 +58,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
           provider,
           isStream: result.isStream,
           response: result.response,
-          data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName, stagePlan ? 'build' : undefined),
+          data: result.isStream ? null : tagOpenAICompletion(result.data, group, `${provider.name} / ${candidate.modelId}`, stagePlan ? 'build' : undefined),
           attempts
         };
       }

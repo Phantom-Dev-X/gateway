@@ -42,8 +42,13 @@ type ToWebview =
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
   | { type: "busy"; busy: boolean }
   | { type: "restoreHistory"; entries: UiHistEntry[] }
-  | { type: "planReady"; plan: string }
+  | { type: "chatLoaded"; id: string; entries: UiHistEntry[] }
+  | { type: "chatList"; chats: { id: string; title: string; updatedAt: number; count: number }[]; activeId: string; legacyAvailable: boolean }
+  | { type: "draftPlan"; draft: string }
+  | { type: "planFinalizing" }
+  | { type: "planReady"; plan: string; paused?: boolean }
   | { type: "planCleared" }
+  | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
   | { type: "planFinished" }
   | { type: "shellPolicy"; enabled: boolean };
 
@@ -60,7 +65,12 @@ type FromWebview =
   | { type: "attachDropped"; path: string }
   | { type: "attachImage" }
   | { type: "toggleAutoShell" }
-  | { type: "persistHistory"; entries: UiHistEntry[] }
+  | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
+  | { type: "listChats" }
+  | { type: "openChat"; id: string }
+  | { type: "deleteChat"; id: string }
+  | { type: "importLegacy" }
+  | { type: "discussPlan" }
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel };
 
@@ -92,10 +102,12 @@ const attachmentsEl = $("#attachments");
 const jumpBtn = $<HTMLButtonElement>("#jump-bottom");
 const composer = $("#composer");
 const dropOverlay = $("#drop-overlay");
-const finalizeBtn = $<HTMLButtonElement>("#btn-finalize");
-const executePlanBtn = $<HTMLButtonElement>("#btn-execute-plan");
 const autoShellBtn = $<HTMLButtonElement>("#btn-auto-shell");
 const imageBtn = $<HTMLButtonElement>("#btn-image");
+const historyBtn = $<HTMLButtonElement>("#btn-history");
+const historyCloseBtn = $<HTMLButtonElement>("#btn-history-close");
+const historyPanel = $("#history-panel");
+const historyList = $("#history-list");
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -105,6 +117,7 @@ let model: GatewayModel = "SONNET";
 let mode: GatewayMode = "plan";
 let gatewayUrl = "http://localhost:4000";
 let busy = false;
+let pendingChoice: "plan" | "interaction" | null = null;
 let attachments: Attachment[] = [];
 let assistantBuf = "";
 let assistantEl: HTMLElement | null = null;
@@ -114,9 +127,38 @@ let thinkingEl: HTMLElement | null = null;
 
 /** Transcript for persistence / restore */
 let history: UiHistEntry[] = [];
+let currentChatId = "";
 
 /** Finalized plan text (set by planReady; cleared on new chat). */
 let finalizedPlan: string | null = null;
+let progressPlan = "";
+let progressStages: { label: string; status: string }[] = [];
+function resetProgress(planText: string) {
+  if (progressPlan === planText && progressStages.length) return;
+  progressPlan = planText;
+  try {
+    const plan = JSON.parse(planText);
+    progressStages = Array.isArray(plan.stages) ? plan.stages.map((s: any, i: number) => ({
+      label: `Stage ${i + 1}${Array.isArray(s.files) && s.files.length ? ` · ${s.files.join(", ")}` : ""}`,
+      status: "Not started",
+    })) : [];
+  } catch { progressStages = []; }
+  document.getElementById("stage-progress")?.remove();
+}
+function showProgress(heading: string, detail?: string) {
+  if (!progressStages.length) return;
+  let card = document.getElementById("stage-progress");
+  if (!card) { card = document.createElement("section"); card.id = "stage-progress"; card.className = "card approval plan-question"; chatEl.appendChild(card); }
+  card.replaceChildren();
+  const title = document.createElement("h4"); title.textContent = "Plan progress"; card.appendChild(title);
+  const summary = document.createElement("p"); summary.textContent = heading + (detail ? ` — ${detail}` : ""); card.appendChild(summary);
+  for (const stage of progressStages) {
+    const row = document.createElement("div"); row.className = "plan-stage";
+    const name = document.createElement("strong"); name.textContent = stage.label;
+    const status = document.createElement("span"); status.textContent = ` · ${stage.status}`;
+    row.append(name, status); card.appendChild(row);
+  }
+}
 
 /**
  * Smart auto-scroll:
@@ -172,13 +214,15 @@ function enhanceCodeBlocks(html: string): string {
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
+function flushPersist() {
+  if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+  if (!currentChatId) return;
+  vscode.setState({ history, model, mode, finalizedPlan, currentChatId });
+  vscode.postMessage({ type: "persistHistory", id: currentChatId, entries: [...history] });
+}
 function schedulePersist() {
   if (persistTimer) clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
-    persistTimer = null;
-    vscode.setState({ history, model, mode, finalizedPlan });
-    vscode.postMessage({ type: "persistHistory", entries: history });
-  }, 300);
+  persistTimer = setTimeout(() => { persistTimer = null; flushPersist(); }, 300);
 }
 
 function pushHist(entry: UiHistEntry) {
@@ -320,12 +364,7 @@ function addMsgCopyBar(div: HTMLElement) {
 /* ------------------------------------------------------------------ */
 
 function updatePlanButtons() {
-  // Finalize: Plan mode, idle, and there is something to plan
-  finalizeBtn.hidden = !(mode === "plan" && !busy && history.some((h) => h.kind === "user" || h.kind === "assistant"));
-  finalizeBtn.disabled = busy;
-  // Execute: only when a plan exists and we're not mid-turn
-  executePlanBtn.hidden = !finalizedPlan || busy;
-  executePlanBtn.disabled = busy;
+  // Plan decisions are conversation cards, never composer buttons.
 }
 
 function setFinalizedPlan(plan: string | null) {
@@ -552,6 +591,60 @@ function shortArgs(args: string): string {
   }
 }
 
+// Group only consecutive reads of the same identifiable file. Each tool still executes normally.
+let readGroup: { key: string; callId: string; name: string; args: string; count: number; summaries: string[] } | null = null;
+function readKey(name: string, args: string): string | null {
+  try {
+    const a = JSON.parse(args);
+    if (name === "read_file" && typeof a.path === "string" && a.path) return `path:${a.path.replace(/\\/g, "/")}`;
+    if (name === "recall_memory") {
+      const id = typeof a.id === "string" ? /^chunk_(file_[a-f0-9]{32})_\d+$/.exec(a.id)?.[1] : null;
+      const queryId = typeof a.query === "string" ? /^file:(file_[a-f0-9]{32})(?:\s|$)/.exec(a.query)?.[1] : null;
+      if (id || queryId) return `indexed:${id || queryId}`;
+    }
+  } catch { /* non-JSON or non-file arguments are not grouped */ }
+  return null;
+}
+function finishReadGroup() {
+  if (!readGroup) return;
+  const g = readGroup; readGroup = null;
+  chatEl.querySelector("details.tool-card[data-read-group='active']")?.removeAttribute("data-read-group");
+  const text = `${g.count} ${g.count === 1 ? "read" : "reads"} completed.\n${g.summaries.join("\n\n")}`;
+  endToolCard(g.callId, true, text);
+  pushHist({ kind: "tool", name: g.name, ok: true, summary: text.slice(0, 1000), args: g.args });
+}
+function startGroupedTool(callId: string, name: string, args: string) {
+  const key = readKey(name, args);
+  if (readGroup && key && readGroup.key === key) {
+    readGroup.callId = callId;
+    const card = chatEl.querySelector("details.tool-card[data-read-group='active']") as HTMLElement | null;
+    if (card) { card.dataset.callId = callId; const body = card.querySelector(".tool-body"); if (body) body.textContent = `Reading next chunk… (${readGroup.count} retrieved)`; }
+    return;
+  }
+  finishReadGroup();
+  addToolCard(callId, name, args);
+  if (key) {
+    const card = chatEl.querySelector(`details.tool-card[data-call-id="${CSS.escape(callId)}"]`) as HTMLElement | null;
+    if (card) card.dataset.readGroup = "active";
+    readGroup = { key, callId, name, args, count: 0, summaries: [] };
+  }
+}
+function finishGroupedTool(callId: string, name: string, ok: boolean, summary: string) {
+  if (readGroup && readGroup.callId === callId) {
+    if (!ok) {
+      readGroup = null; chatEl.querySelector("details.tool-card[data-read-group='active']")?.removeAttribute("data-read-group"); endToolCard(callId, false, summary);
+      pushHist({ kind: "tool", name, ok, summary: summary.slice(0, 300), args: "" }); return;
+    }
+    readGroup.count++; readGroup.summaries.push(summary.slice(0, 300));
+    const det = chatEl.querySelector(`details.tool-card[data-call-id="${CSS.escape(callId)}"]`);
+    const body = det?.querySelector(".tool-body");
+    if (body) body.textContent = `${readGroup.count} ${readGroup.count === 1 ? "chunk" : "chunks"} retrieved; checking if more are needed…`;
+    return;
+  }
+  endToolCard(callId, ok, summary);
+  pushHist({ kind: "tool", name, ok, summary: summary.slice(0, 300), args: "" });
+}
+
 function addToolCard(callId: string, name: string, args: string) {
   clearEmpty();
   const det = document.createElement("details");
@@ -660,7 +753,7 @@ function hideThinking() {
 function addImageApprovalCard(callId: string, filename: string, provider: string, reason: string, question: string) {
   clearEmpty();
   const card = document.createElement("section");
-  card.className = "card approval image-approval";
+  card.className = "card approval image-approval"; card.dataset.pendingInteraction = "1";
   const heading = document.createElement("h4");
   heading.textContent = "🖼  Another look at your image?";
   card.appendChild(heading);
@@ -678,7 +771,7 @@ function addImageApprovalCard(callId: string, filename: string, provider: string
   const allow = document.createElement("button"); allow.className = "card-btn"; allow.textContent = "Allow one more look";
   const deny = document.createElement("button"); deny.className = "card-btn danger"; deny.textContent = "Don't send";
   const settle = (approved: boolean) => {
-    actions.remove(); card.classList.add("resolved");
+    actions.remove(); card.classList.add("resolved"); delete card.dataset.pendingInteraction; pendingChoice = null;
     const status = document.createElement("div"); status.className = "resolution";
     status.textContent = approved ? "✓ Approved for this question" : "✕ Not sent";
     card.appendChild(status); vscode.postMessage({ type: "approve", callId, approved });
@@ -693,7 +786,7 @@ function addApprovalCard(callId: string, name: string, args: string, diff?: stri
   hideThinking();
   const card = document.createElement("div");
   card.className = "card approval";
-  card.dataset.callId = callId;
+  card.dataset.callId = callId; card.dataset.pendingInteraction = "1";
   let pathLabel = "";
   try {
     const o = JSON.parse(args);
@@ -736,13 +829,14 @@ function addApprovalCard(callId: string, name: string, args: string, diff?: stri
 
   const settle = (approved: boolean) => {
     // Keep the card in the transcript — just lock it in place
-    card.classList.add("resolved");
+    delete card.dataset.pendingInteraction; card.classList.add("resolved");
     card.querySelector(".card-actions")?.remove();
     card.querySelector(".raw-args")?.remove();
     const tag = document.createElement("div");
     tag.className = "resolution";
     tag.textContent = approved ? "✓ Approved" : "✕ Rejected";
     card.appendChild(tag);
+    pendingChoice = null;
     vscode.postMessage({ type: "approve", callId, approved });
     setBusy(true);
     showThinking();
@@ -829,12 +923,14 @@ function addQuestionCard(callId: string, question: string, options?: string[]) {
   clearEmpty();
   hideThinking();
   const card = buildQuestionCard(question, options, undefined, (a) => {
+    pendingChoice = null; delete card.dataset.pendingInteraction;
     vscode.postMessage({ type: "answer", callId, answer: a });
     // Record the answered question so it survives reloads
     pushHist({ kind: "question", question, options, answer: a });
     setBusy(true);
     showThinking();
   });
+  card.dataset.pendingInteraction = "1";
   chatEl.appendChild(card);
   stickToBottom = true;
   scrollBottom(true);
@@ -898,27 +994,25 @@ function extractMentions(text: string): string[] {
 /* Busy / Send ↔ Stop                                                  */
 /* ------------------------------------------------------------------ */
 
-function setBusy(b: boolean) {
-  busy = b;
-  modeSel.disabled = b;
-  finalizeBtn.disabled = b;
-  executePlanBtn.disabled = b;
+function updateSendButton() {
   const sendIcon = document.getElementById("send-icon");
   const stopIcon = document.getElementById("stop-icon");
-  if (b) {
-    sendBtn.classList.add("stop-mode");
-    sendBtn.title = "Stop generating";
-    if (sendIcon) sendIcon.hidden = true;
-    if (stopIcon) stopIcon.hidden = false;
-    hintEl.textContent = "Generating…";
-  } else {
-    sendBtn.classList.remove("stop-mode");
-    sendBtn.title = "Send (Enter)";
-    if (sendIcon) sendIcon.hidden = false;
-    if (stopIcon) stopIcon.hidden = true;
-    hintEl.textContent = "";
-    hideThinking();
-  }
+  // SVG elements do not implement HTMLElement.hidden; set the real attribute.
+  sendIcon?.toggleAttribute("hidden", busy);
+  stopIcon?.toggleAttribute("hidden", !busy);
+  sendBtn.classList.toggle("stop-mode", busy);
+  sendBtn.disabled = !busy && (!!pendingChoice || !inputEl.value.trim());
+  sendBtn.title = busy ? "Stop generating" : sendBtn.disabled ? "Enter a message to send" : "Send (Enter)";
+  sendBtn.setAttribute("aria-label", busy ? "Stop generating" : "Send");
+}
+
+function setBusy(b: boolean) {
+  busy = b;
+  modeSel.disabled = b || !!pendingChoice;
+  inputEl.disabled = b || !!pendingChoice;
+  hintEl.textContent = pendingChoice ? "Please answer the card above first." : b ? "Generating…" : "";
+  if (!b) hideThinking();
+  updateSendButton();
   updatePlanButtons();
 }
 
@@ -928,7 +1022,7 @@ function setBusy(b: boolean) {
 
 async function send() {
   const text = inputEl.value.trim();
-  if (!text || busy) return;
+  if (!text || busy || pendingChoice) return;
 
   const mentions = extractMentions(text);
   if (mentions.length) {
@@ -938,6 +1032,8 @@ async function send() {
     }, 4000);
   }
 
+  document.getElementById("draft-plan-card")?.remove();
+  document.getElementById("plan-approval-card")?.remove();
   vscode.postMessage({
     type: "send",
     text,
@@ -1007,18 +1103,26 @@ composer.addEventListener("drop", (e) => {
     if (typeof anyF.path === "string" && anyF.path) {
       vscode.postMessage({ type: "attachDropped", path: anyF.path });
     } else {
-      // Fallback for drops with no OS path.
-      const isImage = /^image\/(png|jpeg|gif|webp)$/.test(f.type);
-      if (f.size > (isImage ? 5 * 1024 * 1024 : 512 * 1024)) {
-        hintEl.textContent = `${f.name}: too large to attach without a path`;
-        continue;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const content = String(reader.result ?? "");
-        addAttachment({ name: f.name, content, kind: isImage ? "image" : "text" });
-      };
-      if (isImage) reader.readAsDataURL(f); else reader.readAsText(f);
+      // Identify image bytes, not only extension or a potentially missing browser MIME type.
+      if (f.size > 5 * 1024 * 1024) { hintEl.textContent = `${f.name}: too large (5MB maximum)`; continue; }
+      void f.arrayBuffer().then(buffer => {
+        const bytes = new Uint8Array(buffer);
+        const ascii = (start: number, n: number) => String.fromCharCode(...bytes.slice(start, start + n));
+        const mime = bytes.length >= 8 && [137,80,78,71,13,10,26,10].every((v, i) => bytes[i] === v) ? "image/png"
+          : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? "image/jpeg"
+          : ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP" ? "image/webp"
+          : /^GIF8[79]a$/.test(ascii(0, 6)) ? "image/gif" : null;
+        if (mime) {
+          const reader = new FileReader(); reader.onload = () => addAttachment({ name: f.name, content: String(reader.result || ""), kind: "image" });
+          reader.readAsDataURL(new Blob([buffer], { type: mime })); return;
+        }
+        if (f.size > 2 * 1024 * 1024) { hintEl.textContent = `${f.name}: text file too large (2MB maximum)`; return; }
+        try {
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw new Error("binary");
+          addAttachment({ name: f.name, content: text, kind: "text" });
+        } catch { hintEl.textContent = `${f.name}: unsupported binary file; attach UTF-8 text or a supported image`; }
+      }).catch(() => { hintEl.textContent = `${f.name}: could not read attachment`; });
     }
   }
 });
@@ -1030,16 +1134,23 @@ composer.addEventListener("drop", (e) => {
 sendBtn.addEventListener("click", () => {
   if (busy) {
     vscode.postMessage({ type: "stop" });
-    setBusy(false);
-    hideThinking();
+    hintEl.textContent = "Stopping…";
+    sendBtn.disabled = true;
   } else {
     void send();
   }
 });
 
 clearBtn.addEventListener("click", () => {
+  flushPersist();
   vscode.postMessage({ type: "clear" });
 });
+historyBtn.addEventListener("click", () => {
+  const opening = historyPanel.hidden;
+  historyPanel.hidden = !opening;
+  if (opening) { flushPersist(); vscode.postMessage({ type: "listChats" }); }
+});
+historyCloseBtn.addEventListener("click", () => { historyPanel.hidden = true; });
 
 attachBtn.addEventListener("click", () => {
   vscode.postMessage({ type: "attachActiveFile" });
@@ -1060,22 +1171,6 @@ modeSel.addEventListener("change", () => {
   schedulePersist();
 });
 
-finalizeBtn.addEventListener("click", () => {
-  if (busy || mode !== "plan") return;
-  vscode.postMessage({ type: "finalizePlan", model });
-  setBusy(true);
-  stickToBottom = true;
-  showThinking();
-});
-
-executePlanBtn.addEventListener("click", () => {
-  if (busy || !finalizedPlan) return;
-  vscode.postMessage({ type: "executePlan", model });
-  setBusy(true);
-  stickToBottom = true;
-  showThinking();
-});
-
 // Enter = send · Shift+Enter = newline
 inputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -1084,7 +1179,7 @@ inputEl.addEventListener("keydown", (e) => {
   }
 });
 
-inputEl.addEventListener("input", autoGrow);
+inputEl.addEventListener("input", () => { autoGrow(); updateSendButton(); });
 
 /** Keep jump button clear of the composer height. */
 function syncJumpOffset() {
@@ -1136,24 +1231,63 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       modelSel.value = model;
       break;
 
-    case "planReady":
-      setFinalizedPlan(msg.plan);
-      addSystemNote("Plan finalized. Review it, then approve to start. Shell commands require separate approval unless you enabled automatic commands in user settings.");
+    case "draftPlan": {
+      pendingChoice = "plan"; setBusy(busy);
       clearEmpty();
-      document.getElementById("plan-approval-card")?.remove();
-      const card = document.createElement("div");
-      card.id = "plan-approval-card";
-      card.className = "approval-card";
-      const approve = document.createElement("button");
-      approve.className = "card-btn";
-      approve.type = "button";
-      approve.textContent = "Approve & Start Plan";
-      approve.addEventListener("click", () => { if (!busy && finalizedPlan) { executePlanBtn.click(); card.remove(); } });
-      card.appendChild(approve);
-      chatEl.appendChild(card);
+      document.getElementById("draft-plan-card")?.remove();
+      const card = document.createElement("section");
+      card.id = "draft-plan-card"; card.className = "card approval plan-question";
+      const title = document.createElement("h4"); title.textContent = "Draft plan";
+      const draft = document.createElement("div"); draft.className = "plan-draft-text"; draft.textContent = msg.draft;
+      const question = document.createElement("p"); question.textContent = "Would you like me to finalize this plan?";
+      const actions = document.createElement("div"); actions.className = "card-actions";
+      const yes = document.createElement("button"); yes.type = "button"; yes.className = "card-btn"; yes.textContent = "Yes, finalize";
+      const later = document.createElement("button"); later.type = "button"; later.className = "card-btn secondary"; later.textContent = "Keep discussing";
+      yes.addEventListener("click", () => {
+        if (busy || mode !== "plan") return;
+        pendingChoice = null; actions.remove(); question.textContent = "Finalizing selected.";
+        vscode.postMessage({ type: "finalizePlan", model }); setBusy(true);
+      });
+      later.addEventListener("click", () => { if (busy) return; pendingChoice = null; vscode.postMessage({ type: "discussPlan" }); actions.remove(); question.textContent = "Not finalized. What would you like to change or discuss?"; setBusy(false); inputEl.focus(); });
+      actions.append(yes, later); card.append(title, draft, question, actions); chatEl.appendChild(card); scrollBottom(true);
+      break;
+    }
+
+    case "planFinalizing":
+      addSystemNote("Finalizing plan…");
       break;
 
+    case "planReady": {
+      pendingChoice = "plan"; setBusy(busy);
+      setFinalizedPlan(msg.plan); resetProgress(msg.plan);
+      addSystemNote(msg.paused ? "Plan paused. Review any partial changes before deciding whether to retry the current stage." : "Plan finalized. Please review it before deciding whether to start.");
+      clearEmpty();
+      document.getElementById("plan-approval-card")?.remove();
+      const card = document.createElement("section"); card.id = "plan-approval-card"; card.className = "card approval plan-question";
+      try {
+        const plan = JSON.parse(msg.plan);
+        const heading = document.createElement("h4"); heading.textContent = String(plan.title || "Finalized plan"); card.appendChild(heading);
+        if (Array.isArray(plan.stages)) plan.stages.forEach((stage: any, index: number) => {
+          const part = document.createElement("div"); part.className = "plan-stage";
+          const name = document.createElement("strong"); name.textContent = `Stage ${index + 1} · ${String(stage.group || "")}`;
+          const files = document.createElement("div"); files.className = "plan-files"; files.textContent = `Files: ${Array.isArray(stage.files) ? stage.files.join(", ") : ""}`;
+          const prompt = document.createElement("div"); prompt.className = "plan-draft-text"; prompt.textContent = String(stage.prompt || "");
+          part.append(name, files, prompt); card.appendChild(part);
+        });
+      } catch { pendingChoice = null; setFinalizedPlan(null); vscode.postMessage({ type: "discussPlan" }); setBusy(busy); const text = document.createElement("p"); text.textContent = "Plan could not be displayed. Do not start; please finalize again."; card.appendChild(text); chatEl.appendChild(card); break; }
+      const question = document.createElement("p"); question.textContent = msg.paused ? "The plan is paused. Resume the current stage from the beginning after reviewing partial changes?" : "Approve this plan and start its stages?";
+      const actions = document.createElement("div"); actions.className = "card-actions";
+      const approve = document.createElement("button"); approve.type = "button"; approve.className = "card-btn"; approve.textContent = msg.paused ? "Resume plan" : "Approve and start";
+      const later = document.createElement("button"); later.type = "button"; later.className = "card-btn secondary"; later.textContent = msg.paused ? "Discuss instead" : "Not yet";
+      approve.addEventListener("click", () => { if (busy || !finalizedPlan) return; pendingChoice = null; actions.remove(); question.textContent = msg.paused ? "Approved — retrying the current stage." : "Approved — starting stages."; vscode.postMessage({ type: "executePlan", model }); setBusy(true); showThinking(); });
+      later.addEventListener("click", () => { if (busy) return; pendingChoice = null; vscode.postMessage({ type: "discussPlan" }); setFinalizedPlan(null); actions.remove(); question.textContent = msg.paused ? "Resume state cleared; partial changes remain. What would you like to discuss?" : "Not started. What would you like to change or discuss?"; setBusy(false); inputEl.focus(); });
+      actions.append(approve, later); card.append(question, actions); chatEl.appendChild(card);
+      showProgress(msg.paused ? "Paused · awaiting your decision" : "Awaiting your decision"); scrollBottom(true);
+      break;
+    }
+
     case "planCleared":
+      if (pendingChoice === "plan") { pendingChoice = null; setBusy(busy); }
       document.getElementById("plan-approval-card")?.remove();
       setFinalizedPlan(null);
       break;
@@ -1161,8 +1295,17 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
     case "shellPolicy":
       autoShellBtn.textContent = msg.enabled ? "⚠ Auto shell ON" : "Auto shell OFF";
       autoShellBtn.setAttribute("aria-pressed", String(msg.enabled));
-      autoShellBtn.title = msg.enabled ? "Automatic shell commands ON: may execute arbitrary code and bypass file scope. Click to disable." : "Automatic shell commands OFF. Click to enable with confirmation.";
+      autoShellBtn.title = msg.enabled ? "Automatic shell commands ON in trusted Build mode and approved stages; Plan and final review remain read-only. Click to disable." : "Automatic shell commands OFF. Click to enable with confirmation.";
       break;
+
+    case "stageProgress": {
+      clearEmpty();
+      const label: Record<string, string> = { working: "Working", editing: "Editing", checking: "Checking", completed: "Completed", waiting: "Waiting for you", review: "Final review", paused: "Paused", finished: "Finished" };
+      if (msg.stage >= 1 && msg.stage <= progressStages.length && !["review", "finished"].includes(msg.phase)) progressStages[msg.stage - 1].status = label[msg.phase] || msg.phase;
+      showProgress(msg.phase === "review" || msg.phase === "finished" ? label[msg.phase] : `Stage ${msg.stage || "–"} of ${msg.total} · ${label[msg.phase] || msg.phase}`, msg.detail);
+      scrollBottom();
+      break;
+    }
 
     case "planFinished":
       addSystemNote("All stages completed and the final AI integration review passed. Review the changes and run any project-specific tests before relying on them.");
@@ -1180,6 +1323,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
     }
 
     case "assistantDelta":
+      if (msg.text.trim()) finishReadGroup();
       hideThinking();
       // Keep reply-space until chatEnd so the reply fills the gap without jumping
       ensureAssistantEl();
@@ -1192,31 +1336,41 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       break;
 
     case "toolStart":
-      addToolCard(msg.callId, msg.name, msg.args);
+      startGroupedTool(msg.callId, msg.name, msg.args);
       break;
 
     case "toolEnd":
-      endToolCard(msg.callId, msg.ok, msg.summary);
-      pushHist({ kind: "tool", name: msg.name, ok: msg.ok, summary: msg.summary.slice(0, 300), args: "" });
+      finishGroupedTool(msg.callId, msg.name, msg.ok, msg.summary);
       schedulePersist();
       break;
 
     case "imageApprovalRequest":
+      pendingChoice = "interaction"; setBusy(true);
       hideThinking();
       addImageApprovalCard(msg.callId, msg.filename, msg.provider, msg.reason, msg.question);
       break;
 
     case "approvalRequest":
-      setBusy(false);
+      pendingChoice = "interaction"; setBusy(true);
       addApprovalCard(msg.callId, msg.name, msg.args, msg.diff);
       break;
 
     case "questionRequest":
-      setBusy(false);
+      pendingChoice = "interaction"; setBusy(true);
+      hideThinking();
       addQuestionCard(msg.callId, msg.question, msg.options);
       break;
 
     case "chatEnd":
+      finishReadGroup();
+      if (pendingChoice === "interaction") {
+        pendingChoice = null;
+        chatEl.querySelectorAll<HTMLElement>("[data-pending-interaction]").forEach(card => {
+          delete card.dataset.pendingInteraction; card.classList.add("resolved");
+          card.querySelector(".card-actions")?.remove(); card.querySelector(".other-row")?.remove();
+          const note = document.createElement("div"); note.className = "resolution"; note.textContent = "Cancelled or interrupted."; card.appendChild(note);
+        });
+      }
       hideThinking();
       finishAssistant();
       setBusy(false);
@@ -1227,6 +1381,10 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       break;
 
     case "clear":
+      readGroup = null; progressPlan = ""; progressStages = [];
+      pendingChoice = null; setBusy(false);
+      flushPersist();
+      currentChatId = "";
       chatEl.innerHTML = "";
       assistantEl = null;
       assistantBuf = "";
@@ -1236,7 +1394,6 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       history = [];
       finalizedPlan = null;
       vscode.setState({ history: [], model, mode, finalizedPlan: null });
-      vscode.postMessage({ type: "persistHistory", entries: [] });
       updatePlanButtons();
       showEmpty();
       break;
@@ -1256,6 +1413,45 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       if (msg.busy) showThinking();
       break;
 
+    case "chatLoaded":
+      readGroup = null; progressPlan = ""; progressStages = [];
+      pendingChoice = null; setBusy(false);
+      if (currentChatId && currentChatId !== msg.id) flushPersist();
+      currentChatId = msg.id;
+      history = Array.isArray(msg.entries) ? msg.entries : [];
+      finalizedPlan = null;
+      attachments = []; renderAttachments();
+      inputEl.value = ""; autoGrow(); updateSendButton();
+      renderHistory(history);
+      historyPanel.hidden = true;
+      vscode.setState({ history, model, mode, finalizedPlan, currentChatId });
+      break;
+
+    case "chatList": {
+      historyList.innerHTML = "";
+      if (!msg.chats.length) {
+        const empty = document.createElement("p"); empty.className = "history-empty"; empty.textContent = "No saved conversations yet."; historyList.appendChild(empty);
+      }
+      if (msg.legacyAvailable) {
+        const legacy = document.createElement("button"); legacy.type = "button"; legacy.className = "legacy-import";
+        legacy.textContent = "Import previous transcript";
+        legacy.title = "Import the last transcript saved by an older version";
+        legacy.addEventListener("click", () => { flushPersist(); vscode.postMessage({ type: "importLegacy" }); });
+        historyList.appendChild(legacy);
+      }
+      for (const item of msg.chats) {
+        const row = document.createElement("div"); row.className = "history-row" + (item.id === msg.activeId ? " active" : "");
+        const open = document.createElement("button"); open.type = "button"; open.className = "history-open";
+        const title = document.createElement("strong"); title.textContent = item.title;
+        const meta = document.createElement("span"); meta.textContent = new Date(item.updatedAt).toLocaleString() + (item.id === msg.activeId ? " · Current" : "");
+        open.append(title, meta); open.addEventListener("click", () => { flushPersist(); vscode.postMessage({ type: "openChat", id: item.id }); });
+        const del = document.createElement("button"); del.type = "button"; del.className = "history-delete"; del.textContent = "×"; del.title = "Delete conversation"; del.setAttribute("aria-label", `Delete ${item.title}`);
+        del.addEventListener("click", () => { flushPersist(); vscode.postMessage({ type: "deleteChat", id: item.id }); });
+        row.append(open, del); historyList.appendChild(row);
+      }
+      break;
+    }
+
     case "restoreHistory":
       // Prefer host-saved transcript (survives window reloads)
       if (msg.entries?.length) {
@@ -1271,9 +1467,10 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
 /* Boot                                                                */
 /* ------------------------------------------------------------------ */
 
-const restored = restoreFromLocal();
-if (!restored) showEmpty();
+// The host owns workspace-scoped sessions; do not restore a potentially stale webview transcript.
+showEmpty();
 updateJumpBtn();
 updatePlanButtons();
 autoGrow();
+updateSendButton();
 vscode.postMessage({ type: "ready" });

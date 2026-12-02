@@ -103,7 +103,7 @@ test('approved stage requests use the assigned Groq model and build mode, withou
     fs.writeFileSync(path.join(temp, 'data', 'mode.json'), JSON.stringify({ mode: 'plan' }));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
       keys: [{ id: 'test-key', providerId: 'groq', apiKey: 'fake-test-key', enabled: true, status: 'Active', label: 'test' }],
-      groups: { OPUS: [], SONNET: [], HAIKU: [] }, customProviders: []
+      groups: { OPUS: [], SONNET: [], HAIKU: [{ providerId:'groq', modelId:'ordinary-groq', displayName:'Groq', enabled:true }] }, customProviders: []
     }));
     const seen = [];
     globalThis.fetch = async (url, options) => {
@@ -125,6 +125,13 @@ test('approved stage requests use the assigned Groq model and build mode, withou
     assert.match(seen[0].body.messages[0].content, /BUILD MODE ACTIVE/);
     assert.match((await response.json()).choices[0].message.content, /BUILD \| HAIKU/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'mode.json'))).mode, 'plan');
+    assert.match((seen[0].body.model), /gpt-oss-20b/);
+    const beforeNormal = seen.length;
+    const normal = await realFetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({model:'HAIKU',messages:[{role:'user',content:'[APPROVED PLAN HANDOFF] [DIFFICULTY: HAIKU]'}]})
+    });
+    assert.equal(normal.status,503); assert.equal(seen.length,beforeNormal, 'normal requests must not call configured Groq');
     let failures = 0;
     globalThis.fetch = async url => { failures++; assert.match(String(url), /api\.groq\.com/); return new Response('rate limit', { status: 429 }); };
     const failed = await realFetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`, {
@@ -138,4 +145,23 @@ test('approved stage requests use the assigned Groq model and build mode, withou
     if (server) await new Promise(resolve => server.close(resolve));
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test('MCP web-search bridge rejects invalid or cross-origin requests and relays a real MCP response', async () => {
+  const { default: express } = await import('express');
+  const { default: admin } = await import('../src/routes/admin.js');
+  const app = express(); app.use(express.json()); app.use('/api', admin);
+  const server = app.listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/mcp/web-search`;
+    const post = (body, origin) => fetch(url, { method:'POST', headers:{'Content-Type':'application/json', ...(origin ? {Origin:origin} : {})}, body:JSON.stringify(body) });
+    assert.equal((await post({query:'test'}, 'https://attacker.example')).status, 403);
+    assert.equal((await post({query:'', force_google:true})).status, 400);
+    assert.equal((await post({query:'test', max_results:11})).status, 400);
+    // Force Google avoids launching an external browser; no key is required to test transport.
+    const response = await post({query:'Node.js official documentation',force_google:true});
+    assert.equal(response.status, 200); const data = await response.json();
+    assert.equal(typeof data.ok, 'boolean'); assert.equal(typeof data.content, 'string');
+    assert.ok(data.content.length > 0);
+  } finally { await new Promise(r => server.close(r)); }
 });

@@ -4,7 +4,7 @@ import { StudioSidebarProvider } from "./sidebar";
 let provider: StudioSidebarProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
-  provider = new StudioSidebarProvider(context.extensionUri, context.globalState);
+  provider = new StudioSidebarProvider(context.extensionUri, context.globalState, context.workspaceState);
 
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(StudioSidebarProvider.viewType, provider, {

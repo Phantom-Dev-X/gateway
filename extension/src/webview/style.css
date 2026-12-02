@@ -1153,8 +1153,14 @@ button {
   box-shadow: 0 2px 8px color-mix(in srgb, var(--danger) 45%, transparent);
 }
 
-.send-btn svg {
-  display: block;
+.send-btn svg { display: block; }
+.send-btn svg[hidden] { display: none !important; }
+.send-btn:disabled {
+  background: var(--vscode-button-secondaryBackground, #666);
+  color: var(--vscode-disabledForeground, #b5b5b5);
+  box-shadow: none;
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* ---------- Empty state ---------- */
@@ -1232,3 +1238,51 @@ button {
 .image-approval-field { border-left: 2px solid var(--accent); padding: 3px 0 3px 10px; margin: 10px 0; }
 .image-approval-field strong { font-size: 11px; }
 .image-approval-field p { margin: 3px 0 0; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.plan-question { margin: 14px 0; }
+.plan-question h4 { margin: 0 0 10px; }
+.plan-question p { margin: 12px 0 8px; }
+.plan-draft-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.plan-stage { padding: 10px 0; border-top: 1px solid var(--border); }
+.plan-files { color: var(--muted); font-size: 12px; margin: 4px 0; overflow-wrap: anywhere; }
+
+/* Conversation history: compact, theme-aware panel in the sidebar. */
+.history-panel {
+  position: absolute; z-index: 40; inset: 54px 8px 8px;
+  background: var(--vscode-sideBar-background, #1e1e1e);
+  border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 16px 45px rgba(0,0,0,.38); overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.history-panel[hidden] { display: none !important; }
+.history-heading { display: flex; align-items: flex-start; justify-content: space-between; padding: 16px 14px 12px; border-bottom: 1px solid var(--border); }
+.history-heading strong, .history-heading span { display: block; }
+.history-heading strong { font-size: 14px; letter-spacing: .01em; }
+.history-heading span { margin-top: 4px; color: var(--muted); font-size: 11px; }
+.history-heading .icon-btn { font-size: 22px; line-height: 1; }
+.history-list { overflow-y: auto; padding: 8px; }
+.history-empty { margin: 24px 12px; color: var(--muted); text-align: center; }
+.history-row { display: flex; align-items: center; gap: 4px; border: 1px solid transparent; border-radius: 10px; margin-bottom: 4px; }
+.history-row:hover, .history-row.active { background: color-mix(in srgb, var(--accent) 10%, var(--elevated)); border-color: color-mix(in srgb, var(--accent) 25%, var(--border)); }
+.history-open { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; border: 0; background: transparent; color: var(--fg); text-align: left; padding: 11px; cursor: pointer; }
+.history-open strong { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.history-open span { color: var(--muted); font-size: 10.5px; }
+.history-delete { border: 0; background: transparent; color: var(--muted); border-radius: 7px; font-size: 20px; width: 30px; height: 30px; cursor: pointer; margin-right: 5px; }
+.history-delete:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+/* Clear hierarchy for questions, approvals, and staged plans. */
+.card { border-radius: 14px; border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border)); background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 6%, var(--elevated)), var(--elevated)); box-shadow: 0 6px 18px rgba(0,0,0,.12); padding: 14px; }
+.card h4 { color: var(--fg); font-weight: 650; font-size: 13px; line-height: 1.4; }
+.card .question-text, .plan-draft-text { line-height: 1.6; color: var(--fg); }
+.card-actions { gap: 8px; flex-wrap: wrap; }
+.card-btn { border-radius: 9px; padding: 8px 12px; font-weight: 600; transition: filter .15s, transform .15s; }
+.card-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.card-btn:focus-visible, .history-open:focus-visible, .history-delete:focus-visible, .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card-btn.secondary { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+.plan-stage { padding: 12px; margin: 9px 0; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--bg) 60%, var(--elevated)); }
+.plan-stage strong { color: var(--accent); }
+.plan-question > p { font-weight: 600; line-height: 1.5; }
+.image-approval-field { border-left-color: color-mix(in srgb, var(--accent) 75%, transparent); }
+@media (prefers-reduced-motion: reduce) { .card-btn { transition: none; } }
+.legacy-import { display: block; width: 100%; padding: 10px; margin: 4px 0 10px; border-radius: 9px; border: 1px dashed var(--accent); color: var(--fg); background: transparent; cursor: pointer; text-align: left; }
+.legacy-import:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }

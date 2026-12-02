@@ -29,7 +29,7 @@ Plan files persist in `data/plans/` (git-ignored) until deleted and contain prom
 
 ## Tests
 
-Run `npm ci`, then `npm test`. Syntax-check files with `find src mcp tests -name '*.js' -print0 | xargs -0 -n1 node --check` on Unix, or `Get-ChildItem src,mcp,tests -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }` in PowerShell. Tests are local and do not require provider API keys; they do not test real providers or the extension.
+Run `pnpm install --frozen-lockfile`, then `pnpm test`. Syntax-check files with `find src mcp tests -name '*.js' -print0 | xargs -0 -n1 node --check` on Unix, or `Get-ChildItem src,mcp,tests -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }` in PowerShell. Tests are local and do not require provider API keys; they do not test real providers or the extension.
 
 ## Extension safety and limits
 
@@ -48,3 +48,7 @@ The initial vision prompt asks for detailed observable layout, text and styling,
 Treat the secret and gateway admin API as privileged: use localhost or HTTPS, never give it to the coding AI, keep it outside the workspace, and do not expose the API to untrusted callers. This is not a security boundary against a client with arbitrary shell or process/environment access, or access to the original image and other upload paths. Auto shell approval increases that risk. The original description is preserved; image recall lists recent follow-up note IDs, and each full note is retrievable by ID. Use `image_notes:<imageId>:<offset>` to list older notes in pages. Notes remain until image deletion; old string-only cached answers remain readable, although their original question wasn't retained in earlier versions.
 
 Cloudflare Workers AI is an additional vision provider. Configure a Cloudflare API token and account ID in the gateway, select `cloudflare` in the extension, and accept any model license required by Cloudflare. The configured model is `@cf/meta/llama-3.2-11b-vision-instruct` via the Workers AI OpenAI-compatible endpoint. Its daily free neuron allocation is shared with other Workers AI usage; paid-plan overages may be billed. The provider path has not been tested with live Cloudflare credentials.
+
+## Extension web search and routing
+
+The companion extension can call `web_search` through the local `/api/mcp/web-search` bridge. It exposes only search, not arbitrary MCP tools, commands, or page screenshot fetching. The endpoint rejects foreign web origins. MCP search still uses headless Edge with Gemini grounding fallback; provider credentials and working Edge/network access are required. Ordinary chat and the extension's final review use the requested group and exclude Groq; stage-flagged execution uses its mapped Groq model with no silent fallback. Groq vision remains separately configured. If all ordinary-chat candidates are Groq, normal chat will fail until a non-Groq provider is configured.

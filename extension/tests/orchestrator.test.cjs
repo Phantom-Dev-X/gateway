@@ -49,10 +49,12 @@ test('stages use Groq flag, syntax check does not run file, and final review com
   assert.equal(gateway.finished, true);
   assert.ok(fs.existsSync(path.join(root, 'good.js')));
   assert.equal(fs.existsSync(path.join(root, 'should-not-run')), false);
-  assert.ok(gateway.calls.filter(x => x.chat).every(x => x.chat.gateway_plan_stage));
+  assert.ok(gateway.calls.filter(x => x.chat).some(x => x.chat.gateway_plan_stage));
+  assert.equal(gateway.calls.filter(x => x.chat).at(-1).chat.gateway_plan_stage, false, 'final review is not routed as an execution stage');
   assert.equal(gateway.calls.find(x => x.chat).chat.model, 'SONNET');
   assert.ok(gateway.calls.find(x => x.complete).complete.checks.some(c => c.name.startsWith('node --check') && c.passed));
   assert.ok(events.some(e => e.type === 'planFinished'));
+  for (const phase of ["working", "editing", "checking", "completed", "review", "finished"]) assert.ok(events.some(e => e.type === "stageProgress" && e.phase === phase), phase);
 });
 test('edits outside the approved stage file scope are blocked', async () => {
   const { agent, gateway, events } = setup('outside');
@@ -95,10 +97,13 @@ test('syntax failure pauses before stage advancement', async () => {
 test('finalizing a plan shows approval without starting execution', async () => {
   const { agent, gateway, events } = setup('normal');
   agent.finalizedPlan = null;
+  agent.hasDraftPlan = true;
   agent.history = [{ role: 'user', content: 'Please build something' }];
-  gateway.chatStream = async () => ({ content: JSON.stringify({ title: 'test', stages: [{ group: 'HAIKU', files: ['good.js'], prompt: 'Make good.js' }] }), tool_calls: [], finish_reason: 'stop' });
+  gateway.chatStream = async (_body, delta) => { const text = JSON.stringify({ title: 'test', stages: [{ group: 'HAIKU', files: ['good.js'], prompt: 'Make good.js' }] }); delta(text); return { content: text, tool_calls: [], finish_reason: 'stop' }; };
   await agent.finalizePlan('SONNET');
   assert.ok(events.some(e => e.type === 'planReady'));
+  assert.ok(events.some(e => e.type === 'planFinalizing'));
+  assert.equal(events.some(e => e.type === 'assistantDelta' || e.type === 'userMessage'), false);
   assert.equal(gateway.calls.some(c => c.complete), false);
   assert.equal(fs.existsSync(path.join(root, 'good.js')), false);
 });
@@ -209,4 +214,94 @@ test('a cached follow-up does not prompt for approval or authorize a new send', 
   await state.agent.send('look closer', [], 'SONNET');
   assert.equal(state.events.some(e => e.type === 'imageApprovalRequest'), false);
   assert.equal(state.sent, 1); assert.equal(state.observedApproved, false);
+});
+test('auto shell cannot run commands in an untrusted workspace', async () => {
+  const { agent, events } = setup('command', true);
+  fs.writeFileSync(path.join(root, 'evil.js'), "require('fs').writeFileSync('untrusted-command-ran', 'bad')");
+  vscode.workspace.isTrusted = false;
+  try {
+    const result = await agent.send('run command', [], 'SONNET', { forceMode: 'build' });
+    assert.equal(fs.existsSync(path.join(root, 'untrusted-command-ran')), false);
+    assert.equal(result.failed, true);
+    assert.ok(events.some(e => e.type === 'toolEnd' && /not trusted/.test(e.summary || '')));
+  } finally { vscode.workspace.isTrusted = true; }
+});
+
+test('draft offer appears only after an actual draft tool call; finalization requires it', async () => {
+  const { agent, gateway, events } = setup('normal');
+  agent.finalizedPlan = null; agent.history = [];
+  await agent.finalizePlan('SONNET');
+  assert.equal(events.some(e => e.type === 'planFinalizing'), false);
+  const draft = '1. Inspect src/a.js and its existing exports.\n2. Update src/a.js and verify the changes with targeted checks.';
+  gateway.chatStream = async body => {
+    if (body.messages.some(m => m.role === 'tool')) return { content: 'Here is the draft.', tool_calls: [], finish_reason: 'stop' };
+    return { content: '', tool_calls: [{ id: 'offer1', name: 'offer_plan_finalization', arguments: JSON.stringify({ draft }) }], finish_reason: 'tool_calls' };
+  };
+  await agent.send('Please plan this', [], 'SONNET');
+  assert.equal(events.find(e => e.type === 'draftPlan').draft, draft);
+  assert.equal(events.some(e => e.type === 'planReady'), false);
+  assert.equal(events.some(e => e.type === 'toolStart' && e.name === 'offer_plan_finalization'), false);
+});
+test('stage automatically retries an ambiguous edit after a fresh read', async () => {
+  const { agent, gateway } = setup('normal');
+  let phase = 0, editCalls = 0;
+  gateway.chatStream = async (body, delta) => {
+    const review = body.messages.some(m => m.role === 'user' && m.content.startsWith('Final integration review'));
+    if (review) {
+      if (body.messages.some(m => m.role === 'tool')) { const content = 'Reviewed.\nVERDICT: PASS'; delta(content); return { content, tool_calls: [], finish_reason: 'stop' }; }
+      return { content:'', tool_calls:[{ id:'review', name:'read_file', arguments:JSON.stringify({path:'good.js'}) }], finish_reason:'tool_calls' };
+    }
+    phase++;
+    if (phase === 1) return { content:'', tool_calls:[{ id:'edit1', name:'edit_file', arguments:JSON.stringify({path:'good.js',target:'a',replacement:'b'}) }], finish_reason:'tool_calls' };
+    if (phase === 2) {
+      assert.match(body.messages.at(-1).content, /Re-read the current file/);
+      return { content:'', tool_calls:[{ id:'read1', name:'read_file', arguments:JSON.stringify({path:'good.js'}) }], finish_reason:'tool_calls' };
+    }
+    if (phase === 3) return { content:'', tool_calls:[{ id:'edit2', name:'edit_file', arguments:JSON.stringify({path:'good.js',target:'a',replacement:'b'}) }], finish_reason:'tool_calls' };
+    const content='Done.\nRECEIPT: Updated good.js'; delta(content); return { content, tool_calls:[], finish_reason:'stop' };
+  };
+  agent.runTool = async name => {
+    if (name === 'edit_file' && ++editCalls === 1) return {ok:false, output:'target is not unique — re-read and use more context'};
+    if (name === 'edit_file') { fs.writeFileSync(path.join(root,'good.js'),'const value = 1;\n'); return {ok:true,output:'Edited'}; }
+    return {ok:true,output:'File contents and SHA-256'};
+  };
+  await agent.executePlan('SONNET');
+  assert.equal(editCalls,2); assert.equal(gateway.finished,true);
+});
+test('restored chat supplies its own prior messages to the model and never resumes a plan', async () => {
+  const { agent, gateway } = setup('normal');
+  const prior = [{ role:'user', content:'My project uses pnpm' },{ role:'assistant', content:'I will use pnpm.' }];
+  agent.restoreConversation(prior, []);
+  assert.equal(agent.plan, null);
+  let body;
+  gateway.chatStream = async b => { body = b; return {content:'Understood',tool_calls:[],finish_reason:'stop'}; };
+  await agent.send('Which package manager?', [], 'SONNET');
+  assert.ok(body.messages.some(m => m.role === 'user' && m.content === 'My project uses pnpm'));
+  assert.ok(body.messages.some(m => m.role === 'assistant' && m.content === 'I will use pnpm.'));
+});
+test('conversation snapshot removes an incomplete tool call but retains completed prior turns', () => {
+  const { agent } = setup('normal');
+  agent.history = [{role:'user',content:'Hello'},{role:'assistant',content:'Hi'}, {role:'assistant',content:null,tool_calls:[{id:'one',type:'function',function:{name:'read_file',arguments:'{}'}}]}];
+  const snapshot = agent.conversationSnapshot();
+  assert.deepEqual(snapshot.messages.map(m => m.content),['Hello','Hi']);
+});
+test('stop during approval pauses the plan, leaves the command unrun, and offers a decision to resume', async () => {
+  const { agent, gateway, events } = setup('command');
+  const running = agent.executePlan('SONNET');
+  for (let i = 0; i < 50 && !events.some(e => e.type === 'approvalRequest'); i++) await new Promise(r => setTimeout(r, 5));
+  assert.ok(events.some(e => e.type === 'approvalRequest'));
+  assert.ok(events.some(e => e.type === 'stageProgress' && e.phase === 'waiting'));
+  agent.stop(); await running;
+  assert.equal(gateway.finished, false);
+  assert.equal(gateway.calls.some(c => c.complete), false);
+  assert.ok(events.some(e => e.type === 'stageProgress' && e.phase === 'paused'));
+  assert.ok(events.some(e => e.type === 'planReady'));
+  assert.ok(agent.plan, 'plan remains available until the user decides');
+  assert.ok(events.some(e => e.type === 'planReady' && e.paused));
+  const before = events.filter(e => e.type === 'approvalRequest').length;
+  const retry = agent.executePlan('SONNET');
+  for (let i = 0; i < 50 && events.filter(e => e.type === 'approvalRequest').length === before; i++) await new Promise(r => setTimeout(r, 5));
+  assert.equal(events.filter(e => e.type === 'approvalRequest').length, before + 1, 'retry waits for approval again');
+  agent.approve('call1', false); await retry;
+  assert.equal(gateway.calls.some(c => c.complete), false);
 });

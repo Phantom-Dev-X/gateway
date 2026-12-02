@@ -1,4 +1,6 @@
 import express from 'express';
+import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -115,7 +117,7 @@ function readJsonOrEmpty(filePath) {
 }
 
 // Sensitive local file and plan data must not be readable by arbitrary websites.
-router.use(['/chunks', '/plans', '/memory', '/images'], (req, res, next) => {
+router.use(['/chunks', '/plans', '/memory', '/images', '/mcp'], (req, res, next) => {
   const origin = req.get('origin');
   if (!origin) return next();
   try {
@@ -125,6 +127,29 @@ router.use(['/chunks', '/plans', '/memory', '/images'], (req, res, next) => {
     }
     return next();
   } catch { return res.status(403).json({ error: 'Invalid origin' }); }
+});
+
+// A deliberately narrow bridge: other MCP tools include arbitrary shell and external image sends.
+// They are not exposed here, so extension safety/approval policies cannot be bypassed.
+router.post('/mcp/web-search', async (req, res) => {
+  const { query, max_results, force_google } = req.body || {};
+  if (typeof query !== 'string' || !query.trim() || query.length > 1000 ||
+      (max_results !== undefined && (!Number.isInteger(max_results) || max_results < 1 || max_results > 10)) ||
+      (force_google !== undefined && typeof force_google !== 'boolean')) {
+    return res.status(400).json({ error: 'Invalid search arguments.' });
+  }
+  const client = new McpClient({ name: 'studio-index-extension-search', version: '1.0.0' }, { capabilities: {} });
+  let closed = false;
+  const close = () => { if (!closed) { closed = true; void client.close().catch(() => {}); } };
+  const timer = setTimeout(close, 60000);
+  res.once('close', close);
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_SERVER_PATH], cwd: PROJECT_ROOT, stderr: 'pipe' }));
+    const result = await client.callTool({ name: 'web_search', arguments: { query: query.trim(), ...(max_results !== undefined ? { max_results } : {}), ...(force_google !== undefined ? { force_google } : {}) } });
+    if (!res.destroyed) res.json({ ok: !result.isError, content: (result.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').slice(0, 20000) });
+  } catch (err) {
+    if (!res.destroyed) res.status(502).json({ error: `MCP search failed: ${String(err?.message || err).slice(0, 300)}` });
+  } finally { clearTimeout(timer); close(); }
 });
 
 router.get('/memory', (req, res) => {
