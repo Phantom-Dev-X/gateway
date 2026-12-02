@@ -103,6 +103,7 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   newChat() {
+    if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Decide whether to resume or discuss the paused plan before starting a new chat. Switching would lose its session-only undo checkpoint."); return; }
     if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before starting a new chat."); return; }
     this.loop.clear();
     this.chats.create();
@@ -244,6 +245,7 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
         this.post({ type: "chatList", chats: this.chats.list(), activeId: this.chats.current().id, legacyAvailable: this.legacyHistory().length > 0 });
         break;
       case "openChat": {
+        if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Decide whether to resume or discuss the paused plan before switching chats; its undo checkpoint is session-only."); break; }
         if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before switching chats."); break; }
         const selected = this.chats.select(msg.id);
         if (!selected) { void vscode.window.showErrorMessage("That chat could not be found."); break; }
@@ -252,6 +254,7 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
         break;
       }
       case "importLegacy": {
+        if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Decide what to do with the paused plan before importing history."); break; }
         if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before importing history."); break; }
         const entries = this.legacyHistory(); if (!entries.length) break;
         const answer = await vscode.window.showWarningMessage("Import the old single transcript? It may come from a different workspace. Only visible user and assistant text can be restored; attachments, tool context and pending plans cannot.", { modal: true }, "Import transcript");
@@ -266,6 +269,7 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
         break;
       }
       case "deleteChat": {
+        if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Decide what to do with the paused plan before deleting a chat."); break; }
         if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current operation before deleting a chat."); break; }
         const selected = this.chats.list().find(c => c.id === msg.id);
         if (!selected) break;
@@ -339,9 +343,12 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
         this.chats.setEntries(msg.id, msg.entries);
         this.saveChats();
         break;
-      case "discussPlan":
-        this.loop.discussPlan();
+      case "discussPlan": {
+        const result = await this.loop.discussPlan(msg.keepChanges === true);
+        if (result.ok) { const snapshot = this.loop.conversationSnapshot(); this.chats.setConversation(this.chats.current().id, snapshot.messages, snapshot.imageRefs); this.saveChats(); }
+        this.post({ type: "discussPlanResult", ...result });
         break;
+      }
       case "finalizePlan":
         this.model = msg.model;
         void this.loop.finalizePlan(msg.model);

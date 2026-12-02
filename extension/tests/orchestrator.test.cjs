@@ -8,6 +8,8 @@ const esbuild = require('esbuild');
 
 let root;
 const vscode = { workspace: { isTrusted: true, get workspaceFolders() { return [{ uri: { fsPath: root } }]; }, textDocuments: [] }, Uri: { file: p => ({ fsPath: p }) } };
+vscode.WorkspaceEdit = class { constructor(){this.operations=[];} deleteFile(uri){this.operations.push(uri.fsPath);} replace(){ throw Error('not used in this fixture'); } };
+vscode.workspace.applyEdit = async edit => { for (const file of edit.operations) fs.unlinkSync(file); return true; };
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) { if (request === 'vscode') return vscode; return originalLoad.call(this, request, parent, isMain); };
 const bundle = esbuild.buildSync({ entryPoints: [path.resolve('src/loop.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
@@ -304,4 +306,39 @@ test('stop during approval pauses the plan, leaves the command unrun, and offers
   assert.equal(events.filter(e => e.type === 'approvalRequest').length, before + 1, 'retry waits for approval again');
   agent.approve('call1', false); await retry;
   assert.equal(gateway.calls.some(c => c.complete), false);
+});
+function setupPausedAfterWrite() {
+  const fixture=setup('normal'); const {gateway}=fixture; let requests=0; const before=[];
+  gateway.chatStream=async (body) => {
+    before.push(fs.existsSync(path.join(root,'good.js')));
+    requests++;
+    return {content:'',tool_calls:[
+      {id:`write${requests}`,name:'write_file',arguments:JSON.stringify({path:'good.js',content:'const x = 1;\n'})},
+      {id:`ask${requests}`,name:'run_command',arguments:JSON.stringify({command:'echo test'})}
+    ],finish_reason:'tool_calls'};
+  };
+  return {...fixture,before};
+}
+async function waitApproval(events, n=1){for(let i=0;i<80 && events.filter(e=>e.type==='approvalRequest').length<n;i++)await new Promise(r=>setTimeout(r,5));assert.equal(events.filter(e=>e.type==='approvalRequest').length,n);}
+test('discussing a stopped stage undoes its tracked file while retaining the plan until undo succeeds',async()=>{
+  const {agent,events}=setupPausedAfterWrite();const running=agent.executePlan('SONNET');await waitApproval(events);
+  assert.equal(fs.existsSync(path.join(root,'good.js')),true);agent.stop();await running;assert.ok(agent.plan);
+  const result=await agent.discussPlan();assert.equal(result.ok,true,result.message);assert.equal(fs.existsSync(path.join(root,'good.js')),false);assert.equal(agent.plan,null);
+});
+test('discuss refuses to overwrite a user change and keeps the paused plan',async()=>{
+  const {agent,events}=setupPausedAfterWrite();const running=agent.executePlan('SONNET');await waitApproval(events);
+  agent.stop();await running;fs.writeFileSync(path.join(root,'good.js'),'my new work');
+  const result=await agent.discussPlan();assert.equal(result.ok,false);assert.ok(agent.plan);assert.equal(fs.readFileSync(path.join(root,'good.js'),'utf8'),'my new work');
+  const kept=await agent.discussPlan(true);assert.equal(kept.ok,true);assert.equal(agent.plan,null);assert.equal(fs.readFileSync(path.join(root,'good.js'),'utf8'),'my new work');
+});
+test('resuming a stopped stage undoes tracked partial work before retrying',async()=>{
+  const {agent,events,before}=setupPausedAfterWrite();const running=agent.executePlan('SONNET');await waitApproval(events);agent.stop();await running;
+  const retry=agent.executePlan('SONNET');await waitApproval(events,2);assert.deepEqual(before,[false,false]);agent.stop();await retry;
+  assert.equal((await agent.discussPlan()).ok,true);assert.equal(fs.existsSync(path.join(root,'good.js')),false);
+});
+test('an unconfirmed stage-completion response prevents automatic undo',async()=>{
+  const {agent,gateway}=setup('normal');const original=gateway.planRequest;
+  gateway.planRequest=async (method,url,body,signal)=>{if(url.endsWith('/complete'))throw Error('connection lost');return original(method,url,body,signal)};
+  await agent.executePlan('SONNET');assert.ok(agent.plan);assert.equal(fs.existsSync(path.join(root,'good.js')),true);
+  const result=await agent.discussPlan();assert.equal(result.ok,false);assert.match(result.message,/did not confirm/);assert.equal(fs.existsSync(path.join(root,'good.js')),true);
 });

@@ -49,6 +49,7 @@ type ToWebview =
   | { type: "planReady"; plan: string; paused?: boolean }
   | { type: "planCleared" }
   | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
+  | { type: "discussPlanResult"; ok: boolean; message: string }
   | { type: "planFinished" }
   | { type: "shellPolicy"; enabled: boolean };
 
@@ -70,7 +71,7 @@ type FromWebview =
   | { type: "openChat"; id: string }
   | { type: "deleteChat"; id: string }
   | { type: "importLegacy" }
-  | { type: "discussPlan" }
+  | { type: "discussPlan"; keepChanges?: boolean }
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel };
 
@@ -118,6 +119,7 @@ let mode: GatewayMode = "plan";
 let gatewayUrl = "http://localhost:4000";
 let busy = false;
 let pendingChoice: "plan" | "interaction" | null = null;
+let discussInFlight = false;
 let attachments: Attachment[] = [];
 let assistantBuf = "";
 let assistantEl: HTMLElement | null = null;
@@ -1235,6 +1237,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       pendingChoice = "plan"; setBusy(busy);
       clearEmpty();
       document.getElementById("draft-plan-card")?.remove();
+      document.getElementById("plan-approval-card")?.remove();
       const card = document.createElement("section");
       card.id = "draft-plan-card"; card.className = "card approval plan-question";
       const title = document.createElement("h4"); title.textContent = "Draft plan";
@@ -1248,7 +1251,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
         pendingChoice = null; actions.remove(); question.textContent = "Finalizing selected.";
         vscode.postMessage({ type: "finalizePlan", model }); setBusy(true);
       });
-      later.addEventListener("click", () => { if (busy) return; pendingChoice = null; vscode.postMessage({ type: "discussPlan" }); actions.remove(); question.textContent = "Not finalized. What would you like to change or discuss?"; setBusy(false); inputEl.focus(); });
+      later.addEventListener("click", () => { if (busy || discussInFlight) return; discussInFlight = true; yes.disabled = later.disabled = true; question.textContent = "Preparing discussion…"; vscode.postMessage({ type: "discussPlan" }); });
       actions.append(yes, later); card.append(title, draft, question, actions); chatEl.appendChild(card); scrollBottom(true);
       break;
     }
@@ -1274,15 +1277,48 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
           const prompt = document.createElement("div"); prompt.className = "plan-draft-text"; prompt.textContent = String(stage.prompt || "");
           part.append(name, files, prompt); card.appendChild(part);
         });
-      } catch { pendingChoice = null; setFinalizedPlan(null); vscode.postMessage({ type: "discussPlan" }); setBusy(busy); const text = document.createElement("p"); text.textContent = "Plan could not be displayed. Do not start; please finalize again."; card.appendChild(text); chatEl.appendChild(card); break; }
-      const question = document.createElement("p"); question.textContent = msg.paused ? "The plan is paused. Resume the current stage from the beginning after reviewing partial changes?" : "Approve this plan and start its stages?";
+      } catch {
+        const text = document.createElement("p"); text.textContent = "Plan could not be displayed. Do not start. You may keep all changes and discuss instead.";
+        const actions = document.createElement("div"); actions.className = "card-actions";
+        const keep = document.createElement("button"); keep.className = "card-btn danger"; keep.textContent = "Keep changes and discuss";
+        keep.addEventListener("click", () => { if (busy || discussInFlight) return; discussInFlight = true; keep.disabled = true; vscode.postMessage({ type: "discussPlan", keepChanges: true }); });
+        actions.appendChild(keep); card.append(text, actions); chatEl.appendChild(card); break;
+      }
+      const question = document.createElement("p"); question.textContent = msg.paused ? "The plan is paused. Resume will first undo safely tracked partial edits, then retry this stage from the beginning. Continue?" : "Approve this plan and start its stages?";
       const actions = document.createElement("div"); actions.className = "card-actions";
       const approve = document.createElement("button"); approve.type = "button"; approve.className = "card-btn"; approve.textContent = msg.paused ? "Resume plan" : "Approve and start";
       const later = document.createElement("button"); later.type = "button"; later.className = "card-btn secondary"; later.textContent = msg.paused ? "Discuss instead" : "Not yet";
-      approve.addEventListener("click", () => { if (busy || !finalizedPlan) return; pendingChoice = null; actions.remove(); question.textContent = msg.paused ? "Approved — retrying the current stage." : "Approved — starting stages."; vscode.postMessage({ type: "executePlan", model }); setBusy(true); showThinking(); });
-      later.addEventListener("click", () => { if (busy) return; pendingChoice = null; vscode.postMessage({ type: "discussPlan" }); setFinalizedPlan(null); actions.remove(); question.textContent = msg.paused ? "Resume state cleared; partial changes remain. What would you like to discuss?" : "Not started. What would you like to change or discuss?"; setBusy(false); inputEl.focus(); });
+      approve.addEventListener("click", () => { if (busy || !finalizedPlan) return; pendingChoice = null; actions.remove(); question.textContent = msg.paused ? "Approved — checking partial edits before retrying." : "Approved — starting stages."; vscode.postMessage({ type: "executePlan", model }); setBusy(true); showThinking(); });
+      later.addEventListener("click", () => {
+        if (busy || discussInFlight) return;
+        discussInFlight = true; approve.disabled = later.disabled = true;
+        question.textContent = msg.paused ? "Checking and undoing safe partial edits…" : "Preparing discussion…";
+        vscode.postMessage({ type: "discussPlan" });
+      });
       actions.append(approve, later); card.append(question, actions); chatEl.appendChild(card);
       showProgress(msg.paused ? "Paused · awaiting your decision" : "Awaiting your decision"); scrollBottom(true);
+      break;
+    }
+
+    case "discussPlanResult": {
+      discussInFlight = false;
+      const card = document.getElementById("plan-approval-card") || document.getElementById("draft-plan-card");
+      if (msg.ok) {
+        pendingChoice = null; setFinalizedPlan(null);
+        card?.querySelector(".card-actions")?.remove();
+        const question = card?.querySelector("p"); if (question) question.textContent = `${msg.message} What would you like to change or discuss?`;
+        addSystemNote(msg.message); setBusy(false); inputEl.focus();
+      } else {
+        const question = card?.querySelector("p"); if (question) question.textContent = msg.message;
+        const actions = card?.querySelector(".card-actions");
+        actions?.querySelectorAll<HTMLButtonElement>("button").forEach(b => { b.disabled = false; });
+        if (actions && !actions.querySelector("[data-keep-partial]")) {
+          const keep = document.createElement("button"); keep.type = "button"; keep.className = "card-btn danger"; keep.dataset.keepPartial = "1"; keep.textContent = "Keep changes and discuss";
+          keep.addEventListener("click", () => { if (discussInFlight) return; discussInFlight = true; actions.querySelectorAll<HTMLButtonElement>("button").forEach(b => { b.disabled = true; }); vscode.postMessage({ type: "discussPlan", keepChanges: true }); });
+          actions.appendChild(keep);
+        }
+        setBusy(false);
+      }
       break;
     }
 
@@ -1381,7 +1417,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       break;
 
     case "clear":
-      readGroup = null; progressPlan = ""; progressStages = [];
+      readGroup = null; progressPlan = ""; progressStages = []; discussInFlight = false;
       pendingChoice = null; setBusy(false);
       flushPersist();
       currentChatId = "";
@@ -1414,7 +1450,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       break;
 
     case "chatLoaded":
-      readGroup = null; progressPlan = ""; progressStages = [];
+      readGroup = null; progressPlan = ""; progressStages = []; discussInFlight = false;
       pendingChoice = null; setBusy(false);
       if (currentChatId && currentChatId !== msg.id) flushPersist();
       currentChatId = msg.id;

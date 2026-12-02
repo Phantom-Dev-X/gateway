@@ -2,7 +2,7 @@
   "name": "studio-index-coder",
   "displayName": "Studio Index Coder",
   "description": "Lightweight agentic coding sidebar for your local AI Gateway (localhost:4000)",
-  "version": "0.6.9",
+  "version": "0.7.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {

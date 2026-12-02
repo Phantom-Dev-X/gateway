@@ -87,6 +87,7 @@ export type ToWebview =
   | { type: "planReady"; plan: string; paused?: boolean }
   | { type: "planCleared" }
   | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
+  | { type: "discussPlanResult"; ok: boolean; message: string }
   | { type: "planFinished" }
   | { type: "shellPolicy"; enabled: boolean };
 
@@ -108,6 +109,6 @@ export type FromWebview =
   | { type: "openChat"; id: string }
   | { type: "deleteChat"; id: string }
   | { type: "importLegacy" }
-  | { type: "discussPlan" }
+  | { type: "discussPlan"; keepChanges?: boolean }
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel };
