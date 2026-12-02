@@ -14,7 +14,7 @@ const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) { if (request === 'vscode') return vscode; return originalLoad.call(this, request, parent, isMain); };
 const bundle = esbuild.buildSync({ entryPoints: [path.resolve('src/loop.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
 const loaded = new Module(path.resolve('tests/fake-bundle.cjs'), module); loaded.filename = path.resolve('tests/fake-bundle.cjs'); loaded.paths = module.paths; loaded._compile(bundle, loaded.filename);
-const { AgentLoop } = loaded.exports;
+const { AgentLoop, GatewayChatError } = loaded.exports;
 
 function fakeGateway(kind, events) {
   let stage = 1; let finished = false;
@@ -41,7 +41,7 @@ function fakeGateway(kind, events) {
 function setup(kind, autoCommands = false) {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-plan-'));
   const events = []; const gateway = fakeGateway(kind, events);
-  const agent = new AgentLoop(gateway, m => events.push(m), () => 'plan', () => 'workspace', () => 5, () => '', () => autoCommands);
+  const agent = new AgentLoop(gateway, m => events.push(m), () => 'plan', () => 'workspace', () => '', () => autoCommands);
   agent.finalizedPlan = JSON.stringify({ title: 'Test', stages: [{ group: 'SONNET', prompt: 'implement', files: ['good.js'] }] });
   return { agent, gateway, events };
 }
@@ -341,4 +341,53 @@ test('an unconfirmed stage-completion response prevents automatic undo',async()=
   gateway.planRequest=async (method,url,body,signal)=>{if(url.endsWith('/complete'))throw Error('connection lost');return original(method,url,body,signal)};
   await agent.executePlan('SONNET');assert.ok(agent.plan);assert.equal(fs.existsSync(path.join(root,'good.js')),true);
   const result=await agent.discussPlan();assert.equal(result.ok,false);assert.match(result.message,/did not confirm/);assert.equal(fs.existsSync(path.join(root,'good.js')),true);
+});
+test('agent continues beyond 15 tool iterations and can finish', async () => {
+  const { agent, gateway } = setup('normal'); let count = 0;
+  gateway.chatStream = async () => ++count <= 18
+    ? {content:'',tool_calls:[{id:'t'+count,name:'list_files',arguments:'{}'}],finish_reason:'tool_calls'}
+    : {content:'Finished after more than fifteen tool steps.',tool_calls:[],finish_reason:'stop'};
+  agent.runTool = async () => ({ok:true,output:'ok'});
+  const result = await agent.send('Please do the task', [], 'SONNET');
+  assert.equal(count,19); assert.equal(result.error,undefined); assert.match(result.output,/Finished/);
+});
+test('rate-limited stage blocks resume in host until cooldown expires', async () => {
+  const { agent, gateway, events } = setup('normal'); let chats = 0;
+  gateway.chatStream = async () => { chats++; throw new GatewayChatError('TPM limit', true); };
+  await agent.executePlan('SONNET');
+  const ready = events.filter(e => e.type === 'planReady').at(-1);
+  assert.ok(ready.resumeNotBefore > Date.now() + 59000);
+  assert.equal(chats, 1);
+  await agent.executePlan('SONNET');
+  assert.equal(chats, 1, 'host must reject early resume even if webview sends a message');
+  agent.resumeNotBefore = Date.now() - 1;
+  await agent.executePlan('SONNET');
+  assert.equal(chats, 2, 'resume is possible after cooldown');
+});
+test('non-rate errors do not impose a cooldown', async () => {
+  const { agent, gateway, events } = setup('normal');
+  gateway.chatStream = async () => { throw new GatewayChatError('authentication failed', false); };
+  await agent.executePlan('SONNET');
+  assert.ok(!(events.filter(e => e.type === 'planReady').at(-1).resumeNotBefore > Date.now()));
+});
+test('gateway classifies exhausted attempts instead of relying on truncated error text', async () => {
+  const oldFetch = global.fetch;
+  try {
+    global.fetch = async () => new Response(JSON.stringify({error:{message:'SONNET failed',attempts:[{status:429,reason:'rate limit'}]}}),{status:503});
+    const build = esbuild.buildSync({entryPoints:[path.resolve('src/gateway.ts')],bundle:true,write:false,platform:'node',format:'cjs'}).outputFiles[0].text;
+    const m = new Module(path.resolve('tests/gateway-fake.cjs'), module); m.filename=path.resolve('tests/gateway-fake.cjs'); m._compile(build,m.filename);
+    const client = new m.exports.GatewayClient('http://localhost');
+    await assert.rejects(client.chatStream({model:'SONNET',messages:[],stream:true},()=>{}), e => e.rateLimited === true);
+  } finally { global.fetch = oldFetch; }
+});
+test('fetch_url screenshot requires explicit approval and rejection prevents sending', async () => {
+  const { agent, gateway, events } = setup('normal'); let ran = false;
+  agent.restoreConversation([],[]);
+  gateway.chatStream = async body => body.messages.some(m => m.role === 'tool')
+    ? {content:'Done',tool_calls:[],finish_reason:'stop'}
+    : {content:'',tool_calls:[{id:'screen',name:'fetch_url',arguments:JSON.stringify({url:'https://example.com',screenshot:true})}],finish_reason:'tool_calls'};
+  agent.runTool = async () => { ran = true; return {ok:true,output:'ok'}; };
+  const running = agent.send('inspect site',[], 'SONNET');
+  await waitApproval(events); agent.approve('screen',false); await running;
+  assert.equal(ran,false);
 });

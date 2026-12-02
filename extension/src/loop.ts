@@ -5,12 +5,12 @@ import { promisify } from "util";
 import { resolveWorkspacePath } from "./paths";
 import { parsePlan, parseReceipt, StagePlan } from "./plan";
 const execFileAsync = promisify(execFile);
-import { GatewayClient } from "./gateway";
+import { GatewayClient, GatewayChatError } from "./gateway";
+export { GatewayChatError } from "./gateway";
 import { StageCheckpoint } from "./stageCheckpoint";
 import { executeTool, isMutating, TOOLS } from "./tools";
 import { Attachment, ChatMessage, FromWebview, GatewayMode, GatewayModel, ToWebview } from "./types";
 
-const MAX_STEPS_DEFAULT = 15;
 
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
 function buildAttachmentBlock(a: Attachment): string {
@@ -64,6 +64,7 @@ export class AgentLoop {
   /** When true, the next final assistant text is captured as the plan. */
   private capturingPlan = false;
   private planRunning = false;
+  private resumeNotBefore = 0;
   private currentStage = 0;
   private stageCheckpoint: StageCheckpoint | null = null;
   private totalStages = 0;
@@ -79,7 +80,6 @@ export class AgentLoop {
     private post: (msg: ToWebview) => void,
     private getMode: () => GatewayMode,
     private getRootName: () => string,
-    private getMaxSteps: () => number,
     private getExtraPrompt: () => string,
     private getAutoApproveShellCommands: () => boolean = () => false,
     private getVisionProvider: () => "groq" | "openrouter" | "cloudflare" = () => "groq"
@@ -125,6 +125,7 @@ export class AgentLoop {
     this.history = [];
     this.finalizedPlan = null;
     this.stageCheckpoint = null;
+    this.resumeNotBefore = 0;
     this.capturingPlan = false;
     this.hasDraftPlan = false;
     this.activePlanId = null;
@@ -145,7 +146,7 @@ export class AgentLoop {
         ? { ok: true, message: "Partial changes were kept at your request; review them before making a new plan." }
         : this.stageCheckpoint ? await this.stageCheckpoint.rollback() : { ok: true, message: "No paused-stage changes to undo." };
       if (!outcome.ok) return outcome;
-      this.hasDraftPlan = false; this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear(); this.stageCheckpoint = null;
+      this.hasDraftPlan = false; this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear(); this.stageCheckpoint = null; this.resumeNotBefore = 0;
       this.history.push({ role: "assistant", content: `${outcome.message} Earlier completed stages remain; inspect the current files and do not repeat completed work without reason.` });
       return outcome;
     } finally { this.busy = false; }
@@ -170,6 +171,10 @@ export class AgentLoop {
   /** User approval starts an explicit, sequential stage loop. Shell auto-approval is opt-in. */
   async executePlan(_model: GatewayModel) {
     if (this.busy || this.planRunning || !this.finalizedPlan) return;
+    if (Date.now() < this.resumeNotBefore) {
+      this.post({ type: "planReady", plan: this.finalizedPlan, paused: true, resumeNotBefore: this.resumeNotBefore });
+      return;
+    }
     if (!vscode.workspace.isTrusted) {
       this.post({ type: "chatEnd", error: "Trust this workspace in VS Code before executing a plan." });
       this.post({ type: "planReady", plan: this.finalizedPlan }); return;
@@ -228,7 +233,10 @@ export class AgentLoop {
           `of important previous and current changes, at most 200 UTF-8 bytes total after the label. Do not claim checks you did not run.`;
         const result = await this.send(prompt, [], stage.group, { forceMode: "build", stage: true, internal: true, allowedPaths });
         if (signal.aborted) break;
-        if (result.error || result.failed) throw new Error(result.error || `Stage ${stage.number} had a failed or rejected tool. Review changes and retry.`);
+        if (result.error || result.failed) {
+          if (result.rateLimited) this.resumeNotBefore = Date.now() + 60_000;
+          throw new Error(result.error || `Stage ${stage.number} had a failed or rejected tool. Review changes and retry.`);
+        }
         const receipt = parseReceipt(result.output);
         latestReceipt = receipt;
         if (!result.touched.length) throw new Error(`Stage ${stage.number} did not make a recorded file change. Paused for review; do not assume it completed.`);
@@ -271,7 +279,7 @@ export class AgentLoop {
       this.planRunning = false; this.planAbort = null; this.abort = null; this.busy = false;
       this.post({ type: "chatEnd", error });
       this.post({ type: "busy", busy: false });
-      if (error && this.finalizedPlan) this.post({ type: "planReady", plan: this.finalizedPlan, paused: true });
+      if (error && this.finalizedPlan) this.post({ type: "planReady", plan: this.finalizedPlan, paused: true, resumeNotBefore: this.resumeNotBefore });
     }
   }
 
@@ -337,7 +345,7 @@ export class AgentLoop {
     attachments: Attachment[],
     model: GatewayModel,
     opts?: { forceMode?: GatewayMode; stage?: boolean; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[] }
-  ): Promise<{ output: string; error?: string; failed: boolean; touched: string[]; reads: number }> {
+  ): Promise<{ output: string; error?: string; failed: boolean; touched: string[]; reads: number; rateLimited?: boolean }> {
     if (this.busy && !opts?.internal) return { output: "", error: "Agent is busy", failed: true, touched: [], reads: 0 };
     this.busy = true;
     this.abort = this.planAbort || new AbortController();
@@ -357,7 +365,7 @@ export class AgentLoop {
     };
 
     let error: string | undefined;
-    let output = ""; let failed = false; const touched: string[] = []; let reads = 0;
+    let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
     let offeredDraft = ""; let editRecoveryAttempts = 0;
     try {
       const parts: string[] = [];
@@ -373,8 +381,7 @@ export class AgentLoop {
       const messages: ChatMessage[] = [system, ...this.history, userMessage];
       this.history.push(userMessage);
 
-      const maxSteps = Math.max(1, this.getMaxSteps() || MAX_STEPS_DEFAULT);
-      for (let step = 0; step < maxSteps; step++) {
+      while (true) {
         if (signal.aborted) break;
 
         let assistantText = "";
@@ -478,6 +485,10 @@ export class AgentLoop {
                 toolOk = res.ok; toolOutput = res.output;
               }
             }
+          } else if (tc.name === "fetch_url" && (() => { try { return JSON.parse(tc.arguments || "{}").screenshot === true; } catch { return false; } })()) {
+            const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
+            if (!approved || signal.aborted) { toolOk = false; toolOutput = "Screenshot analysis was not approved; the page was not sent to Gemini."; }
+            else { const res = await this.runTool(tc.name, tc.arguments); toolOk = res.ok; toolOutput = res.output; }
           } else if (tc.name === "run_command" && !this.getAutoApproveShellCommands()) {
             const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
             if (!approved || signal.aborted) {
@@ -543,15 +554,12 @@ export class AgentLoop {
         if (error) break;
 
         if (signal.aborted) break;
-        // If we only hit max steps, tell the model/user
-        if (step === maxSteps - 1) {
-          error = `Reached max steps (${maxSteps}). Send another message to continue.`;
-        }
       }
     } catch (e: any) {
       if (e?.name === "AbortError" || signal.aborted) {
         // stopped by user — not an error
       } else {
+        rateLimited = e instanceof GatewayChatError && e.rateLimited;
         error = e?.message ? String(e.message) : String(e);
       }
     } finally {
@@ -569,7 +577,7 @@ export class AgentLoop {
         }
       }
     }
-    return { output, error, failed, touched, reads };
+    return { output, error, failed, touched, reads, rateLimited };
   }
 
   private async runTool(name: string, rawArgs: string, imageInspectionApproved = false) {

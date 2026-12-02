@@ -1,5 +1,9 @@
 import { GatewayMode, GatewayState } from "./types";
 
+export class GatewayChatError extends Error {
+  constructor(message: string, public readonly rateLimited: boolean) { super(message); }
+}
+
 export class GatewayClient {
   constructor(private baseUrl: string) {}
 
@@ -103,7 +107,12 @@ export class GatewayClient {
     });
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`Gateway error ${res.status}: ${errText.slice(0, 500)}`);
+      let body: any;
+      try { body = JSON.parse(errText); } catch { body = null; }
+      const info = body?.error;
+      const attempts = Array.isArray(info?.attempts) ? info.attempts : [];
+      const rateLimited = res.status === 429 || attempts.some((a: any) => a?.status === 429 || /\bTPM\b|tokens per minute/i.test(String(a?.reason || ""))) || /\bTPM\b|tokens per minute|rate.?limit/i.test(String(info?.message || ""));
+      throw new GatewayChatError(`Gateway error ${res.status}: ${String(info?.message || errText).slice(0, 500)}`, rateLimited);
     }
 
     const reader = res.body.getReader();

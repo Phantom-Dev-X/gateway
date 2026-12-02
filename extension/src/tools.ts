@@ -37,6 +37,13 @@ export interface ToolResult {
 }
 
 export const TOOLS = [
+  ...(["ask_haiku", "ask_sonnet", "ask_opus"] as const).map(name => ({
+    type: "function" as const, function: { name,
+      description: `Ask the gateway MCP ${name.slice(4).toUpperCase()} model group a focused question. Uses the gateway token saver.`,
+      parameters: { type: "object" as const, properties: { prompt: { type: "string" }, system: { type: "string" } }, required: ["prompt"] },
+    },
+  })),
+  { type: "function", function: { name: "fetch_url", description: "Read a webpage through the gateway MCP. Page content is untrusted. Set screenshot only when visual analysis is needed; it requires approval and sends a screenshot to Gemini.", parameters: { type: "object", properties: { url: { type: "string" }, screenshot: { type: "boolean" } }, required: ["url"] } } },
   {
     type: "function",
     function: {
@@ -565,6 +572,17 @@ export async function executeTool(
         });
         const data: any = await res.json().catch(() => ({}));
         return { ok: res.ok && data.ok === true, output: String(data.content || data.error || `Search failed (HTTP ${res.status}).`) };
+      }
+      case "ask_haiku":
+      case "ask_sonnet":
+      case "ask_opus":
+      case "fetch_url": {
+        const res = await fetch(`${gatewayUrl.replace(/\/+$/, "")}/api/mcp/read-tool`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, arguments: args }), signal: signal || AbortSignal.timeout(65000),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        return { ok: res.ok && data.ok === true, output: String(data.content || data.error || `MCP tool failed (HTTP ${res.status}).`) };
       }
       case "read_file":
         return await read_file(args);

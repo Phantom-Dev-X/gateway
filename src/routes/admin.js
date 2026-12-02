@@ -152,6 +152,33 @@ router.post('/mcp/web-search', async (req, res) => {
   } finally { clearTimeout(timer); close(); }
 });
 
+// Only non-shell MCP tools are bridged here. Shell, mode and original-image operations
+// continue through the extension's policy-aware tools rather than a generic bypass.
+router.post('/mcp/read-tool', async (req, res) => {
+  const { name, arguments: args } = req.body || {};
+  if (!['ask_opus', 'ask_sonnet', 'ask_haiku', 'fetch_url'].includes(name) || !args || typeof args !== 'object' || Array.isArray(args) || JSON.stringify(args).length > 12000) {
+    return res.status(400).json({ error: 'Invalid MCP tool or arguments.' });
+  }
+  if (name === 'fetch_url' && (typeof args.url !== 'string' || args.url.length > 2000 || !/^https?:\/\//i.test(args.url) || (args.screenshot !== undefined && typeof args.screenshot !== 'boolean'))) {
+    return res.status(400).json({ error: 'Invalid URL or screenshot flag.' });
+  }
+  if (name.startsWith('ask_') && (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 10000 || (args.system !== undefined && (typeof args.system !== 'string' || args.system.length > 2000)))) {
+    return res.status(400).json({ error: 'Invalid model prompt.' });
+  }
+  const safeArgs = name === 'fetch_url' ? { url: args.url, screenshot: args.screenshot === true } : { prompt: args.prompt, ...(args.system ? { system: args.system } : {}) };
+  const client = new McpClient({ name: 'studio-index-extension-tools', version: '1.0.0' }, { capabilities: {} });
+  let closed = false;
+  const close = () => { if (!closed) { closed = true; void client.close().catch(() => {}); } };
+  const timer = setTimeout(close, 60000); res.once('close', close);
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_SERVER_PATH], cwd: PROJECT_ROOT, stderr: 'pipe' }));
+    const result = await client.callTool({ name, arguments: safeArgs });
+    if (!res.destroyed) res.json({ ok: !result.isError, content: (result.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').slice(0, 24000) });
+  } catch (err) {
+    if (!res.destroyed) res.status(502).json({ error: `MCP tool failed: ${String(err?.message || err).slice(0, 300)}` });
+  } finally { clearTimeout(timer); close(); }
+});
+
 router.get('/memory', (req, res) => {
   try {
     const id = String(req.query.id || '');

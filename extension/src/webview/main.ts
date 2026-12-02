@@ -46,7 +46,7 @@ type ToWebview =
   | { type: "chatList"; chats: { id: string; title: string; updatedAt: number; count: number }[]; activeId: string; legacyAvailable: boolean }
   | { type: "draftPlan"; draft: string }
   | { type: "planFinalizing" }
-  | { type: "planReady"; plan: string; paused?: boolean }
+  | { type: "planReady"; plan: string; paused?: boolean; resumeNotBefore?: number }
   | { type: "planCleared" }
   | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
   | { type: "discussPlanResult"; ok: boolean; message: string }
@@ -120,6 +120,7 @@ let gatewayUrl = "http://localhost:4000";
 let busy = false;
 let pendingChoice: "plan" | "interaction" | null = null;
 let discussInFlight = false;
+let resumeTimer: ReturnType<typeof setInterval> | undefined;
 let attachments: Attachment[] = [];
 let assistantBuf = "";
 let assistantEl: HTMLElement | null = null;
@@ -1237,6 +1238,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       pendingChoice = "plan"; setBusy(busy);
       clearEmpty();
       document.getElementById("draft-plan-card")?.remove();
+      if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = undefined; }
       document.getElementById("plan-approval-card")?.remove();
       const card = document.createElement("section");
       card.id = "draft-plan-card"; card.className = "card approval plan-question";
@@ -1265,6 +1267,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       setFinalizedPlan(msg.plan); resetProgress(msg.plan);
       addSystemNote(msg.paused ? "Plan paused. Review any partial changes before deciding whether to retry the current stage." : "Plan finalized. Please review it before deciding whether to start.");
       clearEmpty();
+      if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = undefined; }
       document.getElementById("plan-approval-card")?.remove();
       const card = document.createElement("section"); card.id = "plan-approval-card"; card.className = "card approval plan-question";
       try {
@@ -1288,14 +1291,24 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       const actions = document.createElement("div"); actions.className = "card-actions";
       const approve = document.createElement("button"); approve.type = "button"; approve.className = "card-btn"; approve.textContent = msg.paused ? "Resume plan" : "Approve and start";
       const later = document.createElement("button"); later.type = "button"; later.className = "card-btn secondary"; later.textContent = msg.paused ? "Discuss instead" : "Not yet";
-      approve.addEventListener("click", () => { if (busy || !finalizedPlan) return; pendingChoice = null; actions.remove(); question.textContent = msg.paused ? "Approved — checking partial edits before retrying." : "Approved — starting stages."; vscode.postMessage({ type: "executePlan", model }); setBusy(true); showThinking(); });
+      const cooldown = document.createElement("p");
+      const updateCooldown = () => {
+        if (!card.isConnected && resumeTimer) { clearInterval(resumeTimer); resumeTimer = undefined; return; }
+        const seconds = Math.max(0, Math.ceil(((msg.resumeNotBefore || 0) - Date.now()) / 1000));
+        approve.disabled = seconds > 0 || discussInFlight;
+        cooldown.textContent = seconds ? `Rate limit reached. Wait ${seconds}s before resuming; some provider limits may last longer than one minute.` : "";
+        if (!seconds && resumeTimer) { clearInterval(resumeTimer); resumeTimer = undefined; }
+      };
+      approve.addEventListener("click", () => { if (busy || !finalizedPlan || Date.now() < (msg.resumeNotBefore || 0)) return; pendingChoice = null; actions.remove(); question.textContent = msg.paused ? "Approved — checking partial edits before retrying." : "Approved — starting stages."; vscode.postMessage({ type: "executePlan", model }); setBusy(true); showThinking(); });
       later.addEventListener("click", () => {
         if (busy || discussInFlight) return;
         discussInFlight = true; approve.disabled = later.disabled = true;
         question.textContent = msg.paused ? "Checking and undoing safe partial edits…" : "Preparing discussion…";
         vscode.postMessage({ type: "discussPlan" });
       });
-      actions.append(approve, later); card.append(question, actions); chatEl.appendChild(card);
+      actions.append(approve, later); card.append(question, cooldown, actions); chatEl.appendChild(card);
+      updateCooldown();
+      if ((msg.resumeNotBefore || 0) > Date.now()) resumeTimer = setInterval(updateCooldown, 1000);
       showProgress(msg.paused ? "Paused · awaiting your decision" : "Awaiting your decision"); scrollBottom(true);
       break;
     }
@@ -1312,6 +1325,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
         const question = card?.querySelector("p"); if (question) question.textContent = msg.message;
         const actions = card?.querySelector(".card-actions");
         actions?.querySelectorAll<HTMLButtonElement>("button").forEach(b => { b.disabled = false; });
+        if (resumeTimer) { const resume = actions?.querySelector<HTMLButtonElement>("button"); if (resume) resume.disabled = true; }
         if (actions && !actions.querySelector("[data-keep-partial]")) {
           const keep = document.createElement("button"); keep.type = "button"; keep.className = "card-btn danger"; keep.dataset.keepPartial = "1"; keep.textContent = "Keep changes and discuss";
           keep.addEventListener("click", () => { if (discussInFlight) return; discussInFlight = true; actions.querySelectorAll<HTMLButtonElement>("button").forEach(b => { b.disabled = true; }); vscode.postMessage({ type: "discussPlan", keepChanges: true }); });
@@ -1324,6 +1338,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
 
     case "planCleared":
       if (pendingChoice === "plan") { pendingChoice = null; setBusy(busy); }
+      if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = undefined; }
       document.getElementById("plan-approval-card")?.remove();
       setFinalizedPlan(null);
       break;

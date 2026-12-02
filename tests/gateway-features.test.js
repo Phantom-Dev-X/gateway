@@ -165,3 +165,19 @@ test('MCP web-search bridge rejects invalid or cross-origin requests and relays 
     assert.ok(data.content.length > 0);
   } finally { await new Promise(r => server.close(r)); }
 });
+
+test('MCP read-tool bridge rejects shell, invalid arguments and external origins', async () => {
+  const { default: express } = await import('express');
+  const { default: admin } = await import('../src/routes/admin.js');
+  const app = express(); app.use(express.json()); app.use('/api', admin);
+  const server = app.listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/mcp/read-tool`;
+    const post = (body, origin) => fetch(url, { method:'POST', headers:{'Content-Type':'application/json', ...(origin ? {Origin:origin} : {})}, body:JSON.stringify(body) });
+    assert.equal((await post({name:'run_command',arguments:{command:'echo hi'}})).status,400);
+    assert.equal((await post({name:'inspect_image',arguments:{}})).status,400);
+    assert.equal((await post({name:'fetch_url',arguments:{url:'file:///tmp/foo'}})).status,400);
+    assert.equal((await post({name:'ask_opus',arguments:{prompt:''}})).status,400);
+    assert.equal((await post({name:'ask_opus',arguments:{prompt:'test'}},'https://attacker.example')).status,403);
+  } finally { await new Promise(r => server.close(r)); }
+});

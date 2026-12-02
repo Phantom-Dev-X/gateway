@@ -84,7 +84,7 @@ export type ToWebview =
   | { type: "chatList"; chats: { id: string; title: string; updatedAt: number; count: number }[]; activeId: string; legacyAvailable: boolean }
   | { type: "draftPlan"; draft: string }
   | { type: "planFinalizing" }
-  | { type: "planReady"; plan: string; paused?: boolean }
+  | { type: "planReady"; plan: string; paused?: boolean; resumeNotBefore?: number }
   | { type: "planCleared" }
   | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
   | { type: "discussPlanResult"; ok: boolean; message: string }

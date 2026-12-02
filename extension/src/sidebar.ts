@@ -35,7 +35,6 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
       (m) => this.post(m),
       () => this.mode,
       () => vscode.workspace.workspaceFolders?.[0]?.name ?? "workspace",
-      () => vscode.workspace.getConfiguration("studioIndexCoder").get<number>("maxSteps", 15),
       () => vscode.workspace.getConfiguration("studioIndexCoder").get<string>("systemPrompt", ""),
       // Only a user-level explicit opt-in is accepted: a workspace cannot enable it.
       () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true,
