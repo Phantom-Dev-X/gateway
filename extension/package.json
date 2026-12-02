@@ -1,0 +1,124 @@
+{
+  "name": "studio-index-coder",
+  "displayName": "Studio Index Coder",
+  "description": "Lightweight agentic coding sidebar for your local AI Gateway (localhost:4000)",
+  "version": "0.6.4",
+  "publisher": "local-gateway",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://example.com/local-gateway/studio-index-coder"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "studioIndexCoder",
+          "title": "Studio Index Coder",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "studioIndexCoder": [
+        {
+          "type": "webview",
+          "id": "studioIndexCoder.sidebar",
+          "name": "Studio Index Coder"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "studioIndexCoder.open",
+        "title": "Studio Index Coder: Open Sidebar"
+      },
+      {
+        "command": "studioIndexCoder.newChat",
+        "title": "Studio Index Coder: New Chat"
+      },
+      {
+        "command": "studioIndexCoder.attachActiveFile",
+        "title": "Studio Index Coder: Attach Active File"
+      },
+      {
+        "command": "studioIndexCoder.stop",
+        "title": "Studio Index Coder: Stop Generation"
+      }
+    ],
+    "configuration": {
+      "title": "Studio Index Coder",
+      "properties": {
+        "studioIndexCoder.gatewayUrl": {
+          "type": "string",
+          "default": "http://localhost:4000",
+          "description": "Base URL of the local AI Gateway"
+        },
+        "studioIndexCoder.model": {
+          "type": "string",
+          "enum": [
+            "SONNET",
+            "OPUS",
+            "HAIKU"
+          ],
+          "default": "SONNET",
+          "description": "Default model for new chats"
+        },
+        "studioIndexCoder.maxSteps": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Max tool-loop iterations per user turn"
+        },
+        "studioIndexCoder.systemPrompt": {
+          "type": "string",
+          "default": "",
+          "description": "Optional extra system prompt appended to the compact default"
+        },
+        "studioIndexCoder.autoApproveShellCommands": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Automatically run AI-proposed shell commands in trusted workspaces during Build mode and approved plan stages without asking. WARNING: commands can execute arbitrary code, delete files, access secrets or the network, and bypass stage file-scope restrictions. Plan mode and final review stay read-only. Enable only if you accept these risks."
+        },
+        "studioIndexCoder.visionProvider": {
+          "type": "string",
+          "enum": [
+            "groq",
+            "openrouter",
+            "cloudflare"
+          ],
+          "default": "groq",
+          "scope": "application",
+          "description": "Vision provider for uploaded images. Images are sent to this provider for descriptions and optional re-inspection. Requires an active key configured in the gateway. OpenRouter uses openrouter/free. Cloudflare uses Workers AI Llama 3.2 11B Vision and requires an account ID."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "vscode:prepublish": "npm run compile",
+    "package": "npm run compile && vsce package --no-dependencies",
+    "test": "node --test tests/*.test.cjs"
+  },
+  "dependencies": {
+    "marked": "^15.0.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.3.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

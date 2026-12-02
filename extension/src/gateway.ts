@@ -1,0 +1,176 @@
+import { GatewayMode, GatewayState } from "./types";
+
+export class GatewayClient {
+  constructor(private baseUrl: string) {}
+
+  setUrl(url: string) {
+    this.baseUrl = url.replace(/\/+$/, "");
+  }
+
+  get url() {
+    return this.baseUrl;
+  }
+
+  async health(signal?: AbortSignal): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.baseUrl}/health`, { signal, headers: { Accept: "application/json" } });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async getState(signal?: AbortSignal): Promise<GatewayState | null> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/state`, { signal, headers: { Accept: "application/json" } });
+      if (!res.ok) return null;
+      return (await res.json()) as GatewayState;
+    } catch {
+      return null;
+    }
+  }
+
+  async setMode(mode: GatewayMode, signal?: AbortSignal): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+        signal,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async analyzeImage(dataUrl: string, filename: string, provider: "groq" | "openrouter" | "cloudflare", signal?: AbortSignal): Promise<{ imageId: string; cached: boolean }> {
+    const res = await fetch(`${this.baseUrl}/api/images/analyze`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataUrl, filename, provider }), signal,
+    });
+    const body: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Image analysis failed: ${body.error || res.statusText}`);
+    if (!/^image_[a-f0-9]{64}$/.test(body.imageId || "")) throw new Error("Gateway returned an invalid image ID.");
+    return { imageId: body.imageId, cached: Boolean(body.cached) };
+  }
+
+  async imageInspectionStatus(imageId: string, question: string, signal?: AbortSignal): Promise<{ cached: boolean; provider: string; filename: string }> {
+    if (!/^image_[a-f0-9]{64}$/.test(imageId)) throw new Error("Invalid image ID.");
+    const res = await fetch(`${this.baseUrl}/api/images/${imageId}/inspection-status`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }), signal,
+    });
+    const body: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Image inspection unavailable: ${body.error || res.statusText}`);
+    return { cached: body.cached === true, provider: String(body.provider || "unknown"), filename: String(body.filename || "image") };
+  }
+
+  async planRequest(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<any> {
+    const res = await fetch(`${this.baseUrl}/api/plans${path}`, {
+      method, headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body), signal,
+    });
+    const data: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Plan API ${res.status}: ${data.error || res.statusText}`);
+    return data;
+  }
+
+  /**
+   * Stream a chat completion. Invokes onDelta for content text chunks and
+   * returns the fully accumulated assistant message (content + tool_calls).
+   */
+  async chatStream(
+    body: {
+      model: string;
+      messages: unknown[];
+      tools?: unknown[];
+      tool_choice?: unknown;
+      stream: true;
+      gateway_plan_stage?: boolean;
+    },
+    onDelta: (text: string) => void,
+    signal?: AbortSignal
+  ): Promise<{
+    content: string;
+    tool_calls: { id: string; name: string; arguments: string }[];
+    finish_reason: string | null;
+  }> {
+    const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => res.statusText);
+      throw new Error(`Gateway error ${res.status}: ${errText.slice(0, 500)}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let content = "";
+    // Accumulate tool_calls by index — OpenAI splits `function.arguments` across chunks.
+    const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
+    let finish_reason: string | null = null;
+
+    const handleLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:")) return;
+      const data = line.slice(5).trim();
+      if (data === "[DONE]") return;
+      let json: any;
+      try {
+        json = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (json?.error) throw new Error(`Gateway stream error: ${String(json.error.message || json.error)}`);
+      const choice = json?.choices?.[0];
+      if (!choice) return;
+      if (choice.finish_reason) finish_reason = choice.finish_reason;
+      const delta = choice.delta || {};
+      if (typeof delta.content === "string" && delta.content) {
+        content += delta.content;
+        onDelta(delta.content);
+      }
+      if (Array.isArray(delta.tool_calls)) {
+        for (const tc of delta.tool_calls) {
+          const idx = typeof tc.index === "number" ? tc.index : 0;
+          let entry = toolAcc.get(idx);
+          if (!entry) {
+            entry = { id: "", name: "", arguments: "" };
+            toolAcc.set(idx, entry);
+          }
+          if (tc.id) entry.id = tc.id;
+          if (tc.function?.name) entry.name += tc.function.name;
+          if (typeof tc.function?.arguments === "string") {
+            entry.arguments += tc.function.arguments;
+          }
+        }
+      }
+    };
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split(/\r?\n/);
+      buf = parts.pop() ?? "";
+      for (const part of parts) handleLine(part);
+    }
+    if (buf) handleLine(buf);
+
+    if (!finish_reason) throw new Error("Gateway stream ended without a completion reason; response may be incomplete.");
+    const tool_calls = [...toolAcc.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, v]) => ({
+        id: v.id || `call_${Math.random().toString(36).slice(2, 10)}`,
+        name: v.name,
+        arguments: v.arguments,
+      }))
+      .filter((t) => t.name);
+
+    return { content, tool_calls, finish_reason };
+  }
+}

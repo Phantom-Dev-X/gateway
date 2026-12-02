@@ -1,0 +1,373 @@
+import * as vscode from "vscode";
+import * as path from "path";
+import * as fs from "fs/promises";
+import { GatewayClient } from "./gateway";
+import { AgentLoop } from "./loop";
+import { Attachment, FromWebview, GatewayMode, GatewayModel, ToWebview, UiHistEntry } from "./types";
+
+export class StudioSidebarProvider implements vscode.WebviewViewProvider {
+  public static readonly viewType = "studioIndexCoder.sidebar";
+
+  private view?: vscode.WebviewView;
+  private gateway: GatewayClient;
+  private loop: AgentLoop;
+  private model: GatewayModel;
+  private mode: GatewayMode = "plan";
+  private pollTimer?: ReturnType<typeof setInterval>;
+  private disposables: vscode.Disposable[] = [];
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly globalState: vscode.Memento
+  ) {
+    const cfg = vscode.workspace.getConfiguration("studioIndexCoder");
+    const url = cfg.get<string>("gatewayUrl", "http://localhost:4000");
+    this.model = cfg.get<GatewayModel>("model", "SONNET");
+    this.gateway = new GatewayClient(url);
+    this.loop = new AgentLoop(
+      this.gateway,
+      (m) => this.post(m),
+      () => this.mode,
+      () => vscode.workspace.workspaceFolders?.[0]?.name ?? "workspace",
+      () => vscode.workspace.getConfiguration("studioIndexCoder").get<number>("maxSteps", 15),
+      () => vscode.workspace.getConfiguration("studioIndexCoder").get<string>("systemPrompt", ""),
+      // Only a user-level explicit opt-in is accepted: a workspace cannot enable it.
+      () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true,
+      () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<"groq" | "openrouter" | "cloudflare">("visionProvider")?.globalValue || "groq"
+    );
+  }
+
+  resolveWebviewView(webviewView: vscode.WebviewView) {
+    this.view = webviewView;
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "media")],
+    };
+    webviewView.webview.html = this.getHtml(webviewView.webview);
+
+    webviewView.webview.onDidReceiveMessage(
+      (msg: FromWebview) => this.onMessage(msg),
+      null,
+      this.disposables
+    );
+
+    webviewView.onDidDispose(() => {
+      this.view = undefined;
+    });
+
+    void this.refreshStatus();
+    this.pollTimer = setInterval(() => void this.refreshStatus(), 5000);
+
+    this.postInit();
+  }
+
+  private postInit() {
+    this.post({
+      type: "init",
+      mode: this.mode,
+      model: this.model,
+      gatewayUrl: this.gateway.url,
+      hasWorkspace: !!vscode.workspace.workspaceFolders?.length,
+      rootName: vscode.workspace.workspaceFolders?.[0]?.name ?? "",
+    });
+  }
+
+  dispose() {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.loop.stop();
+    for (const d of this.disposables) d.dispose();
+  }
+
+  newChat() {
+    this.loop.clear();
+    void this.globalState.update("studioIndexCoder.history", []);
+  }
+
+  stopGeneration() {
+    this.loop.stop();
+  }
+
+  async attachActiveFile() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      void vscode.window.showWarningMessage("No active editor to attach.");
+      return;
+    }
+    const doc = editor.document;
+    const sel = editor.selection;
+    const hasSel = !sel.isEmpty;
+    let content: string;
+    let name: string;
+    if (hasSel) {
+      content = doc.getText(sel);
+      const line = sel.start.line + 1;
+      name = `${doc.fileName.split(/[\\/]/).pop()}:${line}`;
+    } else {
+      content = doc.getText();
+      name = doc.fileName.split(/[\\/]/).pop() || doc.fileName;
+    }
+    if (Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) {
+      void vscode.window.showWarningMessage("Attachment is too large (max 2MB). No partial file was attached.");
+      return;
+    }
+    const rel = vscode.workspace.asRelativePath(doc.uri, false);
+    this.post({
+      type: "attachedFile",
+      name,
+      path: rel,
+      preview: content,
+      selection: hasSel,
+    });
+  }
+
+  private async attachDroppedPath(filePath: string) {
+    try {
+      const stat = await fs.stat(filePath);
+      if (!stat.isFile()) return;
+      if (stat.size > 5 * 1024 * 1024) {
+        void vscode.window.showWarningMessage("Dropped file is too large (max 5MB for images). ");
+        return;
+      }
+      const buf = await fs.readFile(filePath);
+      const imageMime = buf.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? "image/png"
+        : buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff ? "image/jpeg"
+        : buf.subarray(0, 4).toString() === "RIFF" && buf.subarray(8, 12).toString() === "WEBP" ? "image/webp"
+        : /^GIF8[79]a$/.test(buf.subarray(0, 6).toString()) ? "image/gif" : null;
+      if (imageMime) {
+        this.post({ type: "attachedFile", name: path.basename(filePath), preview: `data:${imageMime};base64,${buf.toString("base64")}`, selection: false, kind: "image" });
+        return;
+      }
+      if (stat.size > 2 * 1024 * 1024) { void vscode.window.showWarningMessage("Text file is too large (max 2MB)."); return; }
+      // Skip obvious binaries
+      if (buf.subarray(0, 1024).includes(0)) {
+        void vscode.window.showWarningMessage("Only text files can be attached.");
+        return;
+      }
+      let content: string;
+      try { content = new TextDecoder("utf-8", { fatal: true }).decode(buf); }
+      catch { void vscode.window.showWarningMessage("Only valid UTF-8 text files can be attached."); return; }
+      const name = path.basename(filePath);
+      let rel = name;
+      try {
+        rel = vscode.workspace.asRelativePath(vscode.Uri.file(filePath), false);
+      } catch {
+        /* outside workspace — keep basename */
+      }
+      this.post({ type: "attachedFile", name, path: rel, preview: content, selection: false });
+    } catch (e: any) {
+      void vscode.window.showWarningMessage(`Could not attach file: ${e?.message ?? e}`);
+    }
+  }
+
+  private async refreshStatus() {
+    const autoShell = vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true;
+    this.post({ type: "shellPolicy", enabled: autoShell });
+    const ok = await this.gateway.health();
+    this.post({ type: "health", ok });
+    if (ok) {
+      const state = await this.gateway.getState();
+      if (state?.mode && state.mode !== this.mode) {
+        this.mode = state.mode;
+      }
+      if (state?.mode) {
+        this.post({ type: "state", mode: this.mode });
+      }
+    }
+  }
+
+  private post(msg: ToWebview) {
+    this.view?.webview.postMessage(msg);
+  }
+
+  private async onMessage(msg: FromWebview) {
+    switch (msg.type) {
+      case "ready": {
+        const state = await this.gateway.getState();
+        if (state?.mode) this.mode = state.mode;
+        this.postInit();
+        const saved = this.globalState.get<UiHistEntry[]>("studioIndexCoder.history", []);
+        if (saved.length) {
+          this.post({ type: "restoreHistory", entries: saved });
+        }
+        if (this.loop.plan) this.post({ type: "planReady", plan: this.loop.plan });
+        else this.post({ type: "planCleared" });
+        void this.refreshStatus();
+        break;
+      }
+      case "send": {
+        this.model = msg.model;
+        const attachments = [...(msg.attachments || [])];
+        if (!vscode.workspace.workspaceFolders?.length) {
+          this.post({ type: "chatEnd", error: "Open a workspace folder first." });
+          return;
+        }
+        void this.loop.send(msg.text, attachments, msg.model);
+        break;
+      }
+      case "stop":
+        this.loop.stop();
+        break;
+      case "clear":
+        this.loop.clear();
+        void this.globalState.update("studioIndexCoder.history", []);
+        break;
+      case "setModel":
+        this.model = msg.model;
+        await vscode.workspace
+          .getConfiguration("studioIndexCoder")
+          .update("model", msg.model, vscode.ConfigurationTarget.Global);
+        break;
+      case "setMode": {
+        this.mode = msg.mode;
+        this.post({ type: "state", mode: this.mode });
+        const ok = await this.gateway.setMode(msg.mode);
+        if (!ok) void vscode.window.showWarningMessage("Failed to sync mode with gateway.");
+        break;
+      }
+      case "approve":
+        this.loop.approve(msg.callId, msg.approved);
+        break;
+      case "answer":
+        this.loop.answer(msg.callId, msg.answer);
+        break;
+      case "attachActiveFile":
+        void this.attachActiveFile();
+        break;
+      case "attachDropped":
+        void this.attachDroppedPath(msg.path);
+        break;
+      case "attachImage": {
+        const chosen = await vscode.window.showOpenDialog({ canSelectMany: true, filters: { Images: ["png", "jpg", "jpeg", "webp", "gif"] }, openLabel: "Attach image" });
+        if (chosen) for (const uri of chosen) await this.attachDroppedPath(uri.fsPath);
+        break;
+      }
+      case "toggleAutoShell": {
+        const config = vscode.workspace.getConfiguration("studioIndexCoder");
+        const enabled = config.inspect<boolean>("autoApproveShellCommands")?.globalValue === true;
+        if (!enabled) {
+          const choice = await vscode.window.showWarningMessage("Enable automatic shell commands? AI-generated commands can run code, delete files, access secrets or the network, and bypass stage file restrictions. Only enable in trusted workspaces.", { modal: true }, "Enable Auto Shell");
+          if (choice !== "Enable Auto Shell") break;
+        }
+        await config.update("autoApproveShellCommands", !enabled, vscode.ConfigurationTarget.Global);
+        this.post({ type: "shellPolicy", enabled: !enabled });
+        break;
+      }
+      case "persistHistory":
+        // Cap stored transcript so globalState stays small
+        void this.globalState.update("studioIndexCoder.history", msg.entries.slice(-200));
+        break;
+      case "finalizePlan":
+        this.model = msg.model;
+        void this.loop.finalizePlan(msg.model);
+        break;
+      case "executePlan":
+        this.model = msg.model;
+        void this.loop.executePlan(msg.model);
+        break;
+    }
+  }
+
+  private getHtml(webview: vscode.Webview): string {
+    const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "media", "main.js"));
+    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "media", "style.css"));
+    const nonce = getNonce();
+
+    return /* html */ `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource}; img-src ${webview.cspSource} data: https: http: blob:;" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link href="${styleUri}" rel="stylesheet" />
+  <title>Studio Index Coder</title>
+</head>
+<body>
+  <div id="app">
+    <header id="header">
+      <div class="header-row">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M8 1.5 9.6 5.4 13.5 7 9.6 8.6 8 12.5 6.4 8.6 2.5 7l3.9-1.6L8 1.5Z" fill="#fff" opacity="0.95"/>
+              <circle cx="12.5" cy="12.5" r="1.6" fill="#fff" opacity="0.75"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-title">Studio Index Coder</div>
+            <div class="brand-sub">
+              <span id="status-dot" class="dot off" title="Gateway status"></span>
+              <span id="status-text" class="status-text">Connecting…</span>
+            </div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-attach" title="Attach open file" class="icon-btn" aria-label="Attach open file">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 7.5 8.2 12.8a3.2 3.2 0 0 1-4.5-4.5L9.6 3.2a2.1 2.1 0 1 1 3 3l-5.8 5.8a1 1 0 0 1-1.4-1.4l5.3-5.3"/>
+            </svg>
+          </button>
+          <button id="btn-image" title="Attach image (sent to configured vision provider)" class="icon-btn" aria-label="Attach image">🖼</button>
+          <button id="btn-clear" title="New chat" class="icon-btn" aria-label="New chat">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+              <path d="M8 3v10M3 8h10"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="chat" class="chat"></main>
+    <button id="jump-bottom" class="jump-bottom" title="Scroll to latest" aria-label="Scroll to latest" hidden>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 3v9M4.5 8.5 8 12l3.5-3.5"/>
+      </svg>
+    </button>
+
+    <footer id="composer" class="composer">
+      <div class="composer-inner">
+        <div id="attachments" class="attachments" hidden></div>
+        <textarea id="input" rows="1" placeholder="Message Studio Index Coder…"></textarea>
+        <div class="composer-bar">
+          <div class="composer-selects">
+            <select id="model-select" title="Model">
+              <option value="SONNET">SONNET</option>
+              <option value="OPUS">OPUS</option>
+              <option value="HAIKU">HAIKU</option>
+            </select>
+            <select id="mode-select" title="Mode">
+              <option value="plan">Plan</option>
+              <option value="build">Build</option>
+            </select>
+            <button id="btn-auto-shell" class="plan-btn" type="button" title="Toggle automatic shell commands (off by default)">Auto shell OFF</button>
+            <button id="btn-finalize" class="plan-btn" title="Ask the AI for a standalone execution plan" hidden>Finalize Plan</button>
+            <button id="btn-execute-plan" class="plan-btn execute" title="Approve and start the staged plan" hidden>Approve &amp; Start Plan</button>
+            <span id="hint" class="hint"></span>
+          </div>
+          <button id="btn-send" class="send-btn" title="Send (Enter)" aria-label="Send">
+            <svg id="send-icon" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M2.2 2.4 14 8 2.2 13.6 3.4 8.9 9.5 8 3.4 7.1 2.2 2.4Z"/>
+            </svg>
+            <svg id="stop-icon" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" hidden>
+              <rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div id="drop-overlay" class="drop-overlay" hidden>
+        <span>Drop files to attach</span>
+      </div>
+    </footer>
+  </div>
+  <script nonce="${nonce}" src="${scriptUri}"></script>
+</body>
+</html>`;
+  }
+}
+
+function getNonce() {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let text = "";
+  for (let i = 0; i < 32; i++) text += chars.charAt(Math.floor(Math.random() * chars.length));
+  return text;
+}

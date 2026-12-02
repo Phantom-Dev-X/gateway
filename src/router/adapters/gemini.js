@@ -24,6 +24,9 @@ function openAIToGeminiRest(payload) {
     }
 
     if (msg.role === 'user') {
+      if (Array.isArray(msg.content) && msg.content.some(c => typeof c !== 'string' && c?.type !== 'text')) {
+        throw new Error('Gemini REST adapter does not support this attachment; no content was silently dropped.');
+      }
       const text = typeof msg.content === 'string'
         ? msg.content
         : Array.isArray(msg.content)
@@ -337,7 +340,9 @@ async function callGeminiRestEndpoint(url, body, stream, modelId, timeoutMs) {
  */
 export async function callGemini({ provider, apiKey, modelId, payload, stream = false, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   if (String(apiKey).trim().startsWith('AQ.')) {
-    const restBody = openAIToGeminiRest(payload);
+    let restBody;
+    try { restBody = openAIToGeminiRest(payload); }
+    catch (err) { return { ok: false, status: 400, error: err.message }; }
     const encodedKey = encodeURIComponent(String(apiKey).trim());
     const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
 

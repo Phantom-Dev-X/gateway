@@ -17,6 +17,8 @@ import {
   ListToolsRequestSchema
 } from '@modelcontextprotocol/sdk/types.js';
 import { recallMemory } from '../src/utils/memoryArchive.js';
+import { searchFileChunks } from '../src/utils/fileChunker.js';
+import { recallImage, recallImageNote, listImageNotes, imageInspectionStatus, findImages, inspectImage } from '../src/utils/imageArchive.js';
 import { setMode } from '../src/utils/modeState.js';
 
 const GATEWAY_URL = process.env.GATEWAY_URL || 'http://localhost:4000';
@@ -119,14 +121,19 @@ const TOOLS = [
   },
   {
     name: 'recall_memory',
-    description: 'Retrieve an archived file snapshot (snap_...) or archived conversation memory chunk (mem_...) by id or search query.',
+    description: 'Retrieve an archived file snapshot, conversation memory, indexed file chunk, or cached image description by id. Use images:keyword to find indexed images.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Exact snapshot or memory chunk ID (e.g. snap_App_jsx_a1b2c3 or mem_chat_123456).' },
-        query: { type: 'string', description: 'Optional keyword or filename to search in the memory archive.' }
+        query: { type: 'string', description: 'Optional archive search, or file:<fileId> <phrase> / file:<fileId> line:<number> for indexed files.' }
       }
     }
+  },
+  {
+    name: 'inspect_image',
+    description: 'Request user permission to re-analyze a stored original image when its cached description lacks a specific detail. A new vision request costs quota; cached results do not.',
+    inputSchema: { type: 'object', properties: { imageId: { type: 'string' }, question: { type: 'string' }, reason: { type: 'string', description: 'Explain what the cached description lacks and why another look is needed.' } }, required: ['imageId', 'question', 'reason'] }
   },
   {
     name: 'set_mode',
@@ -631,7 +638,56 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     };
   }
 
+  if (name === 'inspect_image') {
+    try {
+      const reason = String(args?.reason || '').trim();
+      if (!reason || reason.length > 1000) throw new Error('A clear reason is required (1–1000 characters).');
+      const status = imageInspectionStatus(args?.imageId, args?.question);
+      if (!status.cached) {
+        if (!server.getClientCapabilities()?.elicitation?.form) {
+          return { isError: true, content: [{ type: 'text', text: 'This client cannot request user permission; image was not re-sent. Use the VS Code extension approval card or an MCP client with form elicitation.' }] };
+        }
+        const reply = await server.elicitInput({ mode: 'form',
+          message: `The AI wants to send image "${status.filename}" to ${status.provider} again. Reason: ${reason}\nSpecific question: ${String(args.question).slice(0, 1000)}\nThis may use additional quota. Allow?`,
+          requestedSchema: { type: 'object', properties: { approve: { type: 'boolean', title: 'Allow image re-inspection' } }, required: ['approve'] }
+        });
+        if (reply.action !== 'accept' || reply.content?.approve !== true) {
+          return { isError: true, content: [{ type: 'text', text: 'User did not approve. Image was not re-sent.' }] };
+        }
+      }
+      return { content: [{ type: 'text', text: JSON.stringify(await inspectImage(args?.imageId, args?.question, { approved: !status.cached, reason })) }] };
+    } catch (err) { return { isError: true, content: [{ type: 'text', text: err.message }] }; }
+  }
+
   if (name === 'recall_memory') {
+    try {
+      if (/^image_[a-f0-9]{64}_note_[a-f0-9]{64}$/.test(args?.id || '')) {
+        const note = recallImageNote(args.id);
+        return note ? { content: [{ type: 'text', text: JSON.stringify(note) }] } : { isError: true, content: [{ type: 'text', text: 'Image note not found.' }] };
+      }
+      if (/^image_[a-f0-9]{64}$/.test(args?.id || '')) {
+        const image = recallImage(args.id);
+        return image ? { content: [{ type: 'text', text: JSON.stringify(image) }] } : { isError: true, content: [{ type: 'text', text: 'Image not found.' }] };
+      }
+      const notesMatch = /^image_notes:(image_[a-f0-9]{64})(?::(\d+))?$/.exec(args?.query || '');
+      if (notesMatch) return { content: [{ type: 'text', text: JSON.stringify(listImageNotes(notesMatch[1], Number(notesMatch[2] || 0))) }] };
+      if ((args?.query || '').startsWith('images:')) {
+        return { content: [{ type: 'text', text: JSON.stringify(findImages(args.query.slice(7))) }] };
+      }
+      const idMatch = /^chunk_(file_[a-f0-9]{32})_(\d+)$/.exec(args?.id || '');
+      const queryMatch = /^file:(file_[a-f0-9]{32})\s+([\s\S]+)$/.exec(args?.query || '');
+      if (idMatch || queryMatch) {
+        const line = queryMatch && /^line:(\d+)$/.exec(queryMatch[2]);
+        const found = searchFileChunks(idMatch ? { fileId: idMatch[1], chunk: Number(idMatch[2]) } : {
+          fileId: queryMatch[1], ...(line ? { line: Number(line[1]) } : { query: queryMatch[2] })
+        });
+        if (!found) return { isError: true, content: [{ type: 'text', text: 'File not found.' }] };
+        const totalMatches = found.chunks.length;
+        const matchingChunkNumbers = found.chunks.slice(0, 100).map(chunk => chunk.number);
+        found.chunks = found.chunks.slice(0, 3);
+        return { content: [{ type: 'text', text: JSON.stringify({ ...found, totalMatches, matchingChunkNumbers, truncated: totalMatches > 3, numbersTruncated: totalMatches > 100 }) }] };
+      }
+    } catch (err) { return { isError: true, content: [{ type: 'text', text: err.message }] }; }
     const matches = recallMemory({ id: args?.id, query: args?.query });
     if (matches.length === 0) {
       return { content: [{ type: 'text', text: 'No matching archived snapshots or memory chunks found.' }] };

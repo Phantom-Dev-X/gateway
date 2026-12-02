@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,8 +24,11 @@ import {
 import { testProviderKey } from '../router/failover.js';
 import { readDebugLog, readGatewayLogs } from '../utils/debugLog.js';
 import { getTokenStats } from '../utils/tokenSaver.js';
-import { getArchiveStats } from '../utils/memoryArchive.js';
+import { getArchiveStats, recallMemory } from '../utils/memoryArchive.js';
 import { getMode, setMode } from '../utils/modeState.js';
+import { searchFileChunks } from '../utils/fileChunker.js';
+import { analyzeImage, recallImage, recallImageNote, listImageNotes, imageInspectionStatus, inspectImage, originalImage, findImages, deleteImage } from '../utils/imageArchive.js';
+import { createPlan, getPlan, nextStage, completeStage, finishPlan } from '../utils/stagePlans.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,6 +113,120 @@ function readJsonOrEmpty(filePath) {
   if (!raw) return {};
   return JSON.parse(raw);
 }
+
+// Sensitive local file and plan data must not be readable by arbitrary websites.
+router.use(['/chunks', '/plans', '/memory', '/images'], (req, res, next) => {
+  const origin = req.get('origin');
+  if (!origin) return next();
+  try {
+    const parsed = new URL(origin);
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname) || parsed.host !== req.get('host')) {
+      return res.status(403).json({ error: 'Cross-origin access to local file and plan data is forbidden' });
+    }
+    return next();
+  } catch { return res.status(403).json({ error: 'Invalid origin' }); }
+});
+
+router.get('/memory', (req, res) => {
+  try {
+    const id = String(req.query.id || '');
+    const query = String(req.query.query || '');
+    if (/^image_[a-f0-9]{64}_note_[a-f0-9]{64}$/.test(id)) {
+      const note = recallImageNote(id);
+      return note ? res.json({ entries: [note] }) : res.status(404).json({ error: 'Image note not found' });
+    }
+    if (/^image_[a-f0-9]{64}$/.test(id)) {
+      const image = recallImage(id);
+      return image ? res.json({ entries: [image] }) : res.status(404).json({ error: 'Image not found' });
+    }
+    const notesMatch = /^image_notes:(image_[a-f0-9]{64})(?::(\d+))?$/.exec(query);
+    if (notesMatch) return res.json({ entries: [listImageNotes(notesMatch[1], Number(notesMatch[2] || 0))] });
+    if (query.startsWith('images:')) return res.json({ entries: findImages(query.slice(7)) });
+    const idMatch = /^chunk_(file_[a-f0-9]{32})_(\d+)$/.exec(id);
+    const queryMatch = /^file:(file_[a-f0-9]{32})\s+([\s\S]+)$/.exec(query);
+    if (idMatch || queryMatch) {
+      const line = queryMatch && /^line:(\d+)$/.exec(queryMatch[2]);
+      const result = searchFileChunks(idMatch ? { fileId: idMatch[1], chunk: Number(idMatch[2]) } : {
+        fileId: queryMatch[1], ...(line ? { line: Number(line[1]) } : { query: queryMatch[2] })
+      });
+      if (!result) return res.status(404).json({ error: 'Indexed file not found' });
+      const matches = result.chunks;
+      return res.json({ entries: [{ ...result, chunks: matches.slice(0, 1), totalMatches: matches.length,
+        matchingChunkNumbers: matches.slice(0, 100).map(c => c.number), truncated: matches.length > 1 }] });
+    }
+    return res.json({ entries: recallMemory({ id, query }) });
+  } catch (err) { return res.status(400).json({ error: err.message }); }
+});
+
+router.post('/images/analyze', async (req, res) => {
+  try { res.json(await analyzeImage(req.body || {})); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.get('/images/search', (req, res) => {
+  try { res.json({ images: findImages(req.query.query) }); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.post('/images/:id/inspection-status', (req, res) => {
+  try { res.json(imageInspectionStatus(req.params.id, req.body?.question)); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.post('/images/:id/inspect', async (req, res) => {
+  try {
+    const status = imageInspectionStatus(req.params.id, req.body?.question);
+    let approved = false;
+    if (!status.cached) {
+      const configured = process.env.IMAGE_INSPECTION_APPROVAL_SECRET || '';
+      const supplied = String(req.get('X-Image-Approval-Secret') || '');
+      const a = Buffer.from(configured), b = Buffer.from(supplied);
+      if (configured.length < 32 || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return res.status(403).json({ error: 'Image re-inspection requires a configured local approval secret and explicit user approval.' });
+      }
+      approved = true;
+    }
+    res.json(await inspectImage(req.params.id, req.body?.question, { approved, reason: req.body?.reason }));
+  }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.get('/images/:id/original', (req, res) => {
+  try {
+    const image = originalImage(req.params.id);
+    if (!image) return res.status(404).json({ error: 'Image not found' });
+    res.setHeader('Content-Type', image.mime);
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(image.path);
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.delete('/images/:id', (req, res) => {
+  try { res.json({ deleted: deleteImage(req.params.id) }); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+router.get('/chunks/search', (req, res) => {
+  try {
+    if (!req.query.fileId) return res.status(400).json({ error: 'fileId is required' });
+    const result = searchFileChunks({ fileId: req.query.fileId, chunk: req.query.chunk, query: req.query.query, line: req.query.line });
+    if (!result) return res.status(404).json({ error: 'File not found' });
+    res.json(result);
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+router.post('/plans', (req, res) => {
+  try { res.status(201).json(createPlan(req.body)); } catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.get('/plans/:id', (req, res) => {
+  try { const plan = getPlan(req.params.id); if (!plan) return res.status(404).json({ error: 'Plan not found' }); res.json(plan); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.get('/plans/:id/next', (req, res) => {
+  try { res.json(nextStage(req.params.id)); } catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.post('/plans/:id/stages/:number/complete', (req, res) => {
+  try { res.json(completeStage(req.params.id, Number(req.params.number), req.body)); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.post('/plans/:id/finalize', (req, res) => {
+  try { res.json(finishPlan(req.params.id, req.body)); } catch (err) { res.status(400).json({ error: err.message }); }
+});
 
 router.get('/logs', (_req, res) => {
   res.json({ logs: readGatewayLogs() });

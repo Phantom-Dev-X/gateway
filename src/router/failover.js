@@ -48,21 +48,23 @@ function extractPlanRoutingMeta(payload) {
  * For finalized/difficulty-ranked plans, tries Groq's matching tier first (when under TPM budget),
  * and allows OPUS -> SONNET fallback (never down to HAIKU unless explicitly marked HAIKU).
  */
-export async function executeGroupChat({ requestedModel, payload, stream = false }) {
+export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false }) {
   const planMeta = extractPlanRoutingMeta(payload);
-  let group = planMeta.difficulty || resolveModelGroup(requestedModel);
-  if (!planMeta.isPlanHandoff && shouldAutoRouteToHaiku(group, payload)) {
+  let group = stagePlan ? resolveModelGroup(requestedModel) : (planMeta.difficulty || resolveModelGroup(requestedModel));
+  if (!stagePlan && !planMeta.isPlanHandoff && shouldAutoRouteToHaiku(group, payload)) {
     group = 'HAIKU';
   }
   const groups = getGroups();
-  const candidates = [...(groups[group] || []).filter((m) => m.enabled !== false)];
+  const candidates = stagePlan
+    ? [{ ...GROQ_PLAN_MODELS[group], enabled: true }]
+    : [...(groups[group] || []).filter((m) => m.enabled !== false)];
 
-  if (planMeta.isPlanHandoff && planMeta.estTokens < 4500 && GROQ_PLAN_MODELS[group]) {
+  if (!stagePlan && planMeta.isPlanHandoff && planMeta.estTokens < 4500 && GROQ_PLAN_MODELS[group]) {
     candidates.unshift({ ...GROQ_PLAN_MODELS[group], enabled: true });
   }
 
   // If a plan is OPUS-grade and all OPUS models fail, cascade to SONNET (never down to HAIKU)
-  if (planMeta.isPlanHandoff && group === 'OPUS') {
+  if (!stagePlan && planMeta.isPlanHandoff && group === 'OPUS') {
     for (const m of (groups.SONNET || []).filter((x) => x.enabled !== false)) {
       if (!candidates.some((c) => c.providerId === m.providerId && c.modelId === m.modelId)) {
         candidates.push(m);
@@ -103,7 +105,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
           provider,
           isStream: result.isStream,
           response: result.response,
-          data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName),
+          data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName, stagePlan ? 'build' : undefined),
           attempts
         };
       }

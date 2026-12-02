@@ -1,7 +1,7 @@
 import { getMode } from '../utils/modeState.js';
 
-export function formatModelTag(group, displayName) {
-  const mode = getMode().toUpperCase();
+export function formatModelTag(group, displayName, modeOverride) {
+  const mode = (modeOverride || getMode()).toUpperCase();
   return `*[${mode} | ${group} -> ${displayName}]*\n\n`;
 }
 
@@ -9,12 +9,12 @@ export function formatModelTag(group, displayName) {
  * Prepends *[GROUP -> Model Name]* to non-streaming OpenAI chat completion text content.
  * Never modifies tool_calls or their JSON arguments.
  */
-export function tagOpenAICompletion(data, group, displayName) {
+export function tagOpenAICompletion(data, group, displayName, modeOverride) {
   if (!data || !Array.isArray(data.choices) || data.choices.length === 0) {
     return data;
   }
 
-  const tag = formatModelTag(group, displayName);
+  const tag = formatModelTag(group, displayName, modeOverride);
   const cloned = structuredClone(data);
   const firstChoice = cloned.choices[0];
 
@@ -29,8 +29,8 @@ export function tagOpenAICompletion(data, group, displayName) {
  * Creates a stateful SSE line processor that prepends the model tag
  * to the first non-empty delta.content chunk without touching tool_calls.
  */
-export function createOpenAIStreamTagger(group, displayName) {
-  const tag = formatModelTag(group, displayName);
+export function createOpenAIStreamTagger(group, displayName, modeOverride) {
+  const tag = formatModelTag(group, displayName, modeOverride);
   let tagInjected = false;
 
   return function transformDataPayload(jsonStr) {

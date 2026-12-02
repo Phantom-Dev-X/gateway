@@ -21,7 +21,7 @@ function convertAnthropicSystem(system) {
   return null;
 }
 
-function convertAnthropicMessages(messages = [], system = null) {
+export function convertAnthropicMessages(messages = [], system = null) {
   const out = [];
   const systemText = convertAnthropicSystem(system);
   if (systemText) {
@@ -75,33 +75,33 @@ function convertAnthropicMessages(messages = [], system = null) {
       }
       out.push(assistantMsg);
     } else if (msg.role === 'user') {
-      const textParts = [];
+      let parts = [];
+      const flushParts = () => {
+        if (parts.length) out.push({ role: 'user', content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts });
+        parts = [];
+      };
       for (const block of msg.content) {
-        if (!block || block.type === 'thinking' || block.type === 'redacted_thinking') {
-          continue;
-        }
+        if (!block || block.type === 'thinking' || block.type === 'redacted_thinking') continue;
         if (block.type === 'text' && typeof block.text === 'string') {
-          textParts.push(block.text);
+          parts.push({ type: 'text', text: block.text });
+        } else if (block.type === 'image' && block.source?.type === 'base64' && /^image\/(png|jpeg|gif|webp)$/.test(block.source.media_type || '')) {
+          parts.push({ type: 'image_url', image_url: { url: `data:${block.source.media_type};base64,${block.source.data}` } });
+        } else if (block.type === 'image' && block.source?.type === 'url' && typeof block.source.url === 'string') {
+          parts.push({ type: 'image_url', image_url: { url: block.source.url } });
+        } else if (block.type === 'document' && block.source?.type === 'text' && typeof block.source.data === 'string') {
+          parts.push({ type: 'file', file: { filename: block.title || 'document', text: block.source.data } });
+        } else if (block.type === 'document' && block.source?.type === 'base64' && typeof block.source.data === 'string') {
+          parts.push({ type: 'file', file: { filename: block.title || 'document', file_data: `data:${block.source.media_type || 'application/octet-stream'};base64,${block.source.data}` } });
         } else if (block.type === 'tool_result') {
-          const toolContent = typeof block.content === 'string'
-            ? block.content
-            : Array.isArray(block.content)
-              ? block.content
-                .filter((c) => c?.type !== 'thinking')
-                .map((c) => (typeof c === 'string' ? c : c?.text || JSON.stringify(c)))
-                .join('\n')
-              : JSON.stringify(block.content ?? '');
-
-          out.push({
-            role: 'tool',
-            tool_call_id: block.tool_use_id,
-            content: toolContent
-          });
+          flushParts();
+          const toolContent = typeof block.content === 'string' ? block.content : Array.isArray(block.content)
+            ? block.content.map(c => typeof c === 'string' ? c : c?.text || JSON.stringify(c)).join('\n') : JSON.stringify(block.content ?? '');
+          out.push({ role: 'tool', tool_call_id: block.tool_use_id, content: toolContent });
+        } else {
+          throw new Error(`Unsupported Anthropic user content block: ${block.type || 'unknown'}. The attachment was not sent.`);
         }
       }
-      if (textParts.length > 0) {
-        out.push({ role: 'user', content: textParts.join('\n') });
-      }
+      flushParts();
     }
   }
 
@@ -204,9 +204,12 @@ router.post('/messages', async (req, res) => {
     ? body.max_tokens
     : 16000;
 
+  let convertedMessages;
+  try { convertedMessages = convertAnthropicMessages(body.messages, body.system); }
+  catch (err) { return res.status(400).json({ type: 'error', error: { type: 'invalid_request_error', message: err.message } }); }
   const openAIPayload = {
     model: requestedModel,
-    messages: convertAnthropicMessages(body.messages, body.system),
+    messages: convertedMessages,
     max_tokens: requestedMaxTokens,
     stream
   };
@@ -224,7 +227,9 @@ router.post('/messages', async (req, res) => {
     if (toolChoice) openAIPayload.tool_choice = toolChoice;
   }
 
-  const savedPayload = applySmartTokenSaver(openAIPayload);
+  let savedPayload;
+  try { savedPayload = applySmartTokenSaver(openAIPayload); }
+  catch (err) { return res.status(400).json({ type: 'error', error: { type: 'invalid_request_error', message: err.message } }); }
   const estimatedInputTokens = Math.ceil(JSON.stringify(savedPayload).length / 4);
 
   console.log('[ANTHROPIC /v1/messages]', {

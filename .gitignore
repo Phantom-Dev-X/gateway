@@ -1,3 +1,8 @@
 node_modules/
 data/config.json
 .env
+
+data/chunks/
+data/plans/
+
+data/images/

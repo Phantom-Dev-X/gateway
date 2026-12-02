@@ -29,12 +29,17 @@ router.post('/chat/completions', async (req, res) => {
   const requestedModel = body.model || 'SONNET';
   const stream = Boolean(body.stream);
 
-  const savedPayload = applySmartTokenSaver(body);
+  const stagePlan = body.gateway_plan_stage === true;
+  const { gateway_plan_stage, ...providerBody } = body;
+  let savedPayload;
+  try { savedPayload = applySmartTokenSaver(providerBody, stagePlan ? { modeOverride: 'build' } : {}); }
+  catch (err) { return res.status(400).json({ error: { message: err.message, type: 'invalid_request_error' } }); }
 
   const result = await executeGroupChat({
     requestedModel,
     payload: savedPayload,
-    stream
+    stream,
+    stagePlan
   });
 
   if (!result.ok) {
@@ -81,7 +86,7 @@ router.post('/chat/completions', async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const transformPayload = createOpenAIStreamTagger(result.group, result.candidate.displayName);
+  const transformPayload = createOpenAIStreamTagger(result.group, result.candidate.displayName, stagePlan ? 'build' : undefined);
   const reader = result.response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';

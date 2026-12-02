@@ -1,4 +1,5 @@
 import { saveSnapshot } from './memoryArchive.js';
+import { chunkUserFiles } from './fileChunker.js';
 import { getMode, setMode } from './modeState.js';
 
 const RECENT_KEEP_COUNT = 12;
@@ -40,8 +41,10 @@ function isDeferredTool(toolName = '') {
 
 function getLatestUserText(messages = []) {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'user' && typeof messages[i].content === 'string') {
-      return messages[i].content.toLowerCase();
+    if (messages[i]?.role === 'user') {
+      const content = messages[i].content;
+      if (typeof content === 'string') return content.toLowerCase();
+      if (Array.isArray(content)) return content.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('\n').toLowerCase();
     }
   }
   return '';
@@ -269,22 +272,22 @@ function compactPlanHandoff(messages) {
  * 3. Duplicate Read & old Write snapshot archiving
  * 4. B-Tree indexed memory archiving when chat exceeds TOKEN_TRIGGER
  */
-export function applySmartTokenSaver(payload) {
+export function applySmartTokenSaver(payload, options = {}) {
   if (!payload || typeof payload !== 'object') return payload;
   const beforeTokens = estimateTokens(payload);
-  const out = { ...payload };
+  const out = chunkUserFiles(payload);
 
   const messages = Array.isArray(out.messages) ? out.messages : [];
   const latestUserText = getLatestUserText(messages);
   const recentlyUsedTools = getRecentlyUsedToolNames(messages);
 
   // Detect /build or /plan slash commands in the latest user message
-  if (/(^|\s)\/build(\s|$)/i.test(latestUserText)) {
+  if (!options.modeOverride && /(^|\s)\/build(\s|$)/i.test(latestUserText)) {
     setMode('build');
-  } else if (/(^|\s)\/plan(\s|$)/i.test(latestUserText)) {
+  } else if (!options.modeOverride && /(^|\s)\/plan(\s|$)/i.test(latestUserText)) {
     setMode('plan');
   }
-  const activeMode = getMode();
+  const activeMode = options.modeOverride || getMode();
 
   // 1. On-Demand Tool Filtering + Plan/Build Mode Enforcement
   const deferredNames = [];
