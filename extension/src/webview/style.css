@@ -192,6 +192,7 @@ button {
   word-wrap: break-word;
   position: relative;
   animation: msg-in 0.16s ease;
+    flex-shrink: 0;
 }
 
 @keyframes msg-in {
@@ -647,6 +648,8 @@ button {
   margin: 6px 0;
   background: var(--elevated);
   overflow: hidden;
+  flex-shrink: 0;
+  min-height: min-content;
 }
 
 .tool-card summary {
@@ -658,6 +661,7 @@ button {
   gap: 8px;
   list-style: none;
   user-select: none;
+  flex-shrink: 0;
   transition: background 0.1s ease;
 }
 

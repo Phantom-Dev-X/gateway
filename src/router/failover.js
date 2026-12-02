@@ -16,13 +16,35 @@ function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream }
   return callOpenAICompat({ provider, apiKey, accountId, modelId, payload, stream });
 }
 
-/** Explicit staged execution uses its mapped Groq model. Ordinary requests use
- * the requested group and never silently enter Groq or reinterpret user text as a handoff. */
+const STAGE_FALLBACK_GROUPS = {
+  HAIKU: ['HAIKU', 'SONNET', 'OPUS'],
+  SONNET: ['SONNET', 'OPUS'],
+  OPUS: ['OPUS', 'SONNET']
+};
+
+function buildStagePlanCandidates(group, groups) {
+  const tierChain = STAGE_FALLBACK_GROUPS[group] || [group];
+  const candidates = [];
+  for (const tier of tierChain) {
+    if (GROQ_PLAN_MODELS[tier]) {
+      candidates.push({ ...GROQ_PLAN_MODELS[tier], enabled: true, _group: tier });
+    }
+    const nonGroq = (groups[tier] || [])
+      .filter((m) => m.enabled !== false && m.providerId !== 'groq')
+      .map((m) => ({ ...m, _group: tier }));
+    candidates.push(...nonGroq);
+  }
+  return candidates;
+}
+
+/** Explicit staged execution tries its mapped Groq model + group, then falls back
+ * across tiers (HAIKU->SONNET->OPUS, SONNET->OPUS, OPUS->SONNET). Ordinary requests
+ * use the requested group and never silently enter Groq or reinterpret user text as a handoff. */
 export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false }) {
   const group = resolveModelGroup(requestedModel);
   const groups = getGroups();
   const candidates = stagePlan
-    ? [{ ...GROQ_PLAN_MODELS[group], enabled: true }]
+    ? buildStagePlanCandidates(group, groups)
     : [...(groups[group] || []).filter((m) => m.enabled !== false && m.providerId !== 'groq')];
 
   const attempts = [];
