@@ -30,7 +30,8 @@ router.post('/chat/completions', async (req, res) => {
   const stream = Boolean(body.stream);
 
   const stagePlan = body.gateway_plan_stage === true;
-  const { gateway_plan_stage, ...providerBody } = body;
+  const turnId = body.gateway_turn_id || req.get('x-gateway-turn-id');
+  const { gateway_plan_stage, gateway_turn_id, ...providerBody } = body;
   let savedPayload;
   try { savedPayload = applySmartTokenSaver(providerBody, stagePlan ? { modeOverride: 'build' } : {}); }
   catch (err) { return res.status(400).json({ error: { message: err.message, type: 'invalid_request_error' } }); }
@@ -39,7 +40,8 @@ router.post('/chat/completions', async (req, res) => {
     requestedModel,
     payload: savedPayload,
     stream,
-    stagePlan
+    stagePlan,
+    turnId
   });
 
   if (!result.ok) {
@@ -52,10 +54,10 @@ router.post('/chat/completions', async (req, res) => {
       summaryMessage: result.summaryMessage,
       attempts: result.attempts
     });
-    return res.status(503).json({
+    return res.status(result.requestInvalid ? 400 : result.contextTooLarge ? 413 : 503).json({
       error: {
         message: result.summaryMessage || `All models in group ${result.group} failed or have no active keys.`,
-        type: 'gateway_failover_exhausted',
+        type: result.requestInvalid ? 'invalid_request_error' : result.contextTooLarge ? 'context_length_exceeded' : 'gateway_failover_exhausted',
         group: result.group,
         attempts: result.attempts
       }

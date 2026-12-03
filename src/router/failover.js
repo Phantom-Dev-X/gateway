@@ -8,9 +8,139 @@ import {
 import { callOpenAICompat } from './adapters/openaiCompat.js';
 import { callGemini } from './adapters/gemini.js';
 import { tagOpenAICompletion } from './tagger.js';
+import { fitPayloadToContext } from '../utils/tokenSaver.js';
+import { getInputBudget, getModelLimits, isContextOverflowError } from './modelLimits.js';
 
 const TRANSIENT_COOLDOWN_MS = 60 * 1000;
-const transientCooldowns = new Map();
+const CIRCUIT_WINDOW_MS = 60 * 1000;
+const CIRCUIT_FAILURE_THRESHOLD = 3;
+const CIRCUIT_MAX_ENTRIES = 1000;
+const circuitBreakers = new Map();
+const TURN_STATE_TTL_MS = 30 * 60 * 1000;
+const MAX_TURN_STATES = 1000;
+const MAX_TURN_MODEL_REQUESTS = 100;
+const turnStates = new Map();
+
+function circuitOpen(key, now = Date.now()) {
+  const circuit = circuitBreakers.get(key);
+  if (!circuit) return false;
+  if (circuit.openUntil > now) return true;
+  if (circuit.openUntil || now - circuit.windowStarted > CIRCUIT_WINDOW_MS) circuitBreakers.delete(key);
+  return false;
+}
+
+function recordCircuitFailure(key, now = Date.now()) {
+  const previous = circuitBreakers.get(key);
+  const circuit = previous && now - previous.windowStarted <= CIRCUIT_WINDOW_MS
+    ? previous
+    : { failures: 0, windowStarted: now, openUntil: 0 };
+  if (circuit.openUntil > now) return;
+  circuit.failures++;
+  if (circuit.failures >= CIRCUIT_FAILURE_THRESHOLD) {
+    circuit.openUntil = now + TRANSIENT_COOLDOWN_MS;
+    circuit.failures = 0;
+    circuit.windowStarted = now;
+  }
+  circuitBreakers.set(key, circuit);
+  while (circuitBreakers.size > CIRCUIT_MAX_ENTRIES) {
+    circuitBreakers.delete(circuitBreakers.keys().next().value);
+  }
+}
+
+function resetCircuit(key) {
+  circuitBreakers.delete(key);
+}
+
+function normalizeTurnId(value) {
+  const id = String(value || '').trim().toLowerCase();
+  return /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id) ? id : null;
+}
+
+function pruneTurnStates(now = Date.now()) {
+  for (const [id, state] of turnStates) {
+    if (now - state.lastTouched > TURN_STATE_TTL_MS) turnStates.delete(id);
+  }
+  if (turnStates.size >= MAX_TURN_STATES) {
+    const oldest = [...turnStates.entries()].sort((a, b) => a[1].lastTouched - b[1].lastTouched);
+    for (let i = 0; i <= oldest.length - MAX_TURN_STATES; i++) turnStates.delete(oldest[i][0]);
+  }
+}
+
+function getTurnState(turnId) {
+  const id = normalizeTurnId(turnId);
+  if (!id) return null;
+  const now = Date.now();
+  pruneTurnStates(now);
+  let state = turnStates.get(id);
+  if (!state) {
+    state = {
+      failedEndpoints: new Set(),
+      unavailableModels: new Set(),
+      contextLimitedModels: new Set(),
+      lastSuccessfulModel: null,
+      modelRequestCount: 0,
+      lastTouched: now
+    };
+    turnStates.set(id, state);
+  }
+  state.lastTouched = now;
+  return state;
+}
+
+export function completeTurnState(turnId) {
+  const id = normalizeTurnId(turnId);
+  return id ? turnStates.delete(id) : false;
+}
+
+function modelIdentity(candidate) {
+  return `${candidate.providerId}:${String(candidate.modelId || '').trim().toLowerCase()}`;
+}
+
+function endpointIdentity(providerId, keyId) {
+  return `${providerId}:${keyId}`;
+}
+
+function endpointFailed(state, providerId, keyId) {
+  return state?.failedEndpoints.has(`${providerId}:*`) || state?.failedEndpoints.has(endpointIdentity(providerId, keyId));
+}
+
+function preferLastSuccessful(candidates, state) {
+  const last = state?.lastSuccessfulModel;
+  if (!last) return candidates;
+  const index = candidates.findIndex((candidate) => modelIdentity(candidate) === last.identity);
+  if (index <= 0) return candidates;
+  return [candidates[index], ...candidates.slice(0, index), ...candidates.slice(index + 1)];
+}
+
+function preferLastSuccessfulKey(keys, candidate, state) {
+  const last = state?.lastSuccessfulModel;
+  if (!last || last.identity !== modelIdentity(candidate)) return keys;
+  const index = keys.findIndex((key) => key.id === last.keyId);
+  if (index <= 0) return keys;
+  return [keys[index], ...keys.slice(0, index), ...keys.slice(index + 1)];
+}
+
+export function classifyProviderFailure(status, error) {
+  const text = String(error || '');
+  if ([401, 403, 498].includes(status)) return { scope: 'endpoint', endpointScope: 'key', kind: 'auth' };
+  if (isContextOverflowError(status, text)) return { scope: 'model', kind: 'context' };
+  const modelWideError = /(?:model|deployment).{0,80}(?:not found|unavailable|not available|overload|overloaded|disabled|no healthy|capacity|not supported|unsupported)|(?:no healthy|overloaded|out of capacity|not supported|unsupported).{0,80}(?:model|deployment)/i.test(text);
+  if (modelWideError) {
+    return { scope: 'model', kind: 'unavailable' };
+  }
+  if (status === 429) return { scope: 'endpoint', endpointScope: 'key', kind: 'rate_limit' };
+  if (status === 404) {
+    return /(?:route|endpoint|path|uri).{0,60}(?:not found|does not exist|unknown|unavailable)|(?:not found|does not exist|unknown|unavailable).{0,60}(?:route|endpoint|path|uri)/i.test(text)
+      ? { scope: 'endpoint', endpointScope: 'provider', kind: 'not_found' }
+      : { scope: 'model', kind: 'unavailable' };
+  }
+  if (status === 413) return { scope: 'endpoint', endpointScope: 'provider', kind: 'payload_too_large' };
+  if (status === 400 || status === 422) return { scope: 'request', kind: 'invalid_request' };
+  if (!status || status === 408 || status === 425 || status >= 500) {
+    return { scope: 'endpoint', endpointScope: 'provider', kind: 'transient' };
+  }
+  return { scope: 'request', kind: 'request' };
+}
 
 function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream }) {
   if (provider.adapter === 'gemini') {
@@ -40,35 +170,63 @@ function buildStagePlanCandidates(group, groups) {
   return candidates;
 }
 
-/** Explicit staged execution tries its mapped Groq model + group, then falls back
- * across tiers (HAIKU->SONNET->OPUS, SONNET->OPUS, OPUS->SONNET). Ordinary requests
- * use the requested group and never silently enter Groq or reinterpret user text as a handoff. */
-export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false }) {
+/** Staged requests may cross tiers. Ordinary requests stay within their selected group
+ * and do not enter the dedicated Groq planning route. */
+export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false, turnId }) {
   const group = resolveModelGroup(requestedModel);
+  const turnState = getTurnState(turnId);
+  if (turnState && turnState.modelRequestCount >= MAX_TURN_MODEL_REQUESTS) {
+    return {
+      ok: false,
+      group,
+      summaryMessage: `This turn reached the ${MAX_TURN_MODEL_REQUESTS}-request safety limit. Start a new turn or reduce the number of tool rounds.`,
+      attempts: [],
+      turnLimitExceeded: true
+    };
+  }
+  if (turnState) turnState.modelRequestCount++;
+
   const groups = getGroups();
-  const candidates = stagePlan
+  const configuredCandidates = stagePlan
     ? buildStagePlanCandidates(group, groups)
     : [...(groups[group] || []).filter((m) => m.enabled !== false && m.providerId !== 'groq')];
+  const candidates = preferLastSuccessful(configuredCandidates, turnState);
 
   const attempts = [];
+  let contextFailures = 0;
+  let otherFailures = 0;
 
   for (const candidate of candidates) {
+    const identity = modelIdentity(candidate);
+    if (turnState?.unavailableModels.has(identity)) {
+      const contextOverflow = turnState.contextLimitedModels.has(identity);
+      attempts.push({
+        model: candidate.displayName,
+        provider: candidate.providerId,
+        contextOverflow,
+        reason: contextOverflow ? 'Already exceeded its context budget earlier in this turn.' : 'Model was marked unavailable earlier in this turn.'
+      });
+      if (contextOverflow) contextFailures++;
+      else otherFailures++;
+      continue;
+    }
     const provider = getProvider(candidate.providerId);
     if (!provider) {
       attempts.push({ model: candidate.displayName, reason: 'Provider not found' });
       continue;
     }
+    if (provider.retired) {
+      attempts.push({ model: candidate.displayName, provider: provider.name, reason: 'Provider retired' });
+      continue;
+    }
 
-    const providerCooldown = transientCooldowns.get(candidate.providerId) || 0;
     const modelCooldownKey = `${candidate.providerId}:${candidate.modelId}`;
-    const modelCooldown = transientCooldowns.get(modelCooldownKey) || 0;
-    const now = Date.now();
-    if (providerCooldown > now || modelCooldown > now) {
+    if (circuitOpen(candidate.providerId) || circuitOpen(modelCooldownKey)) {
       attempts.push({
         model: candidate.displayName,
         provider: provider.name,
         status: 503,
-        reason: 'Temporary cooldown after recent upstream failure'
+        reason: 'Circuit breaker open after repeated upstream failures'
       });
       continue;
     }
@@ -79,19 +237,67 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       continue;
     }
 
-    for (const keyRecord of activeKeys) {
+    const eligibleKeys = preferLastSuccessfulKey(activeKeys, candidate, turnState)
+      .filter((key) => !endpointFailed(turnState, candidate.providerId, key.id));
+    if (eligibleKeys.length === 0) {
+      attempts.push({ model: candidate.displayName, provider: provider.name, reason: 'All endpoints for this model already failed during this turn.' });
+      otherFailures++;
+      continue;
+    }
+
+    const limits = await getModelLimits({
+      provider,
+      candidate,
+      apiKey: eligibleKeys[0].apiKey,
+      accountId: eligibleKeys[0].accountId
+    });
+    const { inputBudget, outputTokens } = getInputBudget(limits, payload);
+    const fitted = fitPayloadToContext(payload, inputBudget);
+    if (!fitted.fits) {
+      attempts.push({
+        model: candidate.displayName,
+        provider: provider.name,
+        status: 413,
+        contextOverflow: true,
+        reason: `Estimated input ${fitted.estimatedTokens} tokens exceeds this model's safe input budget of ${fitted.inputBudget}.`
+      });
+      turnState?.unavailableModels.add(identity);
+      turnState?.contextLimitedModels.add(identity);
+      if (turnState) turnState.lastTouched = Date.now();
+      contextFailures++;
+      continue;
+    }
+    const modelPayload = fitted.payload;
+    if (outputTokens && (limits.contextWindow || limits.maxOutputTokens)) {
+      if (modelPayload.max_completion_tokens !== undefined && modelPayload.max_tokens === undefined) {
+        modelPayload.max_completion_tokens = Math.min(Number(modelPayload.max_completion_tokens) || outputTokens, outputTokens);
+      } else {
+        modelPayload.max_tokens = Math.min(Number(modelPayload.max_tokens) || outputTokens, outputTokens);
+      }
+    }
+
+    for (const keyRecord of eligibleKeys) {
       const result = await invokeAdapter({
         provider,
         apiKey: keyRecord.apiKey,
         accountId: keyRecord.accountId,
         modelId: candidate.modelId,
-        payload,
+        payload: modelPayload,
         stream
       });
 
       if (result.ok) {
-        transientCooldowns.delete(candidate.providerId);
-        transientCooldowns.delete(modelCooldownKey);
+        if (turnState) {
+          turnState.lastSuccessfulModel = {
+            identity,
+            providerId: candidate.providerId,
+            modelId: candidate.modelId,
+            keyId: keyRecord.id
+          };
+          turnState.lastTouched = Date.now();
+        }
+        resetCircuit(candidate.providerId);
+        resetCircuit(modelCooldownKey);
         return {
           ok: true,
           group,
@@ -104,51 +310,73 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         };
       }
 
-      if (result.status === 429) {
-        markKeyStatus(keyRecord.id, 'Rate-Limited', result.error, 60 * 1000);
-        attempts.push({
-          model: candidate.displayName,
-          provider: provider.name,
-          keyLabel: keyRecord.label,
-          status: 429,
-          reason: result.error
-        });
-        continue; // Try next key for this same provider
-      }
-
-      if (result.status === 401 || result.status === 403) {
-        markKeyStatus(keyRecord.id, 'Invalid', result.error);
-        attempts.push({
-          model: candidate.displayName,
-          provider: provider.name,
-          keyLabel: keyRecord.label,
-          status: result.status,
-          reason: result.error
-        });
-        continue; // Try next key for this same provider
-      }
-
-      // 404 (model unavailable) or 5xx/timeout -> fail over immediately to next model in group
-      if (!result.status || result.status >= 500) {
-        const until = Date.now() + TRANSIENT_COOLDOWN_MS;
-        transientCooldowns.set(modelCooldownKey, until);
-        if (/fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|Network error/i.test(String(result.error || ''))) {
-          transientCooldowns.set(candidate.providerId, until);
-        }
-      }
-      console.error(`[FAILOVER] ${group} | ${candidate.displayName} (${provider.name}) -> HTTP ${result.status}: ${String(result.error).slice(0, 300)}`);
-      attempts.push({
+      const failure = classifyProviderFailure(result.status, result.error);
+      const attempt = {
         model: candidate.displayName,
         provider: provider.name,
+        keyLabel: keyRecord.label,
         status: result.status,
-        reason: result.error
-      });
-      break;
+        failureScope: failure.scope,
+        failureKind: failure.kind,
+        contextOverflow: failure.kind === 'context',
+        reason: String(result.error || 'Upstream request failed').slice(0, 300)
+      };
+      attempts.push(attempt);
+      otherFailures += failure.kind === 'context' ? 0 : 1;
+      if (failure.kind === 'context') contextFailures++;
+
+      if (turnState) {
+        const failedEndpoint = failure.endpointScope === 'provider'
+          ? `${candidate.providerId}:*`
+          : endpointIdentity(candidate.providerId, keyRecord.id);
+        if (failure.scope === 'endpoint') turnState.failedEndpoints.add(failedEndpoint);
+        if (failure.scope === 'model') {
+          turnState.unavailableModels.add(identity);
+          if (failure.kind === 'context') turnState.contextLimitedModels.add(identity);
+        }
+        turnState.lastTouched = Date.now();
+      }
+
+      if (failure.scope === 'request') {
+        return {
+          ok: false,
+          group,
+          requestInvalid: true,
+          summaryMessage: `The provider rejected the request: ${String(result.error || 'invalid request').slice(0, 300)}`,
+          attempts
+        };
+      }
+
+      if (failure.kind === 'auth') {
+        markKeyStatus(keyRecord.id, 'Invalid', result.error);
+        continue;
+      }
+      if (failure.kind === 'rate_limit') {
+        markKeyStatus(keyRecord.id, 'Rate-Limited', result.error, 60 * 1000);
+        continue;
+      }
+
+      if (failure.scope === 'model') {
+        if (failure.kind === 'unavailable') {
+          recordCircuitFailure(modelCooldownKey);
+        }
+        break;
+      }
+
+      if (failure.endpointScope === 'provider') {
+        recordCircuitFailure(modelCooldownKey);
+        recordCircuitFailure(candidate.providerId);
+        break;
+      }
+
+      console.error(`[FAILOVER] ${group} | ${candidate.displayName} (${provider.name}) -> HTTP ${result.status}: ${String(result.error).slice(0, 300)}`);
+      continue;
     }
   }
 
   function summarizeAttemptReason(a) {
     const raw = String(a.reason || '');
+    if (a.contextOverflow) return 'context window exceeded';
     if (a.status === 413 || raw.includes('TPM') || raw.includes('too large')) return 'TPM limit';
     if (a.status === 429) return '429 rate/quota limit';
     if (a.status === 404) return '404 model not found';
@@ -175,9 +403,39 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
   return {
     ok: false,
     group,
-    summaryMessage: buildFailureSummary(group, attempts),
-    attempts
+    summaryMessage: contextFailures > 0 && otherFailures === 0
+      ? `The request is too large for every available model in ${group}. Shorten it or use a larger-context model.`
+      : buildFailureSummary(group, attempts),
+    attempts,
+    contextTooLarge: contextFailures > 0 && otherFailures === 0
   };
+}
+
+export async function testProviderModelRequest({ providerId, apiKey, accountId, modelId, message }) {
+  const provider = getProvider(providerId);
+  if (!provider) return { ok: false, status: 400, error: `Unknown provider: ${providerId}` };
+  if (provider.retired) return { ok: false, status: 400, error: 'This provider is retired.' };
+  if (provider.requiresAccountId && !String(accountId || '').trim()) {
+    return { ok: false, status: 400, error: `${provider.name} requires an account ID.` };
+  }
+
+  const result = await invokeAdapter({
+    provider,
+    apiKey: String(apiKey || '').trim(),
+    accountId,
+    modelId: String(modelId || '').trim(),
+    payload: { messages: [{ role: 'user', content: String(message || '') }], max_tokens: 512 },
+    stream: false
+  });
+  if (!result.ok) return result;
+
+  const content = result.data?.choices?.[0]?.message?.content;
+  const output = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.filter((part) => typeof part?.text === 'string').map((part) => part.text).join('\n')
+      : '';
+  return { ok: true, output, usage: result.data?.usage || null };
 }
 
 /**
@@ -190,6 +448,7 @@ export async function testProviderKey({ providerId, apiKey, modelId, accountId }
   if (!provider) {
     return { ok: false, status: 400, error: `Unknown provider: ${providerId}` };
   }
+  if (provider.retired) return { ok: false, status: 410, error: 'This provider is retired.' };
 
   const trimmedKey = String(apiKey || '').trim();
   const trimmedAccountId = String(accountId || '').trim();
@@ -204,15 +463,25 @@ export async function testProviderKey({ providerId, apiKey, modelId, accountId }
 
   // 1. Try provider's /models endpoint first
   try {
-    if (providerId === 'gemini') {
-      const modelsUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(trimmedKey)}`;
-      const res = await fetch(modelsUrl);
+    if (providerId === 'cohere') {
+      const res = await fetch('https://api.cohere.com/v1/models?endpoint=chat&page_size=1', {
+        headers: { Authorization: `Bearer ${trimmedKey}`, Accept: 'application/json' }
+      });
+      if (res.ok) return { ok: true, status: 200 };
+      if ([401, 403, 429, 498].includes(res.status)) {
+        const errTxt = await res.text().catch(() => res.statusText);
+        return { ok: false, status: res.status, error: errTxt };
+      }
+    } else if (providerId === 'gemini') {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': trimmedKey, Accept: 'application/json' }
+      });
       if (res.ok) return { ok: true, status: 200 };
       if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 429) {
         const errTxt = await res.text().catch(() => res.statusText);
         return { ok: false, status: res.status === 400 ? 401 : res.status, error: errTxt };
       }
-    } else if (resolvedBaseUrl.includes('/chat/completions')) {
+    } else if (!['openrouter', 'kilo', 'ovhcloud'].includes(providerId) && resolvedBaseUrl.includes('/chat/completions')) {
       const modelsUrl = resolvedBaseUrl.replace(/\/chat\/completions$/, '/models');
       const res = await fetch(modelsUrl, {
         headers: {
@@ -236,6 +505,9 @@ export async function testProviderKey({ providerId, apiKey, modelId, accountId }
     gemini: 'gemini-3.5-flash-lite',
     groq: 'openai/gpt-oss-20b',
     openrouter: 'deepseek/deepseek-chat-v3-0324:free',
+    kilo: 'kilo-auto/free',
+    cohere: 'command-a-plus-05-2026',
+    ovhcloud: 'qwen-3-5-397b',
     cerebras: 'llama3.1-8b',
     github: 'gpt-4o-mini',
     mistral: 'mistral-large-latest',

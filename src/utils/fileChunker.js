@@ -105,16 +105,16 @@ export function searchFileChunks({ fileId, chunk, query, line } = {}) {
 
 function summary(file) {
   const entries = file.chunks.slice(0, 30).map(c => `#${c.number} L${c.startLine}-${c.endLine} ${[...c.symbols, ...c.keywords.slice(0, 5)].join(', ')}`);
-  return `[Indexed file: ${file.filename}; fileId=${file.fileId}; ${file.totalLines} lines; ${file.totalChunks} chunks. Use recall_memory with id "chunk_${file.fileId}_N" or query "file:${file.fileId} YOUR SEARCH" for exact content. Index is a preview, not exhaustive; search for any phrase or line.]\n${entries.join('\n')}${file.totalChunks > 30 ? '\n[Remaining chunk summaries omitted; search or retrieve by number.]' : ''}`;
+  return `[Indexed file: ${file.filename}; fileId=${file.fileId}; ${file.totalLines} lines; ${file.totalChunks} chunks. Use recall_memory query "file:${file.fileId} all" for a one-call full read when it fits, id "chunk_${file.fileId}_N" for a specific chunk, or query "file:${file.fileId} YOUR SEARCH" for matching content. Index is a preview, not exhaustive; search for any phrase or line.]\n${entries.join('\n')}${file.totalChunks > 30 ? '\n[Remaining chunk summaries omitted; search or retrieve by number.]' : ''}`;
 }
 function large(s) { return s.length > 4000 || s.split('\n').length > 150; }
 function chunkText(text) {
-  let found = false;
   const replaced = text.replace(/(^|\n)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n\2(?=\n|$)/g, (whole, prefix, fence, label, content) => {
     if (!large(content)) return whole;
-    found = true; return prefix + summary(saveFileChunks(content, label.trim() || 'code-block'));
+    return prefix + summary(saveFileChunks(content, label.trim() || 'code-block'));
   });
-  if (!found && (text.split('\n').length > 150 || (text.length > 4000 && /(?:\b(?:export|import|function|class|const|let|interface|def|return)\b|[{};])/i.test(text)))) return summary(saveFileChunks(text));
+  // Without an explicit file boundary, the long text may contain the user's only instructions.
+  // Keep it intact rather than silently replacing the entire message with an index.
   return replaced;
 }
 function decodeTextData(data) {

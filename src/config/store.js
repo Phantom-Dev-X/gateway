@@ -8,6 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../../data');
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
+const CONFIG_VERSION = 2;
 
 const DEFAULT_COOLDOWN_MS = 60 * 1000;
 const roundRobinCursor = new Map();
@@ -18,6 +19,7 @@ function ensureStore() {
   }
   if (!fs.existsSync(CONFIG_PATH)) {
     const initial = {
+      schemaVersion: CONFIG_VERSION,
       keys: [],
       customProviders: [],
       groups: structuredClone(DEFAULT_GROUPS)
@@ -28,15 +30,44 @@ function ensureStore() {
   try {
     const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
     const parsed = JSON.parse(raw);
-    return {
+    const store = {
+      schemaVersion: CONFIG_VERSION,
       keys: Array.isArray(parsed.keys) ? parsed.keys : [],
       customProviders: Array.isArray(parsed.customProviders) ? parsed.customProviders : [],
       groups: parsed.groups && parsed.groups.OPUS && parsed.groups.SONNET && parsed.groups.HAIKU
         ? parsed.groups
         : structuredClone(DEFAULT_GROUPS)
     };
+    if ((Number(parsed.schemaVersion) || 0) < CONFIG_VERSION) {
+      const migrated = structuredClone(store.groups);
+      for (const groupName of Object.keys(DEFAULT_GROUPS)) {
+        const models = Array.isArray(migrated[groupName]) ? migrated[groupName] : [];
+        migrated[groupName] = models;
+        let legacyKiloIndex = models.findIndex((model) => model?.providerId === 'kilo' && model.modelId === 'kilo-code');
+        if (legacyKiloIndex >= 0) {
+          migrated[groupName] = models.filter((model) => !(model?.providerId === 'kilo' && model.modelId === 'kilo-code'));
+        }
+        for (const providerId of ['kilo', 'cohere']) {
+          const configured = migrated[groupName].filter((model) => model?.providerId === providerId);
+          const configuredIds = new Set(configured.map((model) => model.modelId));
+          const missing = DEFAULT_GROUPS[groupName].filter((model) => model.providerId === providerId && !configuredIds.has(model.modelId));
+          if (!missing.length) continue;
+          if (providerId === 'kilo' && legacyKiloIndex >= 0) {
+            const insertion = Math.min(legacyKiloIndex, migrated[groupName].length);
+            migrated[groupName].splice(insertion, 0, ...missing);
+            legacyKiloIndex = -1;
+          } else {
+            migrated[groupName].push(...missing);
+          }
+        }
+      }
+      store.groups = migrated;
+      saveStore(store);
+    }
+    return store;
   } catch {
     const fallback = {
+      schemaVersion: CONFIG_VERSION,
       keys: [],
       customProviders: [],
       groups: structuredClone(DEFAULT_GROUPS)
@@ -50,7 +81,7 @@ function saveStore(data) {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(data, null, 2), 'utf8');
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...data, schemaVersion: CONFIG_VERSION }, null, 2), 'utf8');
 }
 
 export function maskApiKey(key = '') {
@@ -328,17 +359,29 @@ export function updateGroup(groupName, models) {
   return store.groups[groupName];
 }
 
-export function addModelToGroup(groupName, { providerId, modelId, displayName }) {
+export function addModelToGroup(groupName, { providerId, modelId, displayName, contextWindow, maxInputTokens, maxOutputTokens }) {
   const store = ensureStore();
   if (!store.groups[groupName]) {
     throw new Error(`Unknown group: ${groupName}`);
   }
+  const cleanModelId = String(modelId || '').trim();
+  if (!providerId || !cleanModelId) throw new Error('providerId and modelId are required.');
+  const limits = {};
+  for (const [field, raw] of Object.entries({ contextWindow, maxInputTokens, maxOutputTokens })) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < 1 || value > 10_000_000) {
+      throw new Error(`${field} must be a positive token count no greater than 10000000`);
+    }
+    limits[field] = value;
+  }
   const entry = {
     id: `${groupName.toLowerCase()}-${crypto.randomBytes(3).toString('hex')}`,
     providerId,
-    modelId: String(modelId).trim(),
-    displayName: String(displayName || modelId).trim(),
-    enabled: true
+    modelId: cleanModelId,
+    displayName: String(displayName || cleanModelId).trim(),
+    enabled: true,
+    ...limits
   };
   store.groups[groupName].push(entry);
   saveStore(store);

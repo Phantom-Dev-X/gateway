@@ -23,7 +23,8 @@ import {
   updateGroup,
   updateKey
 } from '../config/store.js';
-import { testProviderKey } from '../router/failover.js';
+import { completeTurnState, testProviderKey, testProviderModelRequest } from '../router/failover.js';
+import { getProviderModels } from '../router/modelLimits.js';
 import { readDebugLog, readGatewayLogs } from '../utils/debugLog.js';
 import { getTokenStats } from '../utils/tokenSaver.js';
 import { getArchiveStats, recallMemory } from '../utils/memoryArchive.js';
@@ -38,6 +39,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const MCP_SERVER_PATH = path.join(PROJECT_ROOT, 'mcp', 'server.js');
 
 const router = express.Router();
+const MAX_SINGLE_FILE_RECALL_CHARS = 1_000_000;
 
 function getClientPaths() {
   const home = os.homedir();
@@ -117,7 +119,7 @@ function readJsonOrEmpty(filePath) {
 }
 
 // Sensitive local file and plan data must not be readable by arbitrary websites.
-router.use(['/chunks', '/plans', '/memory', '/images', '/mcp'], (req, res, next) => {
+router.use(['/chunks', '/plans', '/memory', '/images', '/mcp', '/keys', '/turns'], (req, res, next) => {
   const origin = req.get('origin');
   if (!origin) return next();
   try {
@@ -197,12 +199,24 @@ router.get('/memory', (req, res) => {
     const idMatch = /^chunk_(file_[a-f0-9]{32})_(\d+)$/.exec(id);
     const queryMatch = /^file:(file_[a-f0-9]{32})\s+([\s\S]+)$/.exec(query);
     if (idMatch || queryMatch) {
-      const line = queryMatch && /^line:(\d+)$/.exec(queryMatch[2]);
-      const result = searchFileChunks(idMatch ? { fileId: idMatch[1], chunk: Number(idMatch[2]) } : {
-        fileId: queryMatch[1], ...(line ? { line: Number(line[1]) } : { query: queryMatch[2] })
-      });
+      const queryText = queryMatch?.[2].trim();
+      const readAll = !!queryMatch && queryText.toLowerCase() === 'all';
+      const line = queryText && /^line:(\d+)$/.exec(queryText);
+      const result = searchFileChunks(idMatch
+        ? { fileId: idMatch[1], chunk: Number(idMatch[2]) }
+        : readAll
+          ? { fileId: queryMatch[1] }
+          : { fileId: queryMatch[1], ...(line ? { line: Number(line[1]) } : { query: queryText }) });
       if (!result) return res.status(404).json({ error: 'Indexed file not found' });
       const matches = result.chunks;
+      if (readAll) {
+        const totalChars = matches.reduce((total, chunk) => total + chunk.text.length, 0);
+        if (totalChars > MAX_SINGLE_FILE_RECALL_CHARS) {
+          return res.status(413).json({ error: `File is ${totalChars} characters; one-shot recall is limited to ${MAX_SINGLE_FILE_RECALL_CHARS}. Use targeted searches or retrieve selected chunk IDs.` });
+        }
+        const { chunks, ...meta } = result;
+        return res.json({ entries: [{ ...meta, fullText: true, content: chunks.map((chunk) => chunk.text).join('') }] });
+      }
       return res.json({ entries: [{ ...result, chunks: matches.slice(0, 1), totalMatches: matches.length,
         matchingChunkNumbers: matches.slice(0, 100).map(c => c.number), truncated: matches.length > 1 }] });
     }
@@ -346,6 +360,13 @@ router.delete('/keys/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+router.post('/turns/:id/complete', (req, res) => {
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid turn ID' });
+  }
+  return res.json({ ok: completeTurnState(req.params.id) });
+});
+
 router.post('/keys/:id/test', async (req, res) => {
   const keyRecord = getRawKeyById(req.params.id);
   if (!keyRecord) return res.status(404).json({ error: 'Key not found' });
@@ -366,12 +387,64 @@ router.post('/keys/:id/test', async (req, res) => {
     return res.json({ ok: false, status: 'Rate-Limited', error: result.error });
   }
 
-  if (result.status === 401 || result.status === 403) {
+  if (result.status === 401 || result.status === 403 || result.status === 498) {
     markKeyStatus(keyRecord.id, 'Invalid', result.error);
     return res.json({ ok: false, status: 'Invalid', error: result.error });
   }
 
   return res.json({ ok: false, status: keyRecord.status, error: result.error });
+});
+
+router.get('/keys/:id/models', async (req, res) => {
+  const keyRecord = getRawKeyById(req.params.id);
+  if (!keyRecord) return res.status(404).json({ error: 'Key not found' });
+  const provider = getAllProviders()[keyRecord.providerId];
+  if (!provider) return res.status(404).json({ error: 'Provider not found' });
+  if (provider.retired) return res.status(410).json({ error: 'This provider is retired.' });
+  if (provider.requiresAccountId && !keyRecord.accountId) return res.status(400).json({ error: 'Provider account ID is required.' });
+
+  try {
+    const models = await getProviderModels({ provider, apiKey: keyRecord.apiKey, accountId: keyRecord.accountId });
+    const chatModels = models.filter((model) => {
+      if (model.available === false) return false;
+      if (provider.id === 'nvidia' && /embed|rerank|guard|safety|detector|calibration|nvclip|gliner/i.test(model.id)) return false;
+      if (model.category && !/llm|text generation/i.test(model.category)) return false;
+      if (model.endpoints.length) return model.endpoints.some((endpoint) => /chat|generatecontent/i.test(endpoint));
+      if (model.outputModalities.length) return model.outputModalities.some((modality) => /text/i.test(modality));
+      return true;
+    });
+    return res.json({ models: chatModels.map(({ id, name, contextWindow, maxOutputTokens, features }) => ({ id, name, contextWindow, maxOutputTokens, features })) });
+  } catch (err) {
+    return res.status(502).json({ error: err.message || 'Could not load this provider model catalog.' });
+  }
+});
+
+router.post('/keys/:id/test-chat', async (req, res) => {
+  const keyRecord = getRawKeyById(req.params.id);
+  if (!keyRecord) return res.status(404).json({ error: 'Key not found' });
+  const provider = getAllProviders()[keyRecord.providerId];
+  if (!provider) return res.status(404).json({ error: 'Provider not found' });
+  if (provider.retired) return res.status(410).json({ error: 'This provider is retired.' });
+  const modelId = String(req.body?.modelId || '').trim();
+  const message = String(req.body?.message || '').trim();
+  if (!modelId || modelId.length > 200 || !message || message.length > 4000) {
+    return res.status(400).json({ error: 'Choose a model and enter a message (up to 4000 characters).' });
+  }
+
+  const result = await testProviderModelRequest({
+    providerId: keyRecord.providerId,
+    apiKey: keyRecord.apiKey,
+    accountId: keyRecord.accountId,
+    modelId,
+    message
+  });
+  if (!result.ok) {
+    return res.status(result.status === 400 ? 400 : 502).json({
+      error: result.error || `Model test failed (HTTP ${result.status || 'unknown'}).`,
+      upstreamStatus: result.status || null
+    });
+  }
+  return res.json({ provider: provider.name, modelId, output: result.output, usage: result.usage || null });
 });
 
 router.post('/custom-providers', (req, res) => {
@@ -395,7 +468,23 @@ router.put('/groups/:groupName', (req, res) => {
     if (!Array.isArray(models)) {
       return res.status(400).json({ error: 'models array is required' });
     }
-    const updated = updateGroup(req.params.groupName.toUpperCase(), models);
+    const normalized = models.map((model) => {
+      if (!model || typeof model !== 'object' || Array.isArray(model)) return model;
+      const next = { ...model };
+      for (const field of ['contextWindow', 'maxInputTokens', 'maxOutputTokens']) {
+        if (next[field] === undefined || next[field] === null || next[field] === '') {
+          delete next[field];
+          continue;
+        }
+        const value = Number(next[field]);
+        if (!Number.isSafeInteger(value) || value < 1 || value > 10_000_000) {
+          throw new Error(`${field} must be a positive token count no greater than 10000000`);
+        }
+        next[field] = value;
+      }
+      return next;
+    });
+    const updated = updateGroup(req.params.groupName.toUpperCase(), normalized);
     res.json({ models: updated });
   } catch (err) {
     res.status(400).json({ error: err.message });

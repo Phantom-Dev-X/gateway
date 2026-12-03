@@ -36,7 +36,7 @@
           <div class="card-header">
             <div>
               <h2>Add API Key</h2>
-              <p class="muted">Paste any key to auto-detect (<code>AIzaSy</code>, <code>AQ.</code>, <code>gsk_</code>, <code>sk-or-</code>, <code>csk-</code>, <code>ghp_</code>, <code>github_pat_</code>, <code>cfut_</code>) or select Mistral / Codestral / SambaNova manually.</p>
+              <p class="muted">Paste a key to auto-detect (<code>AIzaSy</code>, <code>AQ.</code>, <code>gsk_</code>, <code>sk-or-</code>, <code>csk-</code>, <code>cohere_</code>, <code>nvapi-</code>, <code>cfut_</code>) or select a provider manually.</p>
             </div>
             <button class="btn btn-secondary" id="open-custom-provider-btn">+ Add Custom Provider</button>
           </div>
@@ -91,6 +91,49 @@
             <h3>Custom Providers</h3>
             <div id="custom-providers-list" class="chip-list"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Test a Model</h2>
+              <p class="muted">Send a short request directly through a saved key. This uses that provider's quota.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="model-test-load" type="button">Load Available Models</button>
+          </div>
+          <form id="model-test-form" class="stack">
+            <div class="model-test-fields">
+              <div class="field">
+                <label for="model-test-key">Saved API Key</label>
+                <select id="model-test-key" required></select>
+              </div>
+              <div class="field">
+                <label for="model-test-model">Model ID</label>
+                <input id="model-test-model" type="text" list="model-test-model-options" placeholder="Load models or enter a model ID" autocomplete="off" required />
+                <datalist id="model-test-model-options"></datalist>
+              </div>
+              <div class="field">
+                <label for="model-test-group">Add to Group</label>
+                <select id="model-test-group">
+                  <option value="OPUS">OPUS</option>
+                  <option value="SONNET" selected>SONNET</option>
+                  <option value="HAIKU">HAIKU</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="model-test-message">Test Message</label>
+              <textarea id="model-test-message" rows="3" maxlength="4000" required>Reply with exactly OK.</textarea>
+            </div>
+            <div class="model-test-actions">
+              <span class="muted">The request is sent to the selected provider, not the gateway failover chain.</span>
+              <div class="model-test-buttons">
+                <button class="btn btn-secondary" id="model-test-add-group" type="button">Add Model to Group</button>
+                <button class="btn btn-primary" id="model-test-send" type="submit">Send Test Request</button>
+              </div>
+            </div>
+          </form>
+          <pre id="model-test-result" class="model-test-result hidden" role="status" aria-live="polite"></pre>
         </div>
       </section>
 

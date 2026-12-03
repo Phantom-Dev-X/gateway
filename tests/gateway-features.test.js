@@ -27,6 +27,9 @@ test('replaces only retrievable large content and preserves instructions', () =>
   assert.equal(orig.messages[0].content, text);
   assert.equal(chunkUserFiles({ messages: orig.messages }).messages[0].content, text);
   assert.match(applySmartTokenSaver(orig).messages.at(-1).content, /Indexed file/);
+
+  const unfenced = `Please follow this instruction: find the bug.\n${Array.from({ length: 180 }, (_, i) => `line ${i + 1}: export const value${i} = ${i};`).join('\n')}`;
+  assert.equal(chunkUserFiles({ messages: [{ role: 'user', content: unfenced }], tools }).messages[0].content, unfenced);
 });
 test('text attachments convert; binaries fail explicitly; images survive translation', () => {
   const content = 'x'.repeat(5000);
@@ -68,6 +71,11 @@ test('HTTP chunk and stage APIs expose data and reject untrusted web origins', a
     const result = await fetch(`${base}/api/chunks/search?fileId=${file.fileId}&query=beta`);
     assert.equal(result.status, 200);
     assert.equal((await result.json()).chunks[0].text, 'alpha\nbeta');
+    const whole = await fetch(`${base}/api/memory?query=${encodeURIComponent(`file:${file.fileId} all`)}`);
+    assert.equal(whole.status, 200);
+    const fullEntry = (await whole.json()).entries[0];
+    assert.equal(fullEntry.fullText, true);
+    assert.equal(fullEntry.content, 'alpha\nbeta');
     const memory = await fetch(`${base}/api/memory?id=${encodeURIComponent(`chunk_${file.fileId}_1`)}`);
     assert.equal(memory.status, 200);
     assert.equal((await memory.json()).entries[0].chunks[0].text, 'alpha\nbeta');

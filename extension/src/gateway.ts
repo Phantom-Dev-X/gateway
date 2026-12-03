@@ -91,6 +91,7 @@ export class GatewayClient {
       tool_choice?: unknown;
       stream: true;
       gateway_plan_stage?: boolean;
+      gateway_turn_id?: string;
     },
     onDelta: (text: string) => void,
     signal?: AbortSignal
@@ -181,5 +182,18 @@ export class GatewayClient {
       .filter((t) => t.name);
 
     return { content, tool_calls, finish_reason };
+  }
+
+  async completeTurn(turnId: string): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/api/turns/${encodeURIComponent(turnId)}/complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(3000),
+      });
+    } catch {
+      // The gateway also expires abandoned turn state automatically.
+    }
   }
 }

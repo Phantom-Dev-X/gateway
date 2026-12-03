@@ -22,6 +22,7 @@ import { recallImage, recallImageNote, listImageNotes, imageInspectionStatus, fi
 import { setMode } from '../src/utils/modeState.js';
 
 const GATEWAY_URL = process.env.GATEWAY_URL || 'http://localhost:4000';
+const MAX_SINGLE_FILE_RECALL_CHARS = 1_000_000;
 const backgroundJobs = new Map();
 
 const TOOLS = [
@@ -121,7 +122,7 @@ const TOOLS = [
   },
   {
     name: 'recall_memory',
-    description: 'Retrieve an archived file snapshot, conversation memory, indexed file chunk, or cached image description by id. Use images:keyword to find indexed images.',
+    description: 'Retrieve an archived snapshot, conversation memory, indexed file chunk, or cached image description. For indexed files, query file:<fileId> all for a one-call full read when it fits, or file:<fileId> <phrase> to search. Use images:keyword to find indexed images.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -677,12 +678,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const idMatch = /^chunk_(file_[a-f0-9]{32})_(\d+)$/.exec(args?.id || '');
       const queryMatch = /^file:(file_[a-f0-9]{32})\s+([\s\S]+)$/.exec(args?.query || '');
       if (idMatch || queryMatch) {
-        const line = queryMatch && /^line:(\d+)$/.exec(queryMatch[2]);
-        const found = searchFileChunks(idMatch ? { fileId: idMatch[1], chunk: Number(idMatch[2]) } : {
-          fileId: queryMatch[1], ...(line ? { line: Number(line[1]) } : { query: queryMatch[2] })
-        });
+        const queryText = queryMatch?.[2].trim();
+        const readAll = !!queryMatch && queryText.toLowerCase() === 'all';
+        const line = queryText && /^line:(\d+)$/.exec(queryText);
+        const found = searchFileChunks(idMatch
+          ? { fileId: idMatch[1], chunk: Number(idMatch[2]) }
+          : readAll
+            ? { fileId: queryMatch[1] }
+            : { fileId: queryMatch[1], ...(line ? { line: Number(line[1]) } : { query: queryText }) });
         if (!found) return { isError: true, content: [{ type: 'text', text: 'File not found.' }] };
         const totalMatches = found.chunks.length;
+        if (readAll) {
+          const totalChars = found.chunks.reduce((total, chunk) => total + chunk.text.length, 0);
+          if (totalChars > MAX_SINGLE_FILE_RECALL_CHARS) {
+            return { isError: true, content: [{ type: 'text', text: `File is ${totalChars} characters; one-shot recall is limited to ${MAX_SINGLE_FILE_RECALL_CHARS}. Search or retrieve selected chunk IDs.` }] };
+          }
+          const { chunks, ...meta } = found;
+          return { content: [{ type: 'text', text: JSON.stringify({ ...meta, fullText: true, content: chunks.map((chunk) => chunk.text).join('') }) }] };
+        }
         const matchingChunkNumbers = found.chunks.slice(0, 100).map(chunk => chunk.number);
         found.chunks = found.chunks.slice(0, 3);
         return { content: [{ type: 'text', text: JSON.stringify({ ...found, totalMatches, matchingChunkNumbers, truncated: totalMatches > 3, numbersTruncated: totalMatches > 100 }) }] };

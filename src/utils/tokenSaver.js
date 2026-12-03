@@ -2,9 +2,6 @@ import { saveSnapshot } from './memoryArchive.js';
 import { chunkUserFiles } from './fileChunker.js';
 import { getMode, setMode } from './modeState.js';
 
-const RECENT_KEEP_COUNT = 12;
-const TOKEN_TRIGGER = 65000;
-
 const tokenMetrics = {
   requestsOptimized: 0,
   totalTokensSaved: 0
@@ -15,7 +12,12 @@ export function getTokenStats() {
 }
 
 function estimateTokens(obj) {
-  return Math.ceil(JSON.stringify(obj).length / 4);
+  const serialized = JSON.stringify(obj, (key, value) =>
+    key === 'url' && typeof value === 'string' && /^data:image\//i.test(value)
+      ? 'x'.repeat(8192)
+      : value
+  );
+  return Math.ceil(serialized.length / 4);
 }
 
 function isDeferredTool(toolName = '') {
@@ -164,7 +166,7 @@ function truncateSchemaDescriptions(node, maxLen = 160) {
   return out;
 }
 
-function summarizeAndArchiveChunk(olderMessages) {
+function summarizeAndArchiveChunk(olderMessages, persist = true) {
   const filesTouched = new Set();
   const commandsRun = new Set();
   const errorsSeen = new Set();
@@ -195,9 +197,10 @@ function summarizeAndArchiveChunk(olderMessages) {
     }
   }
 
-  const chunkId = saveSnapshot({
+  const key = firstGoal.slice(0, 24) || 'chat';
+  const snapshot = {
     kind: 'mem',
-    key: firstGoal.slice(0, 24) || 'chat',
+    key,
     content: olderMessages,
     meta: {
       goal: firstGoal,
@@ -207,7 +210,9 @@ function summarizeAndArchiveChunk(olderMessages) {
       tools: Array.from(toolsUsed),
       messageCount: olderMessages.length
     }
-  });
+  };
+  const safeKey = String(key).replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 28) || 'item';
+  const chunkId = persist ? saveSnapshot(snapshot) : `mem_${safeKey}_000000`;
 
   const parts = [`[${chunkId}`];
   if (filesTouched.size > 0) parts.push(`files: ${Array.from(filesTouched).slice(0, 6).join(', ')}`);
@@ -270,7 +275,7 @@ function compactPlanHandoff(messages) {
  * 1. On-demand tool filtering (keeps core tools, defers rare tools unless mentioned/used)
  * 2. Follow-up system boilerplate trimming
  * 3. Duplicate Read & old Write snapshot archiving
- * 4. B-Tree indexed memory archiving when chat exceeds TOKEN_TRIGGER
+ * 4. Per-model context compaction is applied by the router after model selection.
  */
 export function applySmartTokenSaver(payload, options = {}) {
   if (!payload || typeof payload !== 'object') return payload;
@@ -383,35 +388,58 @@ export function applySmartTokenSaver(payload, options = {}) {
     out.messages = compactPlanHandoff(out.messages);
   }
 
-  // 4. B-Tree Indexed Memory Archiving if still above TOKEN_TRIGGER
-  if (Array.isArray(out.messages) && estimateTokens(out.messages) > TOKEN_TRIGGER) {
-    const systemMsgs = out.messages.filter((m) => m?.role === 'system');
-    const nonSystem = out.messages.filter((m) => m?.role !== 'system');
-
-    if (nonSystem.length > RECENT_KEEP_COUNT) {
-      let splitIdx = nonSystem.length - RECENT_KEEP_COUNT;
-      while (splitIdx > 0 && nonSystem[splitIdx]?.role === 'tool') {
-        splitIdx--;
-      }
-
-      if (splitIdx > 0) {
-        const older = nonSystem.slice(0, splitIdx);
-        const recent = nonSystem.slice(splitIdx);
-        const indexLine = summarizeAndArchiveChunk(older);
-
-        out.messages = [
-          ...systemMsgs,
-          { role: 'user', content: `[ARCHIVED MEMORY INDEX]\n${indexLine}` },
-          ...recent
-        ];
-      }
-    }
-  }
-
   const afterTokens = estimateTokens(out);
   const saved = Math.max(0, beforeTokens - afterTokens);
   tokenMetrics.requestsOptimized += 1;
   tokenMetrics.totalTokensSaved += saved;
 
   return out;
+}
+
+export function fitPayloadToContext(payload, maxInputTokens, archiveMessages = summarizeAndArchiveChunk) {
+  const out = structuredClone(payload);
+  const estimateInput = (value) => estimateTokens({ messages: value.messages || [], tools: value.tools || [] });
+  const originalEstimate = estimateInput(out);
+  if (maxInputTokens === null || maxInputTokens === undefined || !Number.isFinite(maxInputTokens)) {
+    return { fits: true, payload: out, estimatedTokens: originalEstimate, inputBudget: maxInputTokens ?? null };
+  }
+  if (originalEstimate <= maxInputTokens) return { fits: true, payload: out, estimatedTokens: originalEstimate, inputBudget: maxInputTokens };
+
+  const messages = Array.isArray(out.messages) ? out.messages : [];
+  const systemMessages = messages.filter((m) => m?.role === 'system');
+  const conversation = messages.filter((m) => m?.role !== 'system');
+  let latestUser = -1;
+  for (let i = conversation.length - 1; i >= 0; i--) {
+    if (conversation[i]?.role === 'user') { latestUser = i; break; }
+  }
+  if (latestUser <= 0) {
+    return { fits: false, payload: out, estimatedTokens: originalEstimate, inputBudget: maxInputTokens };
+  }
+
+  const cutPoints = [];
+  for (let i = 1; i <= latestUser; i++) {
+    if (conversation[i]?.role === 'user') cutPoints.push(i);
+  }
+  if (cutPoints.at(-1) !== latestUser) cutPoints.push(latestUser);
+
+  for (const cutPoint of cutPoints) {
+    const older = conversation.slice(0, cutPoint);
+    if (!older.length) continue;
+    const recent = conversation.slice(cutPoint);
+    const preview = archiveMessages(older, false);
+    const candidate = {
+      ...out,
+      messages: [...systemMessages, { role: 'user', content: `[ARCHIVED MEMORY INDEX]\n${preview}` }, ...recent]
+    };
+    if (estimateInput(candidate) > maxInputTokens) continue;
+
+    const indexLine = archiveMessages(older);
+    candidate.messages = [...systemMessages, { role: 'user', content: `[ARCHIVED MEMORY INDEX]\n${indexLine}` }, ...recent];
+    const estimatedTokens = estimateInput(candidate);
+    if (estimatedTokens <= maxInputTokens) {
+      return { fits: true, payload: candidate, estimatedTokens, inputBudget: maxInputTokens };
+    }
+  }
+
+  return { fits: false, payload: out, estimatedTokens: originalEstimate, inputBudget: maxInputTokens };
 }

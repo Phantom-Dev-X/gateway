@@ -91,6 +91,10 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
   // Avoid passing unsupported client-only fields
   delete upstreamBody.stream_options;
 
+  if (provider.id === 'cohere' && upstreamBody.tool_choice === 'auto') {
+    delete upstreamBody.tool_choice;
+  }
+
   if (provider.id === 'groq') {
     upstreamBody = compactForGroq(upstreamBody);
   }

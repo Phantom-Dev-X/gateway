@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import * as fs from "fs/promises";
+import { randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { resolveWorkspacePath } from "./paths";
@@ -30,6 +31,7 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
     `You are Studio Index Coder, a coding agent in the IDE. Workspace: ${rootName}. ` +
     `Mode: ${mode}. ` +
     `Use the provided tools. Paths are workspace-relative. ` +
+    `For indexed files, use recall_memory query "file:<fileId> all" for one full read when appropriate; for selective work, search first. If several chunks are needed, request them together in one tool-call batch instead of fetching them one turn at a time. ` +
     `Prefer edit_file over write_file. Read the current file; for repeated targets use a narrow line range with the SHA-256 from read_file, never guess. ` +
     `Read only the lines you need (default 200). ` +
     `In plan mode you may only read/search/list/ask/recall; never edit files or run commands. When an actual actionable draft plan is ready, call offer_plan_finalization with the full draft; do not call it for ordinary discussion or questions. ` +
@@ -74,6 +76,7 @@ export class AgentLoop {
   private allTouched = new Set<string>();
   private completedTouched = new Set<string>();
   private imageRefs = new Map<string, string>();
+  private executedToolCallIdsByTurn = new Map<string, Map<string, Set<string>>>();
 
   constructor(
     private gateway: GatewayClient,
@@ -115,6 +118,7 @@ export class AgentLoop {
     if (this.busy || this.planRunning) throw new Error("Stop the current operation before switching chats.");
     this.history = JSON.parse(JSON.stringify(messages || []));
     this.imageRefs = new Map(Array.isArray(imageRefs) ? imageRefs : []);
+    this.executedToolCallIdsByTurn.clear();
     // Pending questions and finalized/partially run plans are never silently resumed.
     this.finalizedPlan = null; this.hasDraftPlan = false; this.capturingPlan = false; this.stageCheckpoint = null;
     this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear();
@@ -131,6 +135,7 @@ export class AgentLoop {
     this.activePlanId = null;
     this.allTouched.clear(); this.completedTouched.clear();
     this.imageRefs.clear();
+    this.executedToolCallIdsByTurn.clear();
     this.post({ type: "clear" });
     this.post({ type: "planCleared" });
     this.post({ type: "busy", busy: false });
@@ -180,6 +185,7 @@ export class AgentLoop {
       this.post({ type: "planReady", plan: this.finalizedPlan }); return;
     }
     const plan: StagePlan = parsePlan(this.finalizedPlan);
+    const planTurnId = randomUUID();
     this.totalStages = plan.stages.length; this.currentStage = 0;
     const conversationBeforeStages = this.history;
     let latestReceipt = "";
@@ -231,7 +237,7 @@ export class AgentLoop {
           (this.getAutoApproveShellCommands() ? `Shell commands may run automatically; use only necessary commands. ` : `Shell commands require explicit user approval. `) +
           `At completion include exactly one line beginning RECEIPT: followed by a cumulative factual summary ` +
           `of important previous and current changes, at most 200 UTF-8 bytes total after the label. Do not claim checks you did not run.`;
-        const result = await this.send(prompt, [], stage.group, { forceMode: "build", stage: true, internal: true, allowedPaths });
+        const result = await this.send(prompt, [], stage.group, { forceMode: "build", stage: true, internal: true, allowedPaths, turnId: planTurnId, completeTurn: false });
         if (signal.aborted) break;
         if (result.error || result.failed) {
           if (result.rateLimited) this.resumeNotBefore = Date.now() + 60_000;
@@ -259,7 +265,7 @@ export class AgentLoop {
       const review = await this.send(`Final integration review only. Read and inspect these changed files: ${files.join(", ")}. ` +
         `Look for conflicts, missing integration, and obvious errors. Do not modify files or run commands. ` +
         `End with VERDICT: PASS only if the reviewed changes are consistent; otherwise VERDICT: FAIL with details.`,
-        [], "SONNET", { forceMode: "build", stage: false, internal: true, reviewOnly: true });
+        [], "SONNET", { forceMode: "build", stage: false, internal: true, reviewOnly: true, turnId: planTurnId, completeTurn: false });
       if (signal.aborted) throw new Error("Plan stopped during final review.");
       const pass = !review.error && !review.failed && review.reads > 0 && /^VERDICT:\s*PASS\s*$/m.test(review.output) && !/^VERDICT:\s*FAIL\b/m.test(review.output);
       await this.gateway.planRequest("POST", `/${id}/finalize`, { passed: pass, summary: review.output.slice(0, 3500) || "Final review did not complete." }, signal);
@@ -272,6 +278,8 @@ export class AgentLoop {
       error = e?.name === "AbortError" || signal.aborted ? "Plan stopped. Review any partial changes before resuming." : String(e?.message || e);
       this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "paused", detail: error });
     } finally {
+      void this.gateway.completeTurn?.(planTurnId);
+      this.executedToolCallIdsByTurn.delete(planTurnId);
       // Stage prompts are intentionally isolated; do not replace the user's conversation with the final review.
       this.history = conversationBeforeStages;
       const status = error ? `Plan "${plan.title}" paused: ${error}` : `Plan "${plan.title}" finished; final AI review passed. Independent review is still required.`;
@@ -344,9 +352,10 @@ export class AgentLoop {
     userText: string,
     attachments: Attachment[],
     model: GatewayModel,
-    opts?: { forceMode?: GatewayMode; stage?: boolean; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[] }
+    opts?: { forceMode?: GatewayMode; stage?: boolean; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[]; turnId?: string; completeTurn?: boolean }
   ): Promise<{ output: string; error?: string; failed: boolean; touched: string[]; reads: number; rateLimited?: boolean }> {
     if (this.busy && !opts?.internal) return { output: "", error: "Agent is busy", failed: true, touched: [], reads: 0 };
+    const turnId = opts?.turnId || randomUUID();
     this.busy = true;
     this.abort = this.planAbort || new AbortController();
     const signal = this.abort.signal;
@@ -367,6 +376,11 @@ export class AgentLoop {
     let error: string | undefined;
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
     let offeredDraft = ""; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
+    let executedToolCallIds = this.executedToolCallIdsByTurn.get(turnId);
+    if (!executedToolCallIds) {
+      executedToolCallIds = new Map<string, Set<string>>();
+      this.executedToolCallIdsByTurn.set(turnId, executedToolCallIds);
+    }
     try {
       const parts: string[] = [];
       for (const attachment of attachments) {
@@ -391,7 +405,7 @@ export class AgentLoop {
         };
 
         const result = await this.gateway.chatStream(
-          { model, messages, ...(opts?.quiet ? {} : { tools: (opts?.reviewOnly ? TOOLS.filter(t => !isMutating(t.function.name) && t.function.name !== "offer_plan_finalization") : TOOLS) as unknown as unknown[], tool_choice: "auto" }), stream: true, gateway_plan_stage: !!opts?.stage },
+          { model, messages, ...(opts?.quiet ? {} : { tools: (opts?.reviewOnly ? TOOLS.filter(t => !isMutating(t.function.name) && t.function.name !== "offer_plan_finalization") : TOOLS) as unknown as unknown[], tool_choice: "auto" }), stream: true, gateway_plan_stage: !!opts?.stage, gateway_turn_id: turnId },
           onDelta,
           signal
         );
@@ -420,11 +434,33 @@ export class AgentLoop {
           break;
         }
 
+        // Give duplicate IDs fresh local IDs so tool results still form valid exchanges.
+        const responseToolIds = new Set<string>();
+        const toolCalls = result.tool_calls.map((call) => {
+          const fingerprint = `${call.name}\0${call.arguments}`;
+          const fingerprints = executedToolCallIds.get(call.id) || new Set<string>();
+          const duplicate = fingerprints.has(fingerprint) || responseToolIds.has(`${call.id}\0${fingerprint}`);
+          const idAlreadyUsed = fingerprints.size > 0 || [...responseToolIds].some((seen) => seen.startsWith(`${call.id}\0`));
+          responseToolIds.add(`${call.id}\0${fingerprint}`);
+          const id = idAlreadyUsed ? `dup_${randomUUID()}` : call.id;
+          if (!duplicate) {
+            fingerprints.add(fingerprint);
+            executedToolCallIds.set(call.id, fingerprints);
+            if (id !== call.id) executedToolCallIds.set(id, new Set([fingerprint]));
+          }
+          return {
+            ...call,
+            originalId: call.id,
+            id,
+            duplicate
+          };
+        });
+
         // Push assistant message with tool_calls
         const assistantMsg: ChatMessage = {
           role: "assistant",
           content: finalContent || null,
-          tool_calls: result.tool_calls.map((t) => ({
+          tool_calls: toolCalls.map((t) => ({
             id: t.id,
             type: "function" as const,
             function: { name: t.name, arguments: t.arguments },
@@ -433,8 +469,16 @@ export class AgentLoop {
         messages.push(assistantMsg);
         this.history.push(assistantMsg);
 
-        for (const tc of result.tool_calls) {
+        for (const tc of toolCalls) {
           if (signal.aborted) break;
+          if (tc.duplicate) {
+            const toolOutput = `Duplicate tool call ID ${tc.originalId} was already handled in this turn. It was not run again.`;
+            const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: toolOutput };
+            messages.push(toolMsg);
+            this.history.push(toolMsg);
+            if (tc.name !== "offer_plan_finalization") this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
+            continue;
+          }
           if (opts?.stage && !opts.reviewOnly && ["edit_file", "write_file", "save_image"].includes(tc.name)) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "editing", detail: `Attempting ${tc.name}.` });
           if (tc.name !== "offer_plan_finalization") this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
 
@@ -581,6 +625,10 @@ export class AgentLoop {
         error = e?.message ? String(e.message) : String(e);
       }
     } finally {
+      if (opts?.completeTurn !== false) {
+        void this.gateway.completeTurn?.(turnId);
+        this.executedToolCallIdsByTurn.delete(turnId);
+      }
       if (this.capturingPlan && (error || signal.aborted)) this.capturingPlan = false;
       if (!this.planRunning) { this.busy = false; this.abort = null; }
       this.pendingApproval = null;

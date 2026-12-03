@@ -5,6 +5,7 @@ let state = {
   groups: {},
   groupDescriptions: {}
 };
+let modelTestModels = [];
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -51,6 +52,7 @@ async function loadState() {
   }
   renderProviderDropdown();
   renderKeysTable();
+  renderModelTestKeys();
   renderCustomProviders();
   renderGroups();
 }
@@ -105,7 +107,11 @@ function renderKeysTable() {
     return;
   }
 
-  tbody.innerHTML = state.keys.map((k) => `
+  tbody.innerHTML = state.keys.map((k) => {
+    const testHint = ['openrouter', 'kilo', 'ovhcloud'].includes(k.providerId)
+      ? 'Checks access with a short chat request; may use provider quota.'
+      : 'Checks provider authentication.';
+    return `
     <tr>
       <td><strong>${getProviderName(k.providerId)}</strong></td>
       <td>${escapeHtml(k.label || '')}</td>
@@ -115,11 +121,12 @@ function renderKeysTable() {
         <input type="checkbox" ${k.enabled ? 'checked' : ''} data-toggle-key="${k.id}" />
       </td>
       <td class="actions-cell">
-        <button class="btn btn-secondary btn-sm" data-test-key="${k.id}">Test</button>
+        <button class="btn btn-secondary btn-sm" data-test-key="${k.id}" title="${testHint}">Test</button>
         <button class="btn btn-danger btn-sm" data-delete-key="${k.id}">Remove</button>
       </td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 
   tbody.querySelectorAll('[data-toggle-key]').forEach((cb) => {
     cb.addEventListener('change', async () => {
@@ -154,6 +161,116 @@ function renderKeysTable() {
     });
   });
 }
+
+function renderModelTestKeys() {
+  const select = $('#model-test-key');
+  if (!select) return;
+  const previous = select.value;
+  select.innerHTML = '<option value="">Choose a saved API key...</option>';
+  for (const key of state.keys) {
+    const option = document.createElement('option');
+    option.value = key.id;
+    option.textContent = `${getProviderName(key.providerId)} · ${key.label || 'Key'} · ${key.maskedKey || ''}`;
+    select.appendChild(option);
+  }
+  if (state.keys.some((key) => key.id === previous)) select.value = previous;
+}
+
+function setModelTestResult(message, kind = '') {
+  const output = $('#model-test-result');
+  if (!output) return;
+  output.textContent = message;
+  output.classList.remove('hidden', 'success', 'error');
+  if (kind) output.classList.add(kind);
+}
+
+$('#model-test-key')?.addEventListener('change', () => {
+  modelTestModels = [];
+  $('#model-test-model-options').replaceChildren();
+  $('#model-test-model').value = '';
+  $('#model-test-result').classList.add('hidden');
+});
+
+$('#model-test-load')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const keyId = $('#model-test-key').value;
+  if (!keyId) return setModelTestResult('Choose a saved API key first.', 'error');
+  button.disabled = true;
+  button.textContent = 'Loading...';
+  try {
+    const { models = [] } = await api(`/api/keys/${encodeURIComponent(keyId)}/models`);
+    modelTestModels = models;
+    const datalist = $('#model-test-model-options');
+    datalist.replaceChildren();
+    for (const model of models) {
+      const option = document.createElement('option');
+      option.value = model.id;
+      option.label = `${model.name || model.id}${model.contextWindow ? ` · ${Number(model.contextWindow).toLocaleString()} context` : ''}`;
+      datalist.appendChild(option);
+    }
+    setModelTestResult(models.length
+      ? `Loaded ${models.length} chat models. Choose one from the Model ID field.`
+      : 'No chat models were returned. You can enter a model ID manually.', 'success');
+  } catch (error) {
+    setModelTestResult(`Could not load models: ${error.message}`, 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Load Available Models';
+  }
+});
+
+$('#model-test-add-group')?.addEventListener('click', async () => {
+  const key = state.keys.find((item) => item.id === $('#model-test-key').value);
+  const modelId = $('#model-test-model').value.trim();
+  const group = $('#model-test-group').value;
+  if (!key || !modelId) return setModelTestResult('Choose a saved key and model first.', 'error');
+  if ((state.groups[group] || []).some((model) => model.providerId === key.providerId && model.modelId === modelId)) {
+    return setModelTestResult(`${modelId} is already in ${group}.`, 'error');
+  }
+  const catalogModel = modelTestModels.find((model) => model.id === modelId);
+  try {
+    await api(`/api/groups/${encodeURIComponent(group)}/models`, {
+      method: 'POST',
+      body: JSON.stringify({
+        providerId: key.providerId,
+        modelId,
+        displayName: catalogModel?.name || `${getProviderName(key.providerId)} (${modelId})`,
+        ...(catalogModel?.contextWindow ? { contextWindow: catalogModel.contextWindow } : {}),
+        ...(catalogModel?.maxInputTokens ? { maxInputTokens: catalogModel.maxInputTokens } : {}),
+        ...(catalogModel?.maxOutputTokens ? { maxOutputTokens: catalogModel.maxOutputTokens } : {})
+      })
+    });
+    setModelTestResult(`Added ${modelId} to ${group}. It was appended to the group's failover order; move it up if you want it tried sooner.`, 'success');
+    await loadState();
+  } catch (error) {
+    setModelTestResult(`Could not add model to ${group}: ${error.message}`, 'error');
+  }
+});
+
+$('#model-test-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const keyId = $('#model-test-key').value;
+  const modelId = $('#model-test-model').value.trim();
+  const message = $('#model-test-message').value.trim();
+  const button = $('#model-test-send');
+  if (!keyId || !modelId || !message) return setModelTestResult('Choose a key and model, then enter a test message.', 'error');
+  button.disabled = true;
+  button.textContent = 'Sending...';
+  setModelTestResult('Waiting for the selected model...');
+  try {
+    const result = await api(`/api/keys/${encodeURIComponent(keyId)}/test-chat`, {
+      method: 'POST',
+      body: JSON.stringify({ modelId, message })
+    });
+    const usage = result.usage ? `\n\nUsage: ${JSON.stringify(result.usage)}` : '';
+    setModelTestResult(`Success · ${result.provider} / ${result.modelId}\n\n${result.output || '(empty response)'}${usage}`, 'success');
+  } catch (error) {
+    setModelTestResult(`Model test failed: ${error.message}`, 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Send Test Request';
+  }
+});
 
 function renderCustomProviders() {
   const sec = $('#custom-providers-section');
@@ -196,6 +313,10 @@ function renderGroups() {
               ${escapeHtml(getProviderName(m.providerId))} · <code>${escapeHtml(m.modelId)}</code> ·
               ${ready ? '<span style="color:#86efac">Key Ready</span>' : '<span style="color:#8b98a9">No Key</span>'}
             </span>
+            <label class="group-model-context">Context window override
+              <input type="number" min="1" max="10000000" step="1024" placeholder="Auto" value="${m.contextWindow ? escapeHtml(m.contextWindow) : ''}" data-context-limit="${gName}:${idx}" />
+              <span>tokens; blank uses provider catalog</span>
+            </label>
           </div>
           <div class="group-model-controls">
             <button class="btn btn-ghost btn-sm" data-move="${gName}:${idx}:-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
@@ -248,6 +369,29 @@ function renderGroups() {
         body: JSON.stringify({ models: list })
       });
       await loadState();
+    });
+  });
+
+  grid.querySelectorAll('[data-context-limit]').forEach((input) => {
+    input.addEventListener('change', async () => {
+      const [gName, idxStr] = input.dataset.contextLimit.split(':');
+      const idx = Number(idxStr);
+      const value = input.value.trim();
+      const list = state.groups[gName].map((model, i) => {
+        if (i !== idx) return model;
+        const updated = { ...model };
+        if (value) updated.contextWindow = Number(value);
+        else delete updated.contextWindow;
+        return updated;
+      });
+      try {
+        await api(`/api/groups/${gName}`, { method: 'PUT', body: JSON.stringify({ models: list }) });
+        showToast(value ? 'Context window override saved.' : 'Using provider context metadata.');
+        await loadState();
+      } catch (err) {
+        showToast(err.message);
+        await loadState();
+      }
     });
   });
 }

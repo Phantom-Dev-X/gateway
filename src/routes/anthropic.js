@@ -200,6 +200,7 @@ router.post('/messages', async (req, res) => {
   const body = req.body || {};
   const requestedModel = body.model || 'SONNET';
   const stream = Boolean(body.stream);
+  const turnId = body.metadata?.gateway_turn_id || req.get('x-gateway-turn-id');
   const requestedMaxTokens = typeof body.max_tokens === 'number' && body.max_tokens > 0
     ? body.max_tokens
     : 16000;
@@ -247,7 +248,8 @@ router.post('/messages', async (req, res) => {
   const result = await executeGroupChat({
     requestedModel,
     payload: savedPayload,
-    stream
+    stream,
+    turnId
   });
 
   if (!result.ok) {
@@ -280,10 +282,10 @@ router.post('/messages', async (req, res) => {
       attempts: result.attempts
     });
 
-    return res.status(503).json({
+    return res.status(result.requestInvalid || result.contextTooLarge ? 400 : 503).json({
       type: 'error',
       error: {
-        type: 'overloaded_error',
+        type: result.requestInvalid || result.contextTooLarge ? 'invalid_request_error' : 'overloaded_error',
         message: result.summaryMessage || `All models in group ${result.group} failed or have no active keys.`,
         attempts: result.attempts
       }

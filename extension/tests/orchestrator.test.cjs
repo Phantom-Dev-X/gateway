@@ -20,6 +20,7 @@ function fakeGateway(kind, events) {
   let stage = 1; let finished = false;
   const calls = [];
   return { calls, get finished() { return finished; }, url: 'http://localhost:4000',
+    async completeTurn(turnId) { calls.push({ turnComplete: turnId }); },
     async planRequest(method, url, body) {
       if (method === 'POST' && url === '') return { id: 'plan_mock' };
       if (url.endsWith('/next')) return stage === 1 ? { status: 'active', stage: { number: 1, group: 'SONNET', prompt: 'implement' } } : { status: 'needs_final_verification' };
@@ -53,6 +54,9 @@ test('stages use Groq flag, syntax check does not run file, and final review com
   assert.equal(fs.existsSync(path.join(root, 'should-not-run')), false);
   assert.ok(gateway.calls.filter(x => x.chat).some(x => x.chat.gateway_plan_stage));
   assert.equal(gateway.calls.filter(x => x.chat).at(-1).chat.gateway_plan_stage, false, 'final review is not routed as an execution stage');
+  const turnIds = gateway.calls.filter(x => x.chat).map(x => x.chat.gateway_turn_id);
+  assert.ok(turnIds.every(id => typeof id === 'string' && id === turnIds[0]), 'all stage and review requests share the plan turn ID');
+  assert.equal(gateway.calls.find(x => x.turnComplete)?.turnComplete, turnIds[0]);
   assert.equal(gateway.calls.find(x => x.chat).chat.model, 'SONNET');
   assert.ok(gateway.calls.find(x => x.complete).complete.checks.some(c => c.name.startsWith('node --check') && c.passed));
   assert.ok(events.some(e => e.type === 'planFinished'));
@@ -350,6 +354,33 @@ test('agent continues beyond 15 tool iterations and can finish', async () => {
   agent.runTool = async () => ({ok:true,output:'ok'});
   const result = await agent.send('Please do the task', [], 'SONNET');
   assert.equal(count,19); assert.equal(result.error,undefined); assert.match(result.output,/Finished/);
+});
+test('a repeated tool call ID in one turn is acknowledged without re-running the tool', async () => {
+  const { agent, gateway } = setup('normal');
+  let modelCalls = 0;
+  let toolRuns = 0;
+  const turnIds = [];
+  let completedTurnId = null;
+  gateway.completeTurn = async (id) => { completedTurnId = id; };
+  gateway.chatStream = async (body) => {
+    modelCalls++;
+    turnIds.push(body.gateway_turn_id);
+    const toolResults = body.messages.filter(message => message.role === 'tool');
+    if (toolResults.length >= 2) return { content: 'Done after the tool result.', tool_calls: [], finish_reason: 'stop' };
+    return { content: '', tool_calls: [{ id: 'same-call-id', name: 'read_file', arguments: '{"path":"README.md"}' }], finish_reason: 'tool_calls' };
+  };
+  agent.runTool = async () => { toolRuns++; return { ok: true, output: 'Read result' }; };
+
+  const result = await agent.send('Read README.', [], 'SONNET');
+  assert.equal(result.error, undefined);
+  assert.equal(toolRuns, 1);
+  assert.equal(modelCalls, 3);
+  assert.equal(new Set(turnIds).size, 1, 'all tool rounds must reuse the same turn ID');
+  assert.match(turnIds[0], /^[a-f0-9-]{36}$/);
+  assert.equal(completedTurnId, turnIds[0]);
+  const duplicateNotice = agent.conversationSnapshot().messages.find(message => message.role === 'tool' && /already handled in this turn/.test(message.content));
+  assert.ok(duplicateNotice);
+  assert.match(duplicateNotice.tool_call_id, /^dup_/);
 });
 test('rate-limited stage blocks resume in host until cooldown expires', async () => {
   const { agent, gateway, events } = setup('normal'); let chats = 0;

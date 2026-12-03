@@ -218,12 +218,12 @@ export const TOOLS = [
     function: {
       name: "recall_memory",
       description:
-        "Fetch archived snapshots, indexed file chunks, or a cached image description by image_ id. Use query images:keyword to search image descriptions. Returns { entries }.",
+        "Fetch archived snapshots or cached image descriptions. For indexed files, query file:<fileId> all for one full read when it fits, file:<fileId> <phrase> to search, or use id chunk_<fileId>_N for one chunk. Request multiple chunks in one tool-call batch when needed. Use query images:keyword to search image descriptions. Returns { entries }.",
       parameters: {
         type: "object",
         properties: {
           id: { type: "string", "description": "Snapshot id, e.g. snap_abc123" },
-          query: { type: "string", "description": "Free-text search over archived memory" },
+          query: { type: "string", "description": "Search archived memory; indexed files accept file:<fileId> all or file:<fileId> <phrase>" },
         },
       },
     },
@@ -507,6 +507,7 @@ function run_command(args: any, signal?: AbortSignal): Promise<ToolResult> {
 /** GET {gateway}/api/memory?id=&query= — gateway token-saver snapshots. */
 async function recall_memory(args: any, gatewayUrl: string): Promise<ToolResult> {
   const base = (gatewayUrl || "http://localhost:4000").replace(/\/+$/, "");
+  const fullFileQuery = /^file:file_[a-f0-9]{32}\s+all$/i.test(String(args.query || "").trim());
   const qs = new URLSearchParams();
   if (args.id) qs.set("id", String(args.id));
   if (args.query) qs.set("query", String(args.query));
@@ -532,6 +533,13 @@ async function recall_memory(args: any, gatewayUrl: string): Promise<ToolResult>
     const entries = Array.isArray(data?.entries) ? data.entries : Array.isArray(data) ? data : [data];
     if (!entries.length) {
       return { ok: true, output: "No archived memory entries matched." };
+    }
+    if (fullFileQuery) {
+      const file = entries.find((entry: any) => entry?.fullText === true && typeof entry.content === "string");
+      if (file) {
+        const label = `[Full file: ${String(file.filename || "indexed file")}; ${Number(file.totalLines) || 0} lines]\n`;
+        return { ok: true, output: label + file.content };
+      }
     }
     // Compact JSON for the model (cap payload)
     let out = JSON.stringify({ entries }, null, 2);

@@ -86,10 +86,52 @@ export const BUILTIN_PROVIDERS = {
     adapter: 'openai',
     docsUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai'
   },
+  cohere: {
+    id: 'cohere',
+    name: 'Cohere',
+    baseUrl: 'https://api.cohere.ai/compatibility/v1/chat/completions',
+    defaultModelId: 'command-a-plus-05-2026',
+    prefixes: ['cohere_'],
+    autoDetected: true,
+    adapter: 'openai',
+    docsUrl: 'https://dashboard.cohere.com/api-keys'
+  },
+  nvidia: {
+    id: 'nvidia',
+    name: 'NVIDIA Build',
+    baseUrl: 'https://integrate.api.nvidia.com/v1/chat/completions',
+    defaultModelId: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    prefixes: ['nvapi-'],
+    autoDetected: true,
+    adapter: 'openai',
+    docsUrl: 'https://build.nvidia.com/'
+  },
+  hetzner: {
+    id: 'hetzner',
+    name: 'Hetzner Inference (experimental)',
+    baseUrl: 'https://inference.hetzner.com/v1/chat/completions',
+    defaultModelId: 'zai-org/GLM-5.3-Flash',
+    prefixes: [],
+    autoDetected: false,
+    adapter: 'openai',
+    docsUrl: 'https://docs.hetzner.com/ai/inference-api/api-usage/text-generation/',
+    temporary: true
+  },
+  ovhcloud: {
+    id: 'ovhcloud',
+    name: 'OVHcloud AI Endpoints',
+    baseUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+    defaultModelId: 'qwen-3-5-397b',
+    prefixes: [],
+    autoDetected: false,
+    adapter: 'openai',
+    docsUrl: 'https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started/'
+  },
   kilo: {
     id: 'kilo',
     name: 'Kilo Code',
     baseUrl: 'https://ai-gateway.kilo.ai/api/v1/chat/completions',
+    defaultModelId: 'kilo-auto/free',
     prefixes: [],
     autoDetected: false,
     adapter: 'openai',
@@ -112,7 +154,10 @@ export const DEFAULT_GROUPS = {
     { id: 'opus-5', providerId: 'mistral', modelId: 'mistral-large-latest', displayName: 'Mistral Large', enabled: true },
     { id: 'opus-cf-1', providerId: 'cloudflare', modelId: '@cf/openai/gpt-oss-120b', displayName: 'Cloudflare GPT-OSS 120B', enabled: true },
     { id: 'opus-cf-2', providerId: 'cloudflare', modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', displayName: 'Cloudflare Llama 3.3 70B', enabled: true },
-    { id: 'opus-kilo-1', providerId: 'kilo', modelId: 'kilo-code', displayName: 'Kilo Code', enabled: true }
+    { id: 'opus-kilo-main', providerId: 'kilo', modelId: 'particle-ai/particle-1:free', displayName: 'Kilo main: Particle-1 (free)', enabled: true },
+    { id: 'opus-kilo-backup', providerId: 'kilo', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free', displayName: 'Kilo backup: Nemotron 3 Ultra (free)', enabled: true },
+    { id: 'opus-cohere-main', providerId: 'cohere', modelId: 'command-a-plus-05-2026', displayName: 'Cohere main: Command A+', enabled: true },
+    { id: 'opus-cohere-backup', providerId: 'cohere', modelId: 'command-a-reasoning-08-2025', displayName: 'Cohere backup: Command A Reasoning', enabled: true }
   ],
   SONNET: [
     { id: 'sonnet-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
@@ -124,7 +169,10 @@ export const DEFAULT_GROUPS = {
     { id: 'sonnet-cf-1', providerId: 'cloudflare', modelId: '@cf/qwen/qwen3.8-27b', displayName: 'Cloudflare Qwen 3.8 27B', enabled: true },
     { id: 'sonnet-cf-2', providerId: 'cloudflare', modelId: '@cf/qwen/qwen2.5-coder-32b-instruct', displayName: 'Cloudflare Qwen 2.5 Coder 32B', enabled: true },
     { id: 'sonnet-cf-3', providerId: 'cloudflare', modelId: '@cf/google/gemma-4-26b-a4b-it', displayName: 'Cloudflare Gemma 4 26B', enabled: true },
-    { id: 'sonnet-kilo-1', providerId: 'kilo', modelId: 'kilo-code', displayName: 'Kilo Code', enabled: true }
+    { id: 'sonnet-kilo-main', providerId: 'kilo', modelId: 'baidu/ernie-5.5-flash-preview:free', displayName: 'Kilo main: ERNIE 5.5 Flash (free)', enabled: true },
+    { id: 'sonnet-kilo-backup', providerId: 'kilo', modelId: 'nvidia/nemotron-3.5-super-vl:free', displayName: 'Kilo backup: Nemotron Super VL (free)', enabled: true },
+    { id: 'sonnet-cohere-main', providerId: 'cohere', modelId: 'command-a-03-2025', displayName: 'Cohere main: Command A', enabled: true },
+    { id: 'sonnet-cohere-backup', providerId: 'cohere', modelId: 'command-r-plus-08-2024', displayName: 'Cohere backup: Command R+', enabled: true }
   ],
   HAIKU: [
     { id: 'haiku-1', providerId: 'gemini', modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', enabled: true },
@@ -133,7 +181,11 @@ export const DEFAULT_GROUPS = {
     { id: 'haiku-5', providerId: 'cerebras', modelId: 'llama3.1-8b', displayName: 'Cerebras Llama 3.1 8B', enabled: true },
     { id: 'haiku-cf-1', providerId: 'cloudflare', modelId: '@cf/openai/gpt-oss-20b', displayName: 'Cloudflare GPT-OSS 20B', enabled: true },
     { id: 'haiku-cf-2', providerId: 'cloudflare', modelId: '@cf/zai-org/glm-4.7-flash', displayName: 'Cloudflare GLM-4.7 Flash', enabled: true },
-    { id: 'haiku-cf-3', providerId: 'cloudflare', modelId: '@cf/meta/llama-4-scout-17b-16e-instruct', displayName: 'Cloudflare Llama 4 Scout 17B', enabled: true }
+    { id: 'haiku-cf-3', providerId: 'cloudflare', modelId: '@cf/meta/llama-4-scout-17b-16e-instruct', displayName: 'Cloudflare Llama 4 Scout 17B', enabled: true },
+    { id: 'haiku-kilo-main', providerId: 'kilo', modelId: 'nvidia/nemotron-3.5-lightning:free', displayName: 'Kilo main: Nemotron Lightning (free)', enabled: true },
+    { id: 'haiku-kilo-backup', providerId: 'kilo', modelId: 'liquid/lfm-3-1.7b:free', displayName: 'Kilo backup: LFM3 1.7B (free)', enabled: true },
+    { id: 'haiku-cohere-main', providerId: 'cohere', modelId: 'north-mini-code-1.0', displayName: 'Cohere main: North Mini Code', enabled: true },
+    { id: 'haiku-cohere-backup', providerId: 'cohere', modelId: 'command-r7b-12-2024', displayName: 'Cohere backup: Command R7B', enabled: true }
   ]
 };
 

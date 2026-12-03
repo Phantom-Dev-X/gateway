@@ -342,6 +342,25 @@ th {
   color: var(--muted);
 }
 
+.group-model-context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 0.7rem;
+}
+
+.group-model-context input {
+  width: 94px;
+  padding: 4px 6px;
+  font-size: 0.74rem;
+}
+
+.group-model-context span {
+  opacity: 0.8;
+}
+
 .group-model-controls {
   display: flex;
   gap: 4px;
@@ -367,6 +386,76 @@ th {
   margin-top: 16px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
+}
+
+.model-test-fields {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 2fr);
+  gap: 12px;
+}
+
+.model-test-fields select,
+.model-test-fields input,
+#model-test-message {
+  width: 100%;
+}
+
+#model-test-message {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.model-test-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.model-test-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-test-result {
+  margin: 14px 0 0;
+  padding: 12px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.model-test-result.success {
+  border-color: var(--green);
+}
+
+.model-test-result.error {
+  border-color: var(--red);
+  color: #fecaca;
+}
+
+@media (max-width: 640px) {
+  .model-test-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .model-test-actions {
+    align-items: stretch;
+  }
+
+  .model-test-actions .btn {
+    width: 100%;
+  }
+
+  .model-test-buttons {
+    width: 100%;
+  }
 }
 
 .chip-list {
