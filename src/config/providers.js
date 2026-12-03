@@ -85,6 +85,15 @@ export const BUILTIN_PROVIDERS = {
     requiresAccountId: true,
     adapter: 'openai',
     docsUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai'
+  },
+  kilo: {
+    id: 'kilo',
+    name: 'Kilo Code',
+    baseUrl: 'https://ai-gateway.kilo.ai/api/v1/chat/completions',
+    prefixes: [],
+    autoDetected: false,
+    adapter: 'openai',
+    docsUrl: 'https://kilo.ai'
   }
 };
 
@@ -102,7 +111,8 @@ export const DEFAULT_GROUPS = {
     { id: 'opus-4b', providerId: 'sambanova', modelId: 'GLM-5.3', displayName: 'SambaNova GLM-5.3', enabled: true },
     { id: 'opus-5', providerId: 'mistral', modelId: 'mistral-large-latest', displayName: 'Mistral Large', enabled: true },
     { id: 'opus-cf-1', providerId: 'cloudflare', modelId: '@cf/openai/gpt-oss-120b', displayName: 'Cloudflare GPT-OSS 120B', enabled: true },
-    { id: 'opus-cf-2', providerId: 'cloudflare', modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', displayName: 'Cloudflare Llama 3.3 70B', enabled: true }
+    { id: 'opus-cf-2', providerId: 'cloudflare', modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', displayName: 'Cloudflare Llama 3.3 70B', enabled: true },
+    { id: 'opus-kilo-1', providerId: 'kilo', modelId: 'kilo-code', displayName: 'Kilo Code', enabled: true }
   ],
   SONNET: [
     { id: 'sonnet-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
@@ -113,7 +123,8 @@ export const DEFAULT_GROUPS = {
     { id: 'sonnet-6', providerId: 'cerebras', modelId: 'llama-3.3-70b', displayName: 'Cerebras Llama 3.3 70B', enabled: true },
     { id: 'sonnet-cf-1', providerId: 'cloudflare', modelId: '@cf/qwen/qwen3.8-27b', displayName: 'Cloudflare Qwen 3.8 27B', enabled: true },
     { id: 'sonnet-cf-2', providerId: 'cloudflare', modelId: '@cf/qwen/qwen2.5-coder-32b-instruct', displayName: 'Cloudflare Qwen 2.5 Coder 32B', enabled: true },
-    { id: 'sonnet-cf-3', providerId: 'cloudflare', modelId: '@cf/google/gemma-4-26b-a4b-it', displayName: 'Cloudflare Gemma 4 26B', enabled: true }
+    { id: 'sonnet-cf-3', providerId: 'cloudflare', modelId: '@cf/google/gemma-4-26b-a4b-it', displayName: 'Cloudflare Gemma 4 26B', enabled: true },
+    { id: 'sonnet-kilo-1', providerId: 'kilo', modelId: 'kilo-code', displayName: 'Kilo Code', enabled: true }
   ],
   HAIKU: [
     { id: 'haiku-1', providerId: 'gemini', modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', enabled: true },
