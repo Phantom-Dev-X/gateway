@@ -9,6 +9,9 @@ import { callOpenAICompat } from './adapters/openaiCompat.js';
 import { callGemini } from './adapters/gemini.js';
 import { tagOpenAICompletion } from './tagger.js';
 
+const TRANSIENT_COOLDOWN_MS = 60 * 1000;
+const transientCooldowns = new Map();
+
 function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream }) {
   if (provider.adapter === 'gemini') {
     return callGemini({ provider, apiKey, modelId, payload, stream });
@@ -56,6 +59,20 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       continue;
     }
 
+    const providerCooldown = transientCooldowns.get(candidate.providerId) || 0;
+    const modelCooldownKey = `${candidate.providerId}:${candidate.modelId}`;
+    const modelCooldown = transientCooldowns.get(modelCooldownKey) || 0;
+    const now = Date.now();
+    if (providerCooldown > now || modelCooldown > now) {
+      attempts.push({
+        model: candidate.displayName,
+        provider: provider.name,
+        status: 503,
+        reason: 'Temporary cooldown after recent upstream failure'
+      });
+      continue;
+    }
+
     const activeKeys = getActiveKeysForProvider(candidate.providerId);
     if (activeKeys.length === 0) {
       attempts.push({ model: candidate.displayName, provider: provider.name, reason: 'No active API key configured' });
@@ -73,6 +90,8 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       });
 
       if (result.ok) {
+        transientCooldowns.delete(candidate.providerId);
+        transientCooldowns.delete(modelCooldownKey);
         return {
           ok: true,
           group,
@@ -80,7 +99,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
           provider,
           isStream: result.isStream,
           response: result.response,
-          data: result.isStream ? null : tagOpenAICompletion(result.data, group, `${provider.name} / ${candidate.modelId}`, stagePlan ? 'build' : undefined),
+          data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName, stagePlan ? 'build' : undefined),
           attempts
         };
       }
@@ -110,6 +129,13 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       }
 
       // 404 (model unavailable) or 5xx/timeout -> fail over immediately to next model in group
+      if (!result.status || result.status >= 500) {
+        const until = Date.now() + TRANSIENT_COOLDOWN_MS;
+        transientCooldowns.set(modelCooldownKey, until);
+        if (/fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|Network error/i.test(String(result.error || ''))) {
+          transientCooldowns.set(candidate.providerId, until);
+        }
+      }
       console.error(`[FAILOVER] ${group} | ${candidate.displayName} (${provider.name}) -> HTTP ${result.status}: ${String(result.error).slice(0, 300)}`);
       attempts.push({
         model: candidate.displayName,
@@ -121,30 +147,30 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
     }
   }
 
-function summarizeAttemptReason(a) {
-  const raw = String(a.reason || '');
-  if (a.status === 413 || raw.includes('TPM') || raw.includes('too large')) return 'TPM limit';
-  if (a.status === 429) return '429 rate/quota limit';
-  if (a.status === 404) return '404 model not found';
-  if (a.status === 401 || a.status === 403) return `${a.status} auth error`;
-  if (a.status === 400) return '400 bad request';
-  if (a.status) return `HTTP ${a.status}`;
-  return raw.slice(0, 40) || 'skipped';
-}
+  function summarizeAttemptReason(a) {
+    const raw = String(a.reason || '');
+    if (a.status === 413 || raw.includes('TPM') || raw.includes('too large')) return 'TPM limit';
+    if (a.status === 429) return '429 rate/quota limit';
+    if (a.status === 404) return '404 model not found';
+    if (a.status === 401 || a.status === 403) return `${a.status} auth error`;
+    if (a.status === 400) return '400 bad request';
+    if (a.status) return `HTTP ${a.status}`;
+    return raw.slice(0, 40) || 'skipped';
+  }
 
-function buildFailureSummary(group, attempts) {
-  if (!attempts || attempts.length === 0) {
-    return `All models in group ${group} failed or have no active keys.`;
+  function buildFailureSummary(group, attempts) {
+    if (!attempts || attempts.length === 0) {
+      return `All models in group ${group} failed or have no active keys.`;
+    }
+    const seenModels = new Set();
+    const parts = [];
+    for (const a of attempts) {
+      if (seenModels.has(a.model)) continue;
+      seenModels.add(a.model);
+      parts.push(`${a.model}: ${summarizeAttemptReason(a)}`);
+    }
+    return `${group} failed (${parts.join(' · ')})`;
   }
-  const seenModels = new Set();
-  const parts = [];
-  for (const a of attempts) {
-    if (seenModels.has(a.model)) continue;
-    seenModels.add(a.model);
-    parts.push(`${a.model}: ${summarizeAttemptReason(a)}`);
-  }
-  return `${group} failed (${parts.join(' · ')})`;
-}
 
   return {
     ok: false,

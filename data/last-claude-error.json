@@ -1,8 +1,8 @@
 {
-  "timestamp": "2026-12-01T13:59:05.898Z",
+  "timestamp": "2026-12-02T16:12:54.758Z",
   "source": "POST /v1/messages",
   "url": "/v1/messages?beta=true",
-  "estimatedInputTokens": 157592,
+  "estimatedInputTokens": 19165,
   "headers": {
     "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24",
     "anthropic-version": "2023-06-01"
@@ -10,7 +10,7 @@
   "incomingSummary": {
     "model": "OPUS",
     "max_tokens": 32000,
-    "stream": true,
+    "stream": false,
     "systemType": "array",
     "rawTools": [
       {
@@ -106,11 +106,23 @@
         "hasSchema": true
       },
       {
+        "name": "mcp__studio-index-gateway__inspect_image",
+        "hasSchema": true
+      },
+      {
         "name": "mcp__studio-index-gateway__list_background_commands",
         "hasSchema": true
       },
       {
+        "name": "mcp__studio-index-gateway__recall_memory",
+        "hasSchema": true
+      },
+      {
         "name": "mcp__studio-index-gateway__run_command",
+        "hasSchema": true
+      },
+      {
+        "name": "mcp__studio-index-gateway__set_mode",
         "hasSchema": true
       },
       {
@@ -132,68 +144,126 @@
       "assistant",
       "user",
       "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
       "user"
     ]
   },
   "translatedPayloadSummary": {
-    "messageCount": 7,
+    "messageCount": 79,
     "max_tokens": 32000,
-    "estimatedInputTokens": 157592,
-    "toolCount": 28
+    "estimatedInputTokens": 19165,
+    "toolCount": 31
   },
   "group": "OPUS",
-  "summaryMessage": "OPUS failed (Gemini 3 Flash Preview: 429 rate/quota limit · Groq GPT-OSS 120B: 400 bad request · OpenRouter DeepSeek V3 (:free): 404 model not found · SambaNova GLM-5.3: HTTP 402 · Mistral Large: No active API key configured)",
+  "summaryMessage": "OPUS failed (Gemini 3 Flash Preview: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · SambaNova DeepSeek R1: No active API key configured · SambaNova GLM-5.3: No active API key configured · Mistral Large: No active API key configured · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503)",
   "attempts": [
     {
       "model": "Gemini 3 Flash Preview",
       "provider": "Google Gemini",
-      "keyLabel": "Google Gemini Key",
-      "status": 429,
-      "reason": "{\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 18h1m2.254007947s.\",\n    \"status\": \"RESOURCE_EXHAUSTED\",\n    \"details\": [\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.Help\",\n        \"links\": [\n          {\n            \"description\": \"Learn more about Gemini API quotas\",\n            \"url\": \"https://aistudio.google.com/docs/rate-limits\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.QuotaFailure\",\n        \"violations\": [\n          {\n            \"description\": \"Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\",\n            \"quotaMetric\": \"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\n            \"quotaId\": \"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\n            \"quotaDimensions\": {\n              \"location\": \"global\",\n              \"model\": \"gemini-3-flash\"\n            },\n            \"quotaValue\": \"20\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.RetryInfo\",\n        \"retryDelay\": \"64862s\"\n      }\n    ]\n  }\n}\n"
+      "status": 503,
+      "reason": "fetch failed"
     },
     {
-      "model": "Gemini 3 Flash Preview",
-      "provider": "Google Gemini",
-      "keyLabel": "Google Gemini Key",
-      "status": 429,
-      "reason": "{\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 18h1m1.482110061s.\",\n    \"status\": \"RESOURCE_EXHAUSTED\",\n    \"details\": [\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.Help\",\n        \"links\": [\n          {\n            \"description\": \"Learn more about Gemini API quotas\",\n            \"url\": \"https://aistudio.google.com/docs/rate-limits\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.QuotaFailure\",\n        \"violations\": [\n          {\n            \"description\": \"Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\",\n            \"quotaMetric\": \"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\n            \"quotaId\": \"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\n            \"quotaDimensions\": {\n              \"location\": \"global\",\n              \"model\": \"gemini-3-flash\"\n            },\n            \"quotaValue\": \"20\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.RetryInfo\",\n        \"retryDelay\": \"64861s\"\n      }\n    ]\n  }\n}\n"
-    },
-    {
-      "model": "Gemini 3 Flash Preview",
-      "provider": "Google Gemini",
-      "keyLabel": "Google Gemini Key",
-      "status": 429,
-      "reason": "{\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 18h1m0.602896054s.\",\n    \"status\": \"RESOURCE_EXHAUSTED\",\n    \"details\": [\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.Help\",\n        \"links\": [\n          {\n            \"description\": \"Learn more about Gemini API quotas\",\n            \"url\": \"https://aistudio.google.com/docs/rate-limits\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.QuotaFailure\",\n        \"violations\": [\n          {\n            \"description\": \"Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\",\n            \"quotaMetric\": \"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\n            \"quotaId\": \"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\n            \"quotaDimensions\": {\n              \"location\": \"global\",\n              \"model\": \"gemini-3-flash\"\n            },\n            \"quotaValue\": \"20\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.RetryInfo\",\n        \"retryDelay\": \"64860s\"\n      }\n    ]\n  }\n}\n"
-    },
-    {
-      "model": "Gemini 3 Flash Preview",
-      "provider": "Google Gemini",
-      "keyLabel": "Google Gemini Key",
-      "status": 429,
-      "reason": "{\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 18h59.921770041s.\",\n    \"status\": \"RESOURCE_EXHAUSTED\",\n    \"details\": [\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.Help\",\n        \"links\": [\n          {\n            \"description\": \"Learn more about Gemini API quotas\",\n            \"url\": \"https://aistudio.google.com/docs/rate-limits\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.QuotaFailure\",\n        \"violations\": [\n          {\n            \"description\": \"Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\",\n            \"quotaMetric\": \"generativelanguage.googleapis.com/generate_content_free_tier_requests\",\n            \"quotaId\": \"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\n            \"quotaDimensions\": {\n              \"location\": \"global\",\n              \"model\": \"gemini-3-flash\"\n            },\n            \"quotaValue\": \"20\"\n          }\n        ]\n      },\n      {\n        \"@type\": \"type.googleapis.com/google.rpc.RetryInfo\",\n        \"retryDelay\": \"64859s\"\n      }\n    ]\n  }\n}\n"
-    },
-    {
-      "model": "Groq GPT-OSS 120B",
-      "provider": "Groq",
-      "status": 400,
-      "reason": "{\"error\":{\"message\":\"Please reduce the length of the messages or completion.\",\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}\n"
-    },
-    {
-      "model": "OpenRouter DeepSeek V3 (:free)",
+      "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
       "provider": "OpenRouter",
-      "status": 404,
-      "reason": "{\"error\":{\"message\":\"This model is unavailable for free. The paid version is available now - use this slug instead: deepseek/deepseek-chat-v3-0324\",\"code\":404},\"user_id\":\"user_3MrnS4hgi2jDHeUtc5aA3fixSUA\"}"
+      "status": 503,
+      "reason": "fetch failed"
+    },
+    {
+      "model": "SambaNova DeepSeek R1",
+      "provider": "SambaNova",
+      "reason": "No active API key configured"
     },
     {
       "model": "SambaNova GLM-5.3",
       "provider": "SambaNova",
-      "status": 402,
-      "reason": "{\"error\":{\"balance_units\":0,\"billing_portal_url\":\"https://cloud.sambanova.ai/plans/billing\",\"code\":\"PAYMENT_METHOD_REQUIRED\",\"message\":\"A payment method is required. Add one at https://cloud.sambanova.ai/plans/billing to continue.\"}}\n"
+      "reason": "No active API key configured"
     },
     {
       "model": "Mistral Large",
       "provider": "Mistral",
       "reason": "No active API key configured"
+    },
+    {
+      "model": "Cloudflare GPT-OSS 120B",
+      "provider": "Cloudflare Workers AI",
+      "status": 503,
+      "reason": "fetch failed"
+    },
+    {
+      "model": "Cloudflare Llama 3.3 70B",
+      "provider": "Cloudflare Workers AI",
+      "status": 503,
+      "reason": "fetch failed"
     }
   ]
 }

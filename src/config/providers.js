@@ -41,12 +41,13 @@ export const BUILTIN_PROVIDERS = {
   },
   github: {
     id: 'github',
-    name: 'GitHub Models',
+    name: 'GitHub Models (RETIRED Jul 2026)',
     baseUrl: 'https://models.inference.ai.azure.com/chat/completions',
     prefixes: ['ghp_', 'github_pat_'],
-    autoDetected: true,
+    autoDetected: false,
     adapter: 'openai',
-    docsUrl: 'https://github.com/marketplace/models'
+    docsUrl: 'https://github.com/marketplace/models',
+    retired: true
   },
   mistral: {
     id: 'mistral',
@@ -106,6 +107,7 @@ export const DEFAULT_GROUPS = {
   SONNET: [
     { id: 'sonnet-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
     { id: 'sonnet-3', providerId: 'codestral', modelId: 'codestral-latest', displayName: 'Mistral Codestral', enabled: true },
+    { id: 'sonnet-2', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq Qwen 3.8 27B', enabled: true },
     { id: 'sonnet-4', providerId: 'openrouter', modelId: 'google/gemma-4-31b-it:free', displayName: 'OpenRouter Gemma 4 31B (:free)', enabled: true },
     { id: 'sonnet-5', providerId: 'github', modelId: 'gpt-4o', displayName: 'GitHub GPT-4o', enabled: true },
     { id: 'sonnet-6', providerId: 'cerebras', modelId: 'llama-3.3-70b', displayName: 'Cerebras Llama 3.3 70B', enabled: true },

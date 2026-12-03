@@ -366,7 +366,7 @@ export class AgentLoop {
 
     let error: string | undefined;
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
-    let offeredDraft = ""; let editRecoveryAttempts = 0;
+    let offeredDraft = ""; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
     try {
       const parts: string[] = [];
       for (const attachment of attachments) {
@@ -440,6 +440,7 @@ export class AgentLoop {
 
           let toolOutput: string;
           let toolOk = true;
+          let userRejected = false;
 
           // Plan and final review are always read-only; shell auto-approval is explicit opt-in.
           let outsideScope = false;
@@ -479,7 +480,7 @@ export class AgentLoop {
               const status = await this.gateway.imageInspectionStatus(args.imageId, question, signal);
               const approved = status.cached ? false : await this.waitImageApproval(tc.id, status.filename, status.provider, reason, question);
               if (!status.cached && (!approved || signal.aborted)) {
-                toolOk = false; toolOutput = "User did not approve sending the image again. The image was not re-sent.";
+                toolOk = false; userRejected = true; toolOutput = "User did not approve sending the image again. The image was not re-sent.";
               } else {
                 const res = await this.runTool(tc.name, tc.arguments, approved);
                 toolOk = res.ok; toolOutput = res.output;
@@ -487,12 +488,13 @@ export class AgentLoop {
             }
           } else if (tc.name === "fetch_url" && (() => { try { return JSON.parse(tc.arguments || "{}").screenshot === true; } catch { return false; } })()) {
             const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
-            if (!approved || signal.aborted) { toolOk = false; toolOutput = "Screenshot analysis was not approved; the page was not sent to Gemini."; }
+            if (!approved || signal.aborted) { toolOk = false; userRejected = true; toolOutput = "Screenshot analysis was not approved; the page was not sent to Gemini."; }
             else { const res = await this.runTool(tc.name, tc.arguments); toolOk = res.ok; toolOutput = res.output; }
           } else if (tc.name === "run_command" && !this.getAutoApproveShellCommands()) {
             const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
             if (!approved || signal.aborted) {
               toolOk = false;
+              userRejected = true;
               toolOutput = "User rejected or stopped this action; it was not run.";
             } else {
               const res = await this.runTool(tc.name, tc.arguments);
@@ -518,12 +520,21 @@ export class AgentLoop {
             toolOutput = res.output;
           }
 
-          const recoverableEdit = !!opts?.stage && tc.name === "edit_file" && !toolOk && editRecoveryAttempts < 2 && /target not found|target is not unique|SHA-256 mismatch|changed since read|Line range is outside/i.test(toolOutput);
+          const readOnlyFailure = !toolOk && !isMutating(tc.name) && !userRejected;
+          const recoverableEdit = !!opts?.stage && tc.name === "edit_file" && !toolOk && !userRejected && editRecoveryAttempts < 2 && /target not found|target is not unique|SHA-256 mismatch|changed since read|Line range is outside/i.test(toolOutput);
           if (recoverableEdit) {
             editRecoveryAttempts++;
             toolOutput += " Re-read the current file and retry with fresh exact context or a SHA-256-verified range. Do not use a guessed line number.";
           }
-          if (!toolOk && !recoverableEdit) failed = true;
+          if (toolOk) {
+            consecutiveReadOnlyFailures = 0;
+          } else if (readOnlyFailure) {
+            consecutiveReadOnlyFailures++;
+            if (opts?.stage && consecutiveReadOnlyFailures >= 3) failed = true;
+          } else {
+            consecutiveReadOnlyFailures = 0;
+            if (!recoverableEdit) failed = true;
+          }
           if (toolOk && ["read_file", "search_files", "list_files"].includes(tc.name)) reads++;
           if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); } }
@@ -545,8 +556,15 @@ export class AgentLoop {
           messages.push(toolMsg);
           this.history.push(toolMsg);
           if (opts?.stage && !toolOk && !recoverableEdit) {
-            error = `Stage paused after ${tc.name} failed or was rejected: ${toolOutput.slice(0, 300)}`;
-            break;
+            if (readOnlyFailure) {
+              if (consecutiveReadOnlyFailures >= 3) {
+                error = `Stage paused: Too many consecutive read errors (${toolOutput.slice(0, 200)})`;
+                break;
+              }
+            } else {
+              error = `Stage paused after ${tc.name} failed or was rejected: ${toolOutput.slice(0, 300)}`;
+              break;
+            }
           }
         }
 

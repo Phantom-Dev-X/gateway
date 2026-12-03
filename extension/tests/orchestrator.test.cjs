@@ -391,3 +391,58 @@ test('fetch_url screenshot requires explicit approval and rejection prevents sen
   await waitApproval(events); agent.approve('screen',false); await running;
   assert.equal(ran,false);
 });
+test('stage returns read-only tool errors to model and continues after recovery', async () => {
+  const { agent, gateway } = setup('normal');
+  let phase = 0;
+  gateway.chatStream = async (body, delta) => {
+    const review = body.messages.some(m => m.role === 'user' && m.content.startsWith('Final integration review'));
+    if (review) {
+      if (body.messages.some(m => m.role === 'tool')) { const content = 'Reviewed.\nVERDICT: PASS'; delta(content); return { content, tool_calls: [], finish_reason: 'stop' }; }
+      return { content:'', tool_calls:[{ id:'review', name:'read_file', arguments:JSON.stringify({path:'good.js'}) }], finish_reason:'tool_calls' };
+    }
+    phase++;
+    if (phase === 1) return { content:'', tool_calls:[{ id:'r1', name:'read_file', arguments:JSON.stringify({path:'missing.js'}) }], finish_reason:'tool_calls' };
+    if (phase === 2) {
+      assert.match(body.messages.at(-1).content, /File not found: missing\.js/);
+      return { content:'', tool_calls:[{ id:'r2', name:'read_file', arguments:JSON.stringify({path:'good.js'}) }], finish_reason:'tool_calls' };
+    }
+    if (phase === 3) return { content:'', tool_calls:[{ id:'e1', name:'edit_file', arguments:JSON.stringify({path:'good.js',target:'a',replacement:'b'}) }], finish_reason:'tool_calls' };
+    const content='Done.\nRECEIPT: Updated good.js'; delta(content); return { content, tool_calls:[], finish_reason:'stop' };
+  };
+  agent.runTool = async (name, raw) => {
+    const args = JSON.parse(raw);
+    if (name === 'read_file' && args.path === 'missing.js') return { ok:false, output:'File not found: missing.js' };
+    if (name === 'edit_file') { fs.writeFileSync(path.join(root,'good.js'),'const value = 1;\n'); return { ok:true, output:'Edited' }; }
+    return { ok:true, output:'File contents' };
+  };
+  await agent.executePlan('SONNET');
+  assert.equal(gateway.finished, true);
+});
+test('stage pauses after three consecutive read-only tool errors', async () => {
+  const { agent, gateway, events } = setup('normal');
+  let calls = 0;
+  gateway.chatStream = async () => ({
+    content:'',
+    tool_calls:[{ id:`r${++calls}`, name:'read_file', arguments:JSON.stringify({path:'missing.js'}) }],
+    finish_reason:'tool_calls'
+  });
+  agent.runTool = async () => ({ ok:false, output:'File not found: missing.js' });
+  await agent.executePlan('SONNET');
+  assert.equal(calls, 3);
+  const paused = events.filter(e => e.type === 'stageProgress' && e.phase === 'paused').at(-1);
+  assert.match(paused.detail, /Too many consecutive read errors/);
+});
+test('stage pauses immediately on non-recoverable mutating tool failure', async () => {
+  const { agent, gateway, events } = setup('normal');
+  let calls = 0;
+  gateway.chatStream = async () => ({
+    content:'',
+    tool_calls:[{ id:`e${++calls}`, name:'edit_file', arguments:JSON.stringify({path:'good.js',target:'a',replacement:'b'}) }],
+    finish_reason:'tool_calls'
+  });
+  agent.runTool = async () => ({ ok:false, output:'applyEdit failed' });
+  await agent.executePlan('SONNET');
+  assert.equal(calls, 1);
+  const paused = events.filter(e => e.type === 'stageProgress' && e.phase === 'paused').at(-1);
+  assert.match(paused.detail, /Stage paused after edit_file failed or was rejected/);
+});

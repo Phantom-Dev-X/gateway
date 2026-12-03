@@ -131,14 +131,27 @@ export function getActiveKeysForProvider(providerId) {
   }
   if (changed) saveStore(store);
 
-  const active = store.keys.filter(
+  // Sibling providers that share the same credential pool (Mistral API keys work for both endpoints)
+  const siblingMap = { mistral: 'codestral', codestral: 'mistral' };
+  const siblingId = siblingMap[providerId];
+
+  let active = store.keys.filter(
     (k) => k.providerId === providerId && k.enabled && k.status === 'Active'
   );
+
+  if (siblingId) {
+    const siblingKeys = store.keys.filter(
+      (k) => k.providerId === siblingId && k.enabled && k.status === 'Active'
+    );
+    active = [...active, ...siblingKeys];
+  }
+
   if (active.length <= 1) return active;
 
   // Round-robin rotation so multiple keys for the same provider share load evenly
-  const offset = (roundRobinCursor.get(providerId) || 0) % active.length;
-  roundRobinCursor.set(providerId, offset + 1);
+  const cursorKey = providerId;
+  const offset = (roundRobinCursor.get(cursorKey) || 0) % active.length;
+  roundRobinCursor.set(cursorKey, offset + 1);
   return [...active.slice(offset), ...active.slice(0, offset)];
 }
 
