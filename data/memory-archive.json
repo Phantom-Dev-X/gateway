@@ -321,6 +321,17 @@
       },
       "content": "File: package.json (lines 1-20 of 20)\nSHA-256: eec2f89704109112021a8c28c4627b2e56b0a235d5148f2fb03e7594238b4553\n1\t{\n2\t  \"name\": \"studio-index-ai-gateway\",\n3\t  \"version\": \"1.0.0\",\n4\t  \"description\": \"Lightweight Local AI Gateway & Visual Key Manager for Studio Index\",\n5\t  \"type\": \"module\",\n6\t  \"main\": \"src/server.js\",\n7\t  \"scripts\": {\n8\t    \"start\": \"node src/server.js\",\n9\t    \"dev\": \"node --watch src/server.js\",\n10\t    \"mcp\": \"node mcp/server.js\",\n11\t    \"test\": \"node --test tests/*.test.js\"\n12\t  },\n13\t  \"dependencies\": {\n14\t    \"@modelcontextprotocol/sdk\": \"^1.12.1\",\n15\t    \"cors\": \"^2.8.5\",\n16\t    \"express\": \"^4.21.2\"\n17\t  },\n18\t  \"packageManager\": \"pnpm@10.28.2\"\n19\t}\n20\t",
       "createdAt": "2026-12-03T14:51:01.841Z"
+    },
+    {
+      "id": "snap_package.json_751eab",
+      "kind": "snap",
+      "key": "package.json",
+      "meta": {
+        "tool": "read_file",
+        "staleTurn": 38
+      },
+      "content": "File: package.json (lines 1-20 of 20)\nSHA-256: 5ce0189aa3cdca23e7f32e629c52ce4b9094a83a947af7a7ba4a7ec98ad6b10c\n1\t{\n2\t  \"name\": \"studio-index-ai-gateway\",\n3\t  \"version\": \"1.0.0\",\n4\t  \"description\": \"Lightweight Local AI Gateway & Visual Key Manager for Studio Index\",\n5\t  \"type\": \"module\",\n6\t  \"main\": \"src/server.js\",\n7\t  \"scripts\": {\n8\t    \"start\": \"node src/server.js\",\n9\t    \"dev\": \"node --watch src/server.js\",\n10\t    \"mcp\": \"node mcp/server.js\",\n11\t    \"test\": \"node --test tests/*.test.js\",\n12\t    \"git\": \"git reset --hard && git pull\"\n13\t  },\n14\t  \"dependencies\": {\n15\t    \"@modelcontextprotocol/sdk\": \"^1.12.1\",\n16\t    \"cors\": \"^2.8.5\",\n17\t    \"express\": \"^4.21.2\"\n18\t  },\n19\t  \"packageManager\": \"pnpm@10.28.2\"\n20\t}",
+      "createdAt": "2026-12-03T15:16:41.073Z"
     }
   ]
 }

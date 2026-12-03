@@ -1,31 +1,5 @@
 [
   {
-    "timestamp": "2026-12-03T10:47:10.698Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "OpenRouter",
-    "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-    "stream": true,
-    "messageCountIn": 110,
-    "messageCountOut": 110,
-    "durationMs": 832
-  },
-  {
-    "timestamp": "2026-12-03T10:47:12.431Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "OpenRouter",
-    "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-    "stream": true,
-    "messageCountIn": 112,
-    "messageCountOut": 112,
-    "durationMs": 833
-  },
-  {
     "timestamp": "2026-12-03T10:47:16.312Z",
     "endpoint": "/v1/chat/completions",
     "ok": true,
@@ -648,5 +622,31 @@
     "messageCountIn": 41,
     "messageCountOut": 41,
     "durationMs": 1214
+  },
+  {
+    "timestamp": "2026-12-03T15:16:42.148Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "OpenRouter",
+    "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
+    "stream": true,
+    "messageCountIn": 107,
+    "messageCountOut": 107,
+    "durationMs": 1105
+  },
+  {
+    "timestamp": "2026-12-03T15:16:48.186Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "OpenRouter",
+    "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
+    "stream": true,
+    "messageCountIn": 109,
+    "messageCountOut": 109,
+    "durationMs": 3445
   }
 ]
