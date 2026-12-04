@@ -56,19 +56,19 @@ export function addUser(text: string, attachments: { name: string; selection?: b
   return row;
 }
 
-function assistantShell(chip: string) {
+function assistantShell(chip: string, route = "") {
   const row = el("div", "msg assistant");
-  row.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span>${chip ? `<span class="modechip">${esc(chip)}</span>` : ""}</div><div class="bubble"></div><div class="msgfoot"><span class="time">${timeLabel()}</span><span class="msgactions"></span></div></div>`;
+  row.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span>${chip ? `<span class="modechip">${esc(chip)}</span>` : ""}</div><div class="bubble"></div><div class="msgfoot"><span class="time">${timeLabel()}</span>${route ? `<span class="msgmodel" title="Answered by ${esc(route)}">${esc(route)}</span>` : ""}<span class="msgactions"></span></div></div>`;
   $(".msgactions", row).appendChild(copyButton(() => rawText.get(row) ?? (live?.row === row ? live.text : ""), "Copy answer"));
   return row;
 }
 
-export function addAssistantStatic(text: string, chip = "", doRecord = true) {
-  const row = assistantShell(chip);
+export function addAssistantStatic(text: string, chip = "", doRecord = true, route = "") {
+  const row = assistantShell(chip, route);
   rawText.set(row, text);
   ($(".bubble", row) as HTMLElement).innerHTML = renderMarkdown(text);
   append(row);
-  if (doRecord) record({ kind: "assistant", text, model: chip || undefined });
+  if (doRecord) record({ kind: "assistant", text, model: chip || undefined, ...(route ? { route } : {}) });
   return row;
 }
 
@@ -77,7 +77,12 @@ export function addAssistantStatic(text: string, chip = "", doRecord = true) {
 let live: { row: HTMLElement; text: string; raf: number | null } | null = null;
 /** The model currently answering (from the gateway route), shown as the bubble's chip. */
 let routeChip = "";
-export function setRouteChip(group?: string) { routeChip = group ? modelLabel(group).toUpperCase() : ""; }
+/** "Provider / model" that is answering, shown in each answer's footer. */
+let routeLabel = "";
+export function setRouteChip(group?: string, label?: string) {
+  routeChip = group ? modelLabel(group).toUpperCase() : "";
+  routeLabel = group ? String(label || "").trim() : "";
+}
 
 function modeChip() { return routeChip || (state.mode === "plan" ? "PLAN MODE" : "BUILD"); }
 
@@ -85,7 +90,7 @@ export function assistantDelta(text: string) {
   hideThinking();
   if (!live) {
     closeWorklog(false);
-    const row = assistantShell(modeChip());
+    const row = assistantShell(modeChip(), routeLabel);
     row.classList.add("streaming");
     live = { row, text: "", raf: null };
     append(row);
@@ -110,7 +115,8 @@ export function finishAssistant() {
   if (!text.trim()) { row.remove(); return; }
   rawText.set(row, text);
   ($(".bubble", row) as HTMLElement).innerHTML = renderMarkdown(text);
-  record({ kind: "assistant", text, model: $(".modechip", row)?.textContent || undefined });
+  const route = $(".msgmodel", row)?.textContent || "";
+  record({ kind: "assistant", text, model: $(".modechip", row)?.textContent || undefined, ...(route ? { route } : {}) });
 }
 
 /* ---------------- thinking indicator ---------------- */

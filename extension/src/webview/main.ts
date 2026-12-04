@@ -160,7 +160,7 @@ function onHost(msg: ToWebview) {
       if (!state.planRunning) { hideTaskPrompt(); chat.addUser(msg.text, msg.attachments, true, msg.turnId); chat.showThinking(); }
       break;
     case "modelInUse":
-      chat.setRouteChip(msg.group);
+      chat.setRouteChip(msg.group, msg.label);
       renderActiveModel(msg.group, msg.label);
       break;
     case "usage":

@@ -249,3 +249,29 @@ button.map-result:hover { border-color: rgba(152,136,255,.28); background: rgba(
 
 /* One notes card per turn: a thin divider between reasoning segments. */
 .approach-sep { height: 1px; margin: 4px 0 4px 12px; background: rgba(152,136,255,.14); }
+
+/* ---- 0.16: compact chrome — one-line header, controls inside the composer ---- */
+body.kairo .titlebar { height: 38px; padding: 0 10px 0 12px; }
+body.kairo .brand { gap: 8px; }
+body.kairo .brandmark { width: 22px; height: 22px; border-radius: 7px; }
+body.kairo .brandmark svg { width: 13px; height: 13px; }
+body.kairo .brandline { display: flex; align-items: baseline; gap: 7px; min-width: 0; white-space: nowrap; overflow: hidden; }
+body.kairo .brandline .brandmeta { margin-top: 0; overflow: hidden; text-overflow: ellipsis; }
+body.kairo .titleactions { gap: 2px; }
+body.kairo .titleactions .iconbtn { width: 26px; height: 26px; }
+body.kairo .workspacebar { height: 30px; }
+body.kairo .composerbottom { gap: 6px; margin-top: 2px; }
+body.kairo .composercontrols { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap; }
+body.kairo .composercontrols .modes { padding: 2px; border-radius: 7px; }
+body.kairo .composercontrols .modebtn { height: 21px; padding: 0 7px; font-size: 8px; gap: 4px; }
+body.kairo .composercontrols .modebtn svg { width: 11px; height: 11px; }
+body.kairo .composercontrols .modelbtn { height: 25px; padding: 0 7px; gap: 5px; font-size: 8px; border-radius: 7px; }
+body.kairo .composercontrols .iconbtn { width: 25px; height: 25px; }
+body.kairo .composercontrols .iconbtn svg { width: 13px; height: 13px; }
+/* The model menu sits above the composer now, so it opens upward. */
+body.kairo .composercontrols .dropdown { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; }
+body.kairo .sendbtn { flex: none; align-self: flex-end; }
+/* The model that answered, in the answer's footer. */
+.msgmodel { font-size: 7px; color: #8fc9d8; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: .02em; }
+body.kairo .composercontrols #contextBtn { margin-right: 3px; }
+body.kairo .composer-wrap { padding-top: 8px; }

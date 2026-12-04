@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { peekStreamStart } from '../src/router/failover.js';
+import { peekStreamStart, isToolCallRejection, withToolCallCorrection, classifyProviderFailure } from '../src/router/failover.js';
 
 const enc = new TextEncoder();
 const sse = (events) => new Response(new ReadableStream({
@@ -56,7 +56,9 @@ async function withGateway(fn) {
       const body = JSON.parse(options.body);
       calls.push(body.model);
       if (body.model === 'particle-1:free') {
-        return behaviour.particle === 'hallucinate' ? sse([HALLUCINATED]) : sse([chunk('from particle'), chunk('', 'stop')]);
+        const corrected = (body.messages || []).some((m) => /Gateway note/.test(String(m.content)));
+        if (behaviour.particle === 'learns' && corrected) return sse([chunk('particle fixed itself'), chunk('', 'stop')]);
+        return behaviour.particle === 'ok' ? sse([chunk('from particle'), chunk('', 'stop')]) : sse([HALLUCINATED]);
       }
       return sse([chunk('from backup'), chunk('', 'stop'), 'data: [DONE]\n\n']);
     };
@@ -68,17 +70,34 @@ async function withGateway(fn) {
   }
 }
 
-test('an upstream stream that opens with an error fails over to the backup model', async () => {
+const TOOLS = [{ type: 'function', function: { name: 'read_file', parameters: { type: 'object', properties: {} } } }, { type: 'function', function: { name: 'search_files', parameters: { type: 'object', properties: {} } } }];
+
+test('rejected tool calls: the same model is told what was wrong and gets one more try', async () => {
+  await withGateway(async ({ executeGroupChat, calls, behaviour }) => {
+    behaviour.particle = 'learns';
+    const result = await executeGroupChat({
+      requestedModel: 'OPUS', stream: true, turnId: '55555555-5555-4555-8555-555555555555',
+      payload: { messages: [{ role: 'user', content: 'Plan the fix.' }], tools: TOOLS, tool_choice: 'auto', stream: true }
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.provider.id, 'kilo');
+    assert.deepEqual(calls, ['particle-1:free', 'particle-1:free']);
+    assert.equal(result.attempts[0].failureKind, 'tool_call_rejected');
+    assert.match(await new Response(result.response.body).text(), /particle fixed itself/);
+  });
+});
+
+test('a model that keeps inventing tools fails over to the backup model', async () => {
   await withGateway(async ({ executeGroupChat, calls }) => {
     const result = await executeGroupChat({
       requestedModel: 'OPUS', stream: true, turnId: '22222222-2222-4222-8222-222222222222',
-      payload: { messages: [{ role: 'user', content: 'Plan the fix.' }], stream: true }
+      payload: { messages: [{ role: 'user', content: 'Plan the fix.' }], tools: TOOLS, tool_choice: 'auto', stream: true }
     });
     assert.equal(result.ok, true);
     assert.equal(result.provider.id, 'openrouter');
-    assert.deepEqual(calls, ['particle-1:free', 'backup-model']);
-    assert.match(result.attempts[0].reason, /Stream error: all generated tool calls were hallucinated/);
-    assert.equal(result.attempts[0].failureKind, 'stream_error');
+    assert.deepEqual(calls, ['particle-1:free', 'particle-1:free', 'backup-model']);
+    assert.match(result.attempts[1].reason, /Stream error: all generated tool calls were hallucinated/);
+    assert.equal(result.attempts[1].failureKind, 'stream_error');
     const text = await new Response(result.response.body).text();
     assert.match(text, /from backup/);
   });
@@ -101,4 +120,17 @@ test('a stream that failed mid-way sends the retry of the same turn to the next 
     const other = await executeGroupChat({ requestedModel: 'OPUS', stream: true, turnId: '44444444-4444-4444-8444-444444444444', payload });
     assert.equal(other.provider.id, 'kilo');
   });
+});
+
+test('tool-call rejections are recognised and corrected without touching other errors', () => {
+  assert.equal(isToolCallRejection(HALLUCINATED.error.message), true);
+  assert.equal(isToolCallRejection('Tool "grep_search" not found in tools'), true);
+  assert.equal(isToolCallRejection('invalid function schema'), false);
+  assert.equal(isToolCallRejection('rate limit exceeded'), false);
+  assert.deepEqual(classifyProviderFailure(400, HALLUCINATED.error.message), { scope: 'model', kind: 'tool_call_rejected' });
+  assert.deepEqual(classifyProviderFailure(400, 'invalid function schema'), { scope: 'request', kind: 'invalid_request' });
+  const fixed = withToolCallCorrection({ messages: [{ role: 'user', content: 'hi' }], tools: TOOLS }, 'Stream error: all generated tool calls were hallucinated');
+  assert.equal(fixed.messages.length, 2);
+  assert.match(fixed.messages[1].content, /ONLY call these tools.*read_file, search_files/);
+  assert.match(fixed.messages[1].content, /rejected by the provider: all generated tool calls were hallucinated/);
 });

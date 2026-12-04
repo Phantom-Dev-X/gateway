@@ -113,7 +113,7 @@ export type UiHistEntry =
   | { kind: "restore"; text: string; undoCp?: string }
   /** Summary carried over from the previous (completed) task. */
   | { kind: "carryover"; title: string; summary: string }
-  | { kind: "assistant"; text: string; model?: string }
+  | { kind: "assistant"; text: string; model?: string; route?: string }
   | { kind: "thinking"; text: string; seconds?: number }
   | { kind: "error"; text: string; resumable?: boolean; stopped?: boolean }
   | { kind: "note"; text: string }

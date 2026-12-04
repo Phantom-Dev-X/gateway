@@ -125,6 +125,7 @@ export function classifyProviderFailure(status, error) {
   const text = String(error || '');
   if ([401, 403, 498].includes(status)) return { scope: 'endpoint', endpointScope: 'key', kind: 'auth' };
   if (isContextOverflowError(status, text)) return { scope: 'model', kind: 'context' };
+  if (isToolCallRejection(text)) return { scope: 'model', kind: 'tool_call_rejected' };
   const modelWideError = /(?:model|deployment).{0,80}(?:not found|unavailable|not available|overload|overloaded|disabled|no healthy|capacity|not supported|unsupported)|(?:no healthy|overloaded|out of capacity|not supported|unsupported).{0,80}(?:model|deployment)/i.test(text);
   if (modelWideError) {
     return { scope: 'model', kind: 'unavailable' };
@@ -200,6 +201,32 @@ export async function peekStreamStart(response) {
     cancel(reason) { return reader.cancel(reason); }
   });
   return { error: null, response: { ok: response.ok, status: response.status, headers: response.headers, body } };
+}
+
+/** Turn a stream that opens with an error event into a normal failure result. */
+async function checkStreamStart(result) {
+  if (!result.ok || !result.isStream) return result;
+  // HTTP 200 can still carry nothing but an error event: check before committing to it.
+  const peek = await peekStreamStart(result.response);
+  if (!peek.error) return { ...result, response: peek.response };
+  return { ...result, ok: false, status: 502, error: `Stream error: ${peek.error}`, streamError: true };
+}
+
+/** The provider rejected the reply because the model called tools that were not offered. */
+export function isToolCallRejection(text) {
+  return /hallucinat|strict_tools|unknown (?:tool|function)\b|(?:tool|function)\s+["'`]?[\w.-]*["'`]?\s*(?:is )?not (?:found|defined|provided|available) in (?:the )?(?:tools|request|tool list)/i.test(String(text || ''));
+}
+
+/** The same request plus a note telling the model its tool calls were invalid and which tools exist. */
+export function withToolCallCorrection(payload, error) {
+  const names = (payload.tools || []).map((t) => t?.function?.name || t?.name).filter(Boolean);
+  const note = {
+    role: 'user',
+    content: `[Gateway note — not written by the user] Your previous reply was rejected by the provider: ${String(error || 'it called tools that do not exist').replace(/^Stream error:\s*/i, '').slice(0, 300)}. ` +
+      `You may ONLY call these tools, with their exact names and JSON arguments: ${names.join(', ')}. ` +
+      'Do not invent tool names. If none of them fits, answer in plain text instead.'
+  };
+  return { ...payload, messages: [...(payload.messages || []), note] };
 }
 
 /**
@@ -353,27 +380,30 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
     }
 
     for (const keyRecord of eligibleKeys) {
-      const result = await invokeAdapter({
+      const call = (body) => invokeAdapter({
         provider,
         apiKey: keyRecord.apiKey,
         accountId: keyRecord.accountId,
         modelId: candidate.modelId,
-        payload: modelPayload,
+        payload: body,
         stream,
         options
       });
+      let result = await checkStreamStart(await call(modelPayload));
 
-      if (result.ok && result.isStream) {
-        // HTTP 200 can still carry nothing but an error event: check before committing to it.
-        const peek = await peekStreamStart(result.response);
-        if (peek.error) {
-          result.ok = false;
-          result.status = 502;
-          result.error = `Stream error: ${peek.error}`;
-          result.streamError = true;
-        } else {
-          result.response = peek.response;
-        }
+      // The provider threw away the model's reply because it called tools that don't exist.
+      // The model never learns that from a failover, so first give the same model one more try
+      // with a note naming the mistake and the real tools; only then move on to the next model.
+      if (!result.ok && isToolCallRejection(result.error) && Array.isArray(modelPayload.tools) && modelPayload.tools.length) {
+        attempts.push({
+          model: candidate.displayName,
+          provider: provider.name,
+          keyLabel: keyRecord.label,
+          status: result.status,
+          failureKind: 'tool_call_rejected',
+          reason: `${String(result.error || '').slice(0, 240)} (retried once with a correction)`
+        });
+        result = await checkStreamStart(await call(withToolCallCorrection(modelPayload, result.error)));
       }
 
       if (result.ok) {

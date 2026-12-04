@@ -5,7 +5,7 @@ import { toast } from "../core/toast";
 import { MODELS, modelLabel, GatewayModel } from "../../shared/models";
 import type { GatewayMode } from "../../shared/protocol";
 
-/** Build/Plan switch, model picker and the context line. */
+/** Build/Plan switch and model picker (in the composer). */
 export function initToolbar() {
   $("#modelOptions").innerHTML = MODELS.map((m) => `<button class="modelopt" data-model="${m.id}"><span class="modelsigil">${esc(m.sigil)}</span><span><strong>${esc(m.label)}</strong><small>${esc(m.blurb)}</small></span><span class="tick"></span></button>`).join("");
   $("#buildMode").addEventListener("click", () => chooseMode("build"));
@@ -36,8 +36,8 @@ export function renderMode(mode: GatewayMode) {
   state.mode = mode;
   $("#buildMode").classList.toggle("active", mode === "build");
   $("#planMode").classList.toggle("active", mode === "plan");
-  $("#modeContext").textContent = mode === "plan" ? "Plan mode · no files will be changed" : "Build mode · edits and commands follow your permissions";
-  $("#composerHint").textContent = mode === "plan" ? "Plan mode · read-only until you approve execution" : "Build mode · Enter to send · Shift + Enter for a new line";
+  $("#buildMode").title = "Build mode · edits and commands follow your permissions";
+  $("#planMode").title = "Plan mode · read-only, no files will be changed";
   ($("#promptInput") as HTMLTextAreaElement).placeholder = mode === "plan" ? "Describe what you want Kairo to plan…" : "Ask Kairo to build, explain or debug…";
 }
 
@@ -51,18 +51,19 @@ export function renderModel(model: GatewayModel) {
   });
 }
 
-/** Which model the gateway is actually using right now (shown in the context line). */
+/**
+ * Which model the gateway is actually using right now. Each answer names its model in its footer;
+ * the model picker's tooltip shows it too (there is no separate context line any more).
+ */
 export function renderActiveModel(group?: string, label?: string) {
-  const chip = $("#activeModel");
-  if (!group && !label) { chip.hidden = true; return; }
-  chip.hidden = false;
-  chip.textContent = `${group ? modelLabel(group).toUpperCase() : ""}${label ? ` · ${label}` : ""}`;
-  chip.title = `Handling this task: ${chip.textContent}`;
+  const btn = $("#modelButton");
+  if (!btn) return;
+  btn.title = group || label ? `Handling this task: ${group ? modelLabel(group).toUpperCase() : ""}${label ? ` · ${label}` : ""}` : "Choose the default model";
 }
 
 export function renderBusy(busy: boolean) {
   state.busy = busy;
-  $("#liveDot").classList.toggle("busy", busy);
+  $("#liveDot")?.classList.toggle("busy", busy);
   const btn = $("#sendButton");
   btn.classList.toggle("stop", busy);
   btn.title = busy ? "Stop" : "Send message";

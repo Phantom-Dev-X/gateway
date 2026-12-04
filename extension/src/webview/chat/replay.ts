@@ -24,7 +24,7 @@ export function replay(entries: UiHistEntry[], title = "EARLIER") {
       case "selfCheck": addSelfCheck(e.check, false); break;
       case "restore": addRestoreNote(e.text, e.undoCp, false); break;
       case "carryover": addCarryover(e.title, e.summary); break;
-      case "assistant": addAssistantStatic(e.text, e.model || "", false); break;
+      case "assistant": addAssistantStatic(e.text, e.model || "", false, e.route || ""); break;
       case "thinking": turnNotes = addNotesStatic(e.text, e.seconds, turnNotes); break;
       case "tool": addToolStatic(e.name, e.ok, e.args); break;
       case "note": addNote(e.text, false); break;
