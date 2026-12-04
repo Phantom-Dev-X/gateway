@@ -75,3 +75,9 @@ export function historySettings(): HistorySettings {
 
 /** Refresh the saved workspace map quietly when the project structure changes. */
 export const mapAutoRefresh = (): boolean => cfg().get<boolean>("workspaceMap.autoRefresh", true);
+
+/** Optional prices (USD per million tokens) keyed by part of a model name, for the chat's cost line. */
+export const usagePrices = (): Record<string, { input: number; output: number; cacheRead?: number; cacheWrite?: number }> => {
+  const v = cfg().get<Record<string, any>>("usage.prices", {});
+  return v && typeof v === "object" ? v : {};
+};

@@ -12,6 +12,8 @@ import type { ChangeGroupView, DiffRowView, ToWebview } from "../../shared/proto
 
 let scope: "chat" | "workspace" = "chat";
 let groups: ChangeGroupView[] = [];
+/** Show only requests with changes you haven't looked at yet. */
+let onlyUnreviewed = false;
 let currentDiff: { ids: string[]; path: string; title: string } | null = null;
 
 const KIND: Record<ChangeGroupView["kind"], { chip: string; who: string }> = {
@@ -35,25 +37,29 @@ export function renderFiles() {
 
 export function onChanges(msg: Extract<ToWebview, { type: "changes" }>) {
   scope = msg.scope;
-  groups = msg.groups;
+  const unreviewed = msg.groups.filter((g) => !g.reviewed);
+  if (onlyUnreviewed && !unreviewed.length) onlyUnreviewed = false;
+  groups = onlyUnreviewed ? unreviewed : msg.groups;
   const files = new Set(groups.flatMap((g) => g.files.map((f) => f.path)));
   const aiFiles = new Set(groups.filter((g) => g.kind === "ai").flatMap((g) => g.files.map((f) => f.path)));
   $("#filesMeta").textContent = `${files.size} FILE${files.size === 1 ? "" : "S"}`;
   if (scope === "chat") $("#fileCountLabel").textContent = aiFiles.size ? `${aiFiles.size} changed file${aiFiles.size === 1 ? "" : "s"}` : "Files & diffs";
-  const tabs = `<div class="scope-tabs"><button class="${scope === "chat" ? "active" : ""}" data-scope="chat">This chat</button><button class="${scope === "workspace" ? "active" : ""}" data-scope="workspace">Whole workspace</button></div>`;
+  const unreviewedFiles = unreviewed.reduce((n, g) => n + g.files.filter((f) => !f.reviewed).length, 0);
+  const tabs = `<div class="scope-tabs"><button class="${scope === "chat" ? "active" : ""}" data-scope="chat">This chat</button><button class="${scope === "workspace" ? "active" : ""}" data-scope="workspace">Whole workspace</button></div>` +
+    (msg.groups.length ? `<div class="filter-chips"><button class="${onlyUnreviewed ? "" : "active"}" data-review-filter="all">All<span>${msg.groups.length}</span></button><button class="${onlyUnreviewed ? "active" : ""}" data-review-filter="unreviewed"${unreviewed.length ? "" : " disabled"}>Unreviewed<span>${unreviewedFiles}</span></button>${unreviewed.length ? `<button class="chip-action" data-review-all title="Mark every listed Kairo change as reviewed">Mark all reviewed</button>` : ""}</div>` : "");
   const body = $("#filesBody");
   if (!groups.length) {
     body.innerHTML = tabs + `<div class="empty-state"><strong>No recorded changes${scope === "chat" ? " in this chat" : ""}</strong>${scope === "chat" ? "Files Kairo edits appear here, grouped by the request that caused them." : "Kairo records its own edits, your saves and files created by commands."}</div>` + footerNote(msg.stats);
     return;
   }
   body.innerHTML = tabs +
-    `<div class="file-summary"><strong>${scope === "chat" ? "Changes grouped by request" : "Workspace change history"}</strong><span>Click a file for its diff</span></div>` +
+    `<div class="file-summary"><strong>${onlyUnreviewed ? "Changes you haven't reviewed" : scope === "chat" ? "Changes grouped by request" : "Workspace change history"}</strong><span>Opening a diff marks it reviewed</span></div>` +
     groups.map((g, i) => {
       const k = KIND[g.kind];
       const revertable = g.kind === "ai" || g.kind === "human";
       return `<section class="change-group kind-${g.kind}"><div class="change-group-head"><span class="change-group-number">${pad2(i + 1)}</span><div><strong>${esc(g.kind === "ai" ? `“${g.title.replace(/\s+/g, " ").slice(0, 110)}”` : g.title)}</strong><small>${k.chip} · ${esc(when(g.start))}${g.end - g.start > 60000 ? `–${esc(when(g.end))}` : ""}</small></div>` +
-        `<span class="change-group-count">${g.files.length} file${g.files.length === 1 ? "" : "s"}</span>${revertable ? `<button class="turn-btn" data-revert-group="${i}" title="Revert these changes">${ICON.rewind}<span>Revert</span></button>` : ""}</div>` +
-        `<div class="change-group-files">${g.files.map((f, j) => `<div class="fileitem" data-group="${i}" data-file="${j}"><div class="fileicon">${ICON.file}</div><div class="fileinfo"><strong>${esc(f.path)}</strong><small>${f.created ? "Created" : f.deleted ? "Deleted" : "Modified"} · ${k.who}${f.ids.length > 1 ? ` · ${f.ids.length} changes` : ""}</small></div><div class="filestats"><span class="plus">+${f.added}</span> <span class="minus">−${f.removed}</span></div></div>`).join("")}</div></section>`;
+        `<span class="change-group-count">${g.files.length} file${g.files.length === 1 ? "" : "s"}</span>${g.reviewed ? "" : `<button class="turn-btn" data-review-group="${i}" title="Mark this request's changes as reviewed" aria-label="Mark reviewed">${ICON.check}</button>`}${revertable ? `<button class="turn-btn" data-revert-group="${i}" title="Revert these changes">${ICON.rewind}<span>Revert</span></button>` : ""}</div>` +
+        `<div class="change-group-files">${g.files.map((f, j) => `<div class="fileitem${f.reviewed ? "" : " unreviewed"}" data-group="${i}" data-file="${j}" title="${f.reviewed ? "" : "Not reviewed yet"}"><div class="fileicon">${ICON.file}</div><div class="fileinfo"><strong>${esc(f.path)}</strong><small>${f.created ? "Created" : f.deleted ? "Deleted" : "Modified"} · ${k.who}${f.ids.length > 1 ? ` · ${f.ids.length} changes` : ""}</small></div><div class="filestats"><span class="plus">+${f.added}</span> <span class="minus">−${f.removed}</span></div></div>`).join("")}</div></section>`;
     }).join("") + footerNote(msg.stats);
 }
 
@@ -102,6 +108,19 @@ export function initFiles() {
     const tab = t.closest<HTMLElement>("[data-scope]");
     if (tab) { scope = tab.dataset.scope === "workspace" ? "workspace" : "chat"; renderFiles(); return; }
     if (t.closest("[data-clear-undo]")) { send({ type: "clearUndoHistory" }); return; }
+    const rf = t.closest<HTMLElement>("[data-review-filter]");
+    if (rf) { onlyUnreviewed = rf.dataset.reviewFilter === "unreviewed"; renderFiles(); return; }
+    if (t.closest("[data-review-all]")) {
+      send({ type: "markReviewed", ids: groups.filter((g) => !g.reviewed).flatMap((g) => g.files.flatMap((f) => f.ids)), scope });
+      return;
+    }
+    const rv = t.closest<HTMLElement>("[data-review-group]");
+    if (rv) {
+      e.stopPropagation();
+      const g = groups[Number(rv.dataset.reviewGroup)];
+      if (g) send({ type: "markReviewed", ids: g.files.flatMap((f) => f.ids), scope });
+      return;
+    }
     const rg = t.closest<HTMLElement>("[data-revert-group]");
     if (rg) {
       e.stopPropagation();

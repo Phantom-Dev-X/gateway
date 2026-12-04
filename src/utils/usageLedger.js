@@ -237,7 +237,32 @@ export function usageSummary({ keys = [], providers = [], groups = {}, now = Dat
     };
   });
 
-  return { date: today(now), providers: providersOut, tiers, updatedAt: now };
+  // Whole-gateway totals and the busiest models today (what was used — never a guess at what is left).
+  const totals = { prompt: 0, completion: 0, total: 0, requests: 0, estimated: 0 };
+  const modelUse = new Map();
+  const providerUse = new Map();
+  const keyLabel = Object.fromEntries(keys.map((k) => [`${k.providerId}|${k.id}`, k.label || '']));
+  for (const [id, bucket] of Object.entries(day)) {
+    totals.prompt += bucket.prompt || 0; totals.completion += bucket.completion || 0; totals.total += bucket.total || 0;
+    totals.requests += bucket.requests || 0; totals.estimated += bucket.estimated || 0;
+    const [providerId, keyId = ''] = id.split('|');
+    const pu = providerUse.get(providerId) || { id: providerId, name: providerName[providerId] || providerId, total: 0, requests: 0, keys: [] };
+    pu.total += bucket.total || 0; pu.requests += bucket.requests || 0;
+    pu.keys.push({ keyId, label: keyLabel[id] || '', removed: !(id in keyLabel), prompt: bucket.prompt || 0, completion: bucket.completion || 0, total: bucket.total || 0, requests: bucket.requests || 0, estimated: bucket.estimated || 0 });
+    providerUse.set(providerId, pu);
+    for (const [modelId, tokens] of Object.entries(bucket.models || {})) {
+      const k = `${providerId}|${modelId}`;
+      const m = modelUse.get(k) || { providerId, provider: providerName[providerId] || providerId, modelId, tokens: 0 };
+      m.tokens += tokens;
+      modelUse.set(k, m);
+    }
+  }
+  const models = [...modelUse.values()].sort((a, b) => b.tokens - a.tokens).slice(0, 15);
+
+  // Every provider/key that was called today, including keys removed since (the per-key rows above only cover current keys).
+  const usedBy = [...providerUse.values()].sort((a, b) => b.total - a.total);
+
+  return { date: today(now), totals, models, usedBy, providers: providersOut, tiers, updatedAt: now };
 }
 
 /** Rough token estimate for text when a provider sends no usage (≈4 characters per token). */

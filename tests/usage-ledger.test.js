@@ -83,3 +83,18 @@ test('budgets validate input and persist', () => {
   ledger.flushUsage();
   assert.ok(fs.existsSync(path.join(process.env.GATEWAY_DATA_DIR, 'usage.json')));
 });
+
+test('dashboard totals: whole-day usage, top models and every key used (even removed keys)', () => {
+  ledger._resetUsageForTests();
+  const now = Date.now();
+  ledger.recordUsage({ providerId: 'gemini', keyId: 'g1', modelId: 'flash', prompt: 1000, completion: 200, now });
+  ledger.recordUsage({ providerId: 'groq', keyId: 'q1', modelId: 'qwen', prompt: 3000, completion: 100, now });
+  ledger.recordUsage({ providerId: 'groq', keyId: 'gone', modelId: 'qwen', prompt: 100, completion: 10, estimated: true, now });
+  const s = ledger.usageSummary({ keys, providers, groups, now });
+  assert.deepEqual(s.totals, { prompt: 4100, completion: 310, total: 4410, requests: 3, estimated: 110 });
+  assert.deepEqual(s.models.map(m => [m.provider, m.modelId, m.tokens]), [['Groq', 'qwen', 3210], ['Google Gemini', 'flash', 1200]]);
+  const groq = s.usedBy.find(p => p.id === 'groq');
+  assert.equal(groq.total, 3210); assert.equal(groq.requests, 2);
+  assert.deepEqual(groq.keys.map(k => [k.keyId, k.label, k.removed]).sort(), [['gone', '', true], ['q1', 'groq', false]]);
+  assert.equal(s.usedBy[0].id, 'groq', 'busiest provider first');
+});

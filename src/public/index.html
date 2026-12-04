@@ -26,6 +26,7 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="keys">API Keys</button>
       <button class="tab" data-tab="groups">Intelligence Groups</button>
+      <button class="tab" data-tab="usage">Usage</button>
       <button class="tab" data-tab="connect">Connect Clients</button>
     </nav>
 
@@ -144,6 +145,25 @@
           <button class="btn btn-ghost btn-sm" id="reset-groups-btn">Reset Default Chains</button>
         </div>
         <div id="groups-grid" class="groups-grid"></div>
+      </section>
+
+      <!-- TAB: USAGE -->
+      <section id="tab-usage" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Tokens used today</h2>
+              <p class="muted">Counted by the gateway from each provider's reply. Calls without reported usage are estimated from text length (≈). Remaining quota isn't shown — most providers don't report it reliably.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="refresh-usage-btn">Refresh</button>
+          </div>
+          <div id="usage-totals" class="usage-totals"></div>
+        </div>
+        <div class="usage-grid">
+          <div class="card"><h3>By intelligence group</h3><div id="usage-tiers"></div></div>
+          <div class="card"><h3>Top models</h3><div id="usage-models"></div></div>
+        </div>
+        <div class="card"><h3>By provider &amp; key</h3><div id="usage-providers"></div></div>
       </section>
 
       <!-- TAB 3: CONNECT CLIENTS -->

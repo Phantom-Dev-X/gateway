@@ -3,19 +3,8 @@ import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoni
 
 /** Where the gateway sent a request: model group plus a readable "Provider / model" label. */
 export interface GatewayRoute { group: string; label: string }
-export interface TokenUsage { prompt: number; completion: number; total: number }
-
-/** Remaining quota as reported by the gateway's GET /api/usage (see src/utils/usageLedger.js). */
-export interface UsageReport {
-  date: string;
-  updatedAt: number;
-  providers: {
-    id: string; name: string; budget: number | null;
-    keys: { keyId: string; label: string; status: string; usedToday: { total: number; requests: number; estimatedTokens: number }; remainingToday: number | null; limitToday: number | null; source: string; perMinute: { remaining: number | null; limit: number | null; resetAt: number | null } | null }[];
-    totals: { usedToday: number; requestsToday: number; remainingToday: number | null; keysCounted: number; keysTotal: number; source: string; perMinute: { remaining: number; limit: number | null } | null };
-  }[];
-  tiers: { group: string; providers: string[]; usedToday: number; remainingToday: number | null; providersCounted: number; providersTotal: number }[];
-}
+/** Tokens of one response. Cache counts and cost only when the provider reports them. */
+export interface TokenUsage { prompt: number; completion: number; total: number; cacheRead?: number; cacheWrite?: number; cost?: number }
 
 /** "*[BUILD | SONNET -> Groq / qwen3]*" → { group: "SONNET", label: "Groq / qwen3" } */
 export function parseGatewayRoute(tag: string): GatewayRoute | undefined {
@@ -23,11 +12,25 @@ export function parseGatewayRoute(tag: string): GatewayRoute | undefined {
   return m ? { group: m[1], label: m[2].trim() } : undefined;
 }
 
-function readUsage(u: any): TokenUsage | undefined {
-  const prompt = Number(u.prompt_tokens ?? u.input_tokens ?? 0) || 0;
-  const completion = Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0;
-  const total = Number(u.total_tokens ?? prompt + completion) || 0;
-  return total ? { prompt, completion, total } : undefined;
+export function readUsage(u: any): TokenUsage | undefined {
+  if (!u || typeof u !== "object") return undefined;
+  const num = (...vals: unknown[]) => { for (const v of vals) { const n = Number(v); if (v !== undefined && v !== null && Number.isFinite(n)) return n; } return 0; };
+  // OpenAI/OpenRouter: prompt_tokens_details.cached_tokens; Anthropic: cache_read/creation_input_tokens; DeepSeek: prompt_cache_hit_tokens.
+  const cacheRead = num(u.prompt_tokens_details?.cached_tokens, u.cache_read_input_tokens, u.prompt_cache_hit_tokens, u.input_tokens_details?.cached_tokens);
+  const cacheWrite = num(u.cache_creation_input_tokens, u.prompt_tokens_details?.cache_write_tokens);
+  // `prompt` always counts every input token. Anthropic's input_tokens leaves the cached ones out.
+  const anthropicShape = u.prompt_tokens === undefined && u.input_tokens !== undefined && (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined);
+  const prompt = num(u.prompt_tokens, u.input_tokens) + (anthropicShape ? num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens) : 0);
+  const completion = num(u.completion_tokens, u.output_tokens);
+  const total = (anthropicShape ? 0 : num(u.total_tokens)) || prompt + completion;
+  if (!total) return undefined;
+  const out: TokenUsage = { prompt, completion, total };
+  if (cacheRead) out.cacheRead = cacheRead;
+  if (cacheWrite) out.cacheWrite = cacheWrite;
+  // OpenRouter reports the charged amount in USD (usage accounting).
+  const cost = typeof u.cost === "number" ? u.cost : typeof u.total_cost === "number" ? u.total_cost : undefined;
+  if (cost !== undefined && Number.isFinite(cost) && cost >= 0) out.cost = cost;
+  return out;
 }
 
 export class GatewayChatError extends Error {
@@ -281,18 +284,8 @@ export class GatewayClient {
     return {
       text,
       model: res.headers.get("x-gateway-model") || route?.label,
-      usage: u ? { prompt: Number(u.prompt_tokens) || 0, completion: Number(u.completion_tokens) || 0, total: Number(u.total_tokens) || 0 } : undefined,
+      usage: readUsage(u),
     };
-  }
-
-  /** Tokens used and remaining per provider and tier today. Null when the gateway is older or offline. */
-  async usageReport(signal?: AbortSignal): Promise<UsageReport | null> {
-    try {
-      const res = await fetch(`${this.baseUrl}/api/usage`, { signal, headers: { Accept: "application/json" } });
-      if (!res.ok) return null;
-      const data = await res.json() as UsageReport;
-      return Array.isArray(data?.providers) ? data : null;
-    } catch { return null; }
   }
 
   async completeTurn(turnId: string): Promise<void> {

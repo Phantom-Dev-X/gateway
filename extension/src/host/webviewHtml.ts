@@ -47,10 +47,11 @@ export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     <div class="contextline"><span class="live-dot" id="liveDot"></span><span id="modeContext">Plan mode · no files will be changed</span><span class="spacer"></span><span class="activemodel" id="activeModel" hidden></span><button id="newSessionBtn">New session</button></div>
     <div class="content">
       <section class="view active" id="chatView" aria-label="Chat conversation">
+        <div class="taskhead" id="taskHead" hidden></div>
         <div class="conversation" id="conversation"></div>
         <div class="composer-wrap" id="composerWrap">
           <div class="attach-row" id="attachRow" hidden></div>
-          <div class="quicktools"><button id="attachBtn" title="Attach a file or image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m9 12.5 6.7-6.7a3 3 0 0 1 4.2 4.2l-8.5 8.5a5 5 0 0 1-7.1-7.1l8.5-8.5"/></svg>Attach</button><button id="contextBtn" title="Attach the active editor file or selection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>Context</button><span class="spacer"></span><button class="usage" id="usageLabel" hidden title="Token usage"></button></div>
+          <div class="quicktools"><button id="attachBtn" title="Attach a file or image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m9 12.5 6.7-6.7a3 3 0 0 1 4.2 4.2l-8.5 8.5a5 5 0 0 1-7.1-7.1l8.5-8.5"/></svg>Attach</button><button id="contextBtn" title="Attach the active editor file or selection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>Context</button><span class="spacer"></span></div>
           <div class="composer"><textarea id="promptInput" placeholder="Ask Kairo to plan, build, explain or debug…" aria-label="Message Kairo"></textarea><div class="composerbottom"><span class="composerhint" id="composerHint">Enter to send · Shift + Enter for a new line</span><button class="sendbtn" id="sendButton" title="Send message" aria-label="Send message"><svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 14-7-5 14-2-6-7-1Z"/><path d="m12 13 7-8"/></svg><svg class="stop-icon" viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg></button></div></div>
           <div class="drop-overlay" id="dropOverlay" hidden><span>Drop files to attach</span></div>
         </div>
@@ -87,9 +88,9 @@ export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
       </section>
 
       <section class="view" id="usageView" aria-label="Token usage">
-        <div class="viewhead"><button class="backbtn" data-back="chatView" aria-label="Back to chat">${back}</button><span class="viewtitle">Token usage</span><span class="viewmeta">TODAY</span></div>
+        <div class="viewhead"><button class="backbtn" data-back="chatView" aria-label="Back to chat">${back}</button><span class="viewtitle">Token usage</span><span class="viewmeta">THIS CHAT</span></div>
         <div class="viewbody" id="usageBody"></div>
-        <div class="viewfooter"><small>From the gateway's usage ledger</small><button class="btn" id="usageRefreshBtn">Refresh</button></div>
+        <div class="viewfooter"><small>Saved with this chat</small><button class="btn" data-back="chatView">Back to chat</button></div>
       </section>
 
       <section class="view" id="historyView" aria-label="Task history">

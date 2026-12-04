@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -168,6 +168,21 @@
           "default": 300,
           "minimum": 20,
           "description": "Disk budget for stored file versions. When exceeded, the oldest restore points are sealed first."
+        },
+        "kairo.usage.prices": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "input": { "type": "number", "description": "USD per 1M input (prompt) tokens" },
+              "output": { "type": "number", "description": "USD per 1M output tokens" },
+              "cacheRead": { "type": "number", "description": "USD per 1M cached input tokens (defaults to the input price)" },
+              "cacheWrite": { "type": "number", "description": "USD per 1M cache-write tokens (defaults to the input price)" }
+            },
+            "required": ["input", "output"]
+          },
+          "markdownDescription": "Optional prices for estimating cost when the provider doesn't report it. Keys are matched (case-insensitively) against the model label shown in chat, e.g. `{\"deepseek-chat\": {\"input\": 0.27, \"output\": 1.1}}`. Prices are USD per **1M tokens**. Providers that report cost (like OpenRouter) always win. Free models need no entry."
         },
         "kairo.archive.keepRequests": {
           "type": "number",

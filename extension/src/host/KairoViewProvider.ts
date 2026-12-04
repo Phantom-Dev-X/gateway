@@ -4,8 +4,9 @@ import { randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { HistoryService } from "./history";
 import { WorkspaceMapService } from "./workspaceMap";
-import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, rewindLength, turnViews, RewindPoint } from "./turns";
-import type { ChatMessage, RewindMode } from "../shared/protocol";
+import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, markInterrupted, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
+import { addToChat, addToTurn, emptyTurnUsage, priceUsage } from "./usage";
+import type { ChatMessage, ChatSummary, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
 import { GatewayClient } from "../gateway/client";
 import { AgentLoop } from "../agent/loop";
@@ -75,7 +76,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       getPermissions: config.permissions,
       getVisionProvider: config.visionProvider,
       getContextNotes: () => this.contextNotes(),
+      changesDuringTurn: async () => {
+        const turn = this.openTurn;
+        if (!turn?.cpBefore || !this.history) return [];
+        await this.history.settle();
+        return this.history.changes.changedSince(turn.cpBefore).map((r) => ({ path: r.path, source: r.source }));
+      },
     });
+    this.recoverInterrupted();
     this.initHistory(storageUri);
     this.initMap(storageUri);
     const current = this.chats.current();
@@ -155,7 +163,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private sendChatState() {
     const current = this.chats.current();
     this.post({ type: "chatLoaded", id: current.id, entries: current.entries, turns: this.turnViews(current), usage: current.usage || emptyUsage(), askTaskComplete: config.historySettings().askTaskComplete });
-    this.post({ type: "chatList", chats: this.chats.list(), activeId: current.id });
+    this.postChatList();
   }
 
   /* ---------------- change history, turns, rewind ---------------- */
@@ -194,6 +202,48 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const ok = await vscode.window.showWarningMessage("Forget the saved workspace map? New chats will no longer use it until you analyze the workspace again.", { modal: true }, "Forget map");
     if (ok === "Forget map") await this.map.forget();
   }
+
+  /** Requests cut off by a VS Code reload: mark them interrupted and offer Continue. */
+  private recoverInterrupted() {
+    let changed = false;
+    for (const chat of this.chats.all()) {
+      const cut = markInterrupted(chat.turns);
+      if (!cut.length) continue;
+      changed = true;
+      chat.entries.push({ kind: "error", text: "This request was interrupted (VS Code closed or reloaded before it finished).", resumable: true });
+    }
+    if (changed) this.saveChats();
+  }
+
+  /** Task history rows: the saved chats with their state, size, tokens and changed files. */
+  private chatSummaries(): ChatSummary[] {
+    const current = this.chats.current().id;
+    const filesByChat = new Map<string, Set<string>>();
+    if (this.history) {
+      for (const r of this.history.changes.list({ source: "ai", limit: 20000 })) {
+        if (!r.chatId) continue;
+        let set = filesByChat.get(r.chatId);
+        if (!set) filesByChat.set(r.chatId, (set = new Set()));
+        set.add(r.path);
+      }
+    }
+    return this.chats.list().map((c) => {
+      const chat = this.chats.get(c.id)!;
+      const live = c.id === current ? { running: this.loop.isBusy || !!this.openTurn, waiting: this.loop.awaitingPlanDecision || this.loop.hasPausedStage } : undefined;
+      const last = chat.turns?.at(-1);
+      return {
+        ...c,
+        status: taskStatus(chat, live),
+        requests: last?.n ?? chat.archivedTurns ?? 0,
+        files: filesByChat.get(c.id)?.size || 0,
+        tokens: chat.usage?.total || 0,
+        ...(chat.usage?.cost !== undefined ? { cost: chat.usage.cost } : {}),
+        ...(last ? { lastRequest: last.text.replace(/\s+/g, " ").slice(0, 100) } : {}),
+      };
+    });
+  }
+
+  private postChatList() { this.post({ type: "chatList", chats: this.chatSummaries(), activeId: this.chats.current().id }); }
 
   private absLen(chat: SavedChat = this.chats.current()) { return (chat.archivedCount || 0) + this.loop.historyLength; }
 
@@ -244,7 +294,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.loop.normalizeHistory();
     try { await this.maybeArchive(chat); } catch (err) { console.error("Kairo archive:", err); }
     const turns = (chat.turns ||= []);
-    const turn: TurnInfo = { id: randomUUID(), n: (turns.at(-1)?.n ?? chat.archivedTurns ?? 0) + 1, text: text.slice(0, 2000), kind, ts: Date.now(), histStart: this.absLen(chat) };
+    const turn: TurnInfo = { id: randomUUID(), n: (turns.at(-1)?.n ?? chat.archivedTurns ?? 0) + 1, text: text.slice(0, 2000), kind, ts: Date.now(), histStart: this.absLen(chat), usage: emptyTurnUsage() };
     if (this.history) {
       try {
         await this.history.ready;
@@ -255,11 +305,12 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     }
     turns.push(turn);
     this.openTurn = turn;
+    this.postChatList();
     return turn;
   }
 
   /** chatEnd of the open request: record the "after" restore point and tell the webview. */
-  private async finishTurn(error?: string) {
+  private async finishTurn(error?: string, stopped = false) {
     const turn = this.openTurn;
     if (!turn) return;
     this.openTurn = null;
@@ -268,6 +319,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     turn.histEnd = this.absLen(chat);
     turn.endTs = Date.now();
     turn.failed = !!error;
+    if (stopped) turn.stopped = true;
     if (this.history) {
       try {
         await this.history.settle();
@@ -280,8 +332,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
     this.saveChats();
     const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !this.loop.awaitingPlanDecision;
-    this.post({ type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete });
+    this.post({ type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete: askComplete && !stopped, ...(turn.usage?.requests ? { usage: turn.usage } : {}) });
     this.postTurns();
+    this.postChatList();
     if (++this.turnsSincePrune >= 10) { this.turnsSincePrune = 0; void this.prune(); }
   }
 
@@ -437,6 +490,31 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const view = await this.history.changes.sideBySide(ids, rel);
     const added = view.rows.filter((r) => r.right?.added).length, removed = view.rows.filter((r) => r.left?.removed).length;
     this.post({ type: "diff", path: rel, title, ids, ...view, missing: view.missing || !recs.length, added, removed });
+    // Looking at a diff counts as reviewing those changes.
+    if (recs.length && !view.missing) this.history.changes.markReviewed(ids);
+  }
+
+  /**
+   * Continue the last request after it failed, was stopped, or was cut off by a reload. Runs as a
+   * new request (its own rewind point) that picks up the same conversation.
+   */
+  private async resumeTurn() {
+    if (this.loop.awaitingPlanDecision) { this.post({ type: "toast", text: "Answer the plan question first" }); return; }
+    if (this.loop.hasPausedStage) { this.post({ type: "toast", text: "Use Resume on the paused plan" }); return; }
+    if (this.loop.isBusy || this.openTurn || this.starting) { this.post({ type: "toast", text: "Kairo is still working" }); return; }
+    if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "toast", text: "Open a workspace folder first" }); return; }
+    const chat = this.chats.current();
+    const last = (chat.turns || []).filter((t) => t.kind !== "plan").at(-1);
+    if (!last) { this.post({ type: "toast", text: "Nothing to continue" }); return; }
+    this.loop.normalizeHistory();
+    // Interrupted before anything was saved (VS Code closed mid-request): send the request again.
+    const nothingSaved = this.absLen(chat) <= last.histStart;
+    const original = last.kind === "resume" ? last.text.replace(/^Continue: /, "") : last.text;
+    this.starting = true;
+    let turn: TurnInfo;
+    try { turn = await this.beginTurn("resume", `Continue: ${original}`); } finally { this.starting = false; }
+    this.post({ type: "resumeStart", turnId: turn.id, text: original.replace(/\s+/g, " ").slice(0, 140) });
+    void this.loop.send(nothingSaved ? original : "", [], this.model, { turnId: turn.id, resume: true });
   }
 
   /** "Task done": mark this chat complete and continue in a new chat that carries a summary. */
@@ -458,12 +536,6 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     void this.prune();
   }
 
-  private async sendUsage() {
-    const chat = this.chats.current();
-    const report = await this.gateway.usageReport();
-    this.post({ type: "usageReport", report, chat: chat.usage || emptyUsage(), gatewayUrl: this.gateway.url });
-  }
-
   private async refreshStatus() {
     const ok = await this.gateway.health();
     this.post({ type: "health", ok });
@@ -478,13 +550,16 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       const snapshot = this.loop.conversationSnapshot();
       this.chats.setConversation(this.chats.current().id, snapshot.messages, snapshot.imageRefs);
       this.saveChats();
-      if (this.openTurn) void this.finishTurn(msg.error);
+      if (this.openTurn) void this.finishTurn(msg.error, !!msg.stopped);
     } else if (msg.type === "usage") {
+      msg = priceUsage(msg, config.usagePrices());
       const chat = this.chats.current();
-      const u = (chat.usage ||= emptyUsage());
-      u.prompt += msg.prompt; u.completion += msg.completion; u.total += msg.total; u.requests++;
-      if (msg.estimated) u.estimated += msg.total;
+      addToChat((chat.usage ||= emptyUsage()), msg);
+      if (this.openTurn) addToTurn((this.openTurn.usage ||= emptyTurnUsage()), msg);
       if (msg.contextWindow) this.lastContextWindow = msg.contextWindow;
+      void this.view?.webview.postMessage(msg);
+      void this.view?.webview.postMessage({ type: "chatUsage", usage: chat.usage } satisfies ToWebview);
+      return;
     }
     void this.view?.webview.postMessage(msg);
   }
@@ -562,10 +637,17 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         break;
       }
       case "taskComplete": await this.completeTask(); break;
-      case "getUsage": await this.sendUsage(); break;
+      case "resumeTurn": await this.resumeTurn(); break;
+      case "markReviewed": {
+        if (!this.history || !Array.isArray(msg.ids)) break;
+        const n = this.history.changes.markReviewed(msg.ids.map(String));
+        if (n) this.post({ type: "toast", text: `Marked ${n} change${n === 1 ? "" : "s"} reviewed` });
+        await this.sendChanges(msg.scope === "workspace" ? "workspace" : "chat");
+        break;
+      }
       case "stop": this.loop.stop(); break;
       case "newChat": this.newChat(); break;
-      case "listChats": this.post({ type: "chatList", chats: this.chats.list(), activeId: this.chats.current().id }); break;
+      case "listChats": this.postChatList(); break;
       case "openChat": {
         if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Resume or discuss the paused plan before switching tasks; its undo checkpoint lives only in this session."); break; }
         if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current task before switching."); break; }

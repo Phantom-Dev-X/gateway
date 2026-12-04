@@ -3,8 +3,8 @@ import { ICON } from "../core/icons";
 import { record, state, flushPersist } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
-import { showView } from "../core/views";
-import type { RewindMode } from "../../shared/protocol";
+import type { RewindMode, TurnUsage } from "../../shared/protocol";
+import { turnUsageText } from "../views/usage";
 import { append, conv } from "./conversation";
 
 /**
@@ -77,9 +77,15 @@ export function refreshTurnControls() {
 }
 
 /** End of a request: changed-file count (opens Files) and "Restore to here". */
-export function addTurnFooter(turnId: string, files: number, doRecord = true) {
+export function addTurnFooter(turnId: string, files: number, doRecord = true, usage?: TurnUsage) {
   const row = el("div", "turn-footer");
   row.dataset.turnFooter = turnId;
+  const used = turnUsageText(usage);
+  if (used) {
+    const u = el("span", "turn-usage", esc(used));
+    u.title = `${usage!.requests} model call${usage!.requests === 1 ? "" : "s"} in this request${usage!.cacheRead ? ` · cache reads ${usage!.cacheRead.toLocaleString()}` : ""}${usage!.estimated ? " · partly estimated" : ""}`;
+    row.appendChild(u);
+  }
   if (files) {
     const f = el("button", "turn-btn", `${ICON.file}<span>${files} file${files === 1 ? "" : "s"} changed</span>`);
     f.type = "button";
@@ -90,7 +96,7 @@ export function addTurnFooter(turnId: string, files: number, doRecord = true) {
   r.hidden = !state.turns.has(turnId);
   row.appendChild(r);
   append(row);
-  if (doRecord) record({ kind: "turnEnd", turnId, files });
+  if (doRecord) record({ kind: "turnEnd", turnId, files, ...(usage ? { usage } : {}) });
 }
 
 let taskPrompt: HTMLElement | null = null;
@@ -133,5 +139,3 @@ export function addCarryover(title: string, summary: string) {
   $(".approach-head", card).addEventListener("click", () => card.classList.toggle("collapsed"));
   append(card);
 }
-
-export function openUsage() { send({ type: "getUsage" }); showView("usageView"); }

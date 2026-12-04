@@ -1,74 +1,120 @@
 import { $, esc } from "../core/dom";
 import { state } from "../core/state";
-import { send } from "../core/vscode";
+import { showView } from "../core/views";
 import { modelLabel } from "../../shared/models";
-import type { ToWebview } from "../../shared/protocol";
-
-/** The ledger reports per-key usage as {total,…} and provider/tier sums as plain numbers. */
-const used = (v: any): number => (typeof v === "number" ? v : Number(v?.total) || 0);
+import type { TurnUsage } from "../../shared/protocol";
 
 /**
- * Token usage: the last response (with how full the model's context is), this chat's total, and
- * what is left today per tier and per provider (summed over keys), from the gateway's ledger.
+ * Token usage of the open chat, Roo-style: a compact header above the conversation (input ↑,
+ * output ↓, cache, cost when known, context window bar) that expands into details, and a
+ * Token usage view with the breakdown per request and per model. Numbers are what the provider
+ * reported; responses without a usage report are estimated from their text and marked as such.
  */
 
-const fmt = (n: number | null | undefined) => n === null || n === undefined ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(Math.round(n));
+export const fmt = (n: number | null | undefined) =>
+  n === null || n === undefined ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(Math.round(n));
+export const fmtCost = (usd: number) => usd === 0 ? "$0.00" : usd < 0.01 ? `$${usd.toFixed(4)}` : usd < 1 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`;
 
-/** Composer label: chat total and context fill of the last request. */
-export function renderUsageLabel() {
-  const u = state.tokens;
-  const label = $("#usageLabel");
-  const last = state.lastUsage;
-  label.hidden = !u.total;
-  const ctx = last?.contextWindow ? Math.min(100, Math.round((last.prompt / last.contextWindow) * 100)) : null;
-  label.textContent = u.total ? `${fmt(u.total)} tokens${ctx !== null ? ` · ${ctx}% context` : ""}` : "";
-  label.classList.toggle("warn", ctx !== null && ctx >= 75);
-  label.title = `This chat: input ${u.prompt.toLocaleString()} · output ${u.completion.toLocaleString()} · ${u.requests} model call${u.requests === 1 ? "" : "s"}${u.estimated ? ` (≈${u.estimated.toLocaleString()} estimated)` : ""}. Click for remaining quota.`;
-}
+let expanded = false;
 
-function bar(used: number, total: number | null | undefined) {
+function bar(used: number, total: number | null | undefined, cls = "") {
   if (!total) return "";
   const pct = Math.max(0, Math.min(100, (used / total) * 100));
-  return `<div class="meter"><i style="width:${pct.toFixed(1)}%" class="${pct >= 85 ? "hot" : pct >= 60 ? "warm" : ""}"></i></div>`;
+  return `<div class="meter ${cls}"><i style="width:${pct.toFixed(1)}%" class="${pct >= 85 ? "hot" : pct >= 60 ? "warm" : ""}"></i></div>`;
+}
+
+/** Context fill: the prompt size of the latest model call against that model's window. */
+function context() {
+  const u = state.tokens;
+  const used = state.lastUsage?.prompt ?? u.lastPrompt ?? 0;
+  const windowSize = state.lastUsage?.contextWindow ?? u.contextWindow;
+  return { used, windowSize, pct: windowSize ? Math.min(100, Math.round((used / windowSize) * 100)) : null };
+}
+
+/** The header above the conversation; hidden until the chat has used tokens. */
+export function renderTaskHeader() {
+  const head = $("#taskHead");
+  const u = state.tokens;
+  head.hidden = !u.total;
+  if (!u.total) return;
+  const ctx = context();
+  const cache = (u.cacheRead || 0) + (u.cacheWrite || 0);
+  const cost = u.cost !== undefined && u.costCalls ? fmtCost(u.cost) : "";
+  const est = u.estimated && u.estimated >= u.total * 0.5 ? "≈" : "";
+  head.classList.toggle("open", expanded);
+  head.innerHTML =
+    `<button class="taskhead-row" type="button" aria-expanded="${expanded}" title="Tokens used in this chat">` +
+    `<span class="th-stat" title="Input tokens (sent to the model)">↑ ${est}${fmt(u.prompt)}</span>` +
+    `<span class="th-stat" title="Output tokens (written by the model)">↓ ${est}${fmt(u.completion)}</span>` +
+    (cache ? `<span class="th-stat dim" title="Cache reads ${(u.cacheRead || 0).toLocaleString()} · writes ${(u.cacheWrite || 0).toLocaleString()}">⟲ ${fmt(u.cacheRead || 0)}</span>` : "") +
+    (ctx.windowSize ? `<span class="th-ctx" title="Context window: ${ctx.used.toLocaleString()} of ${ctx.windowSize.toLocaleString()} tokens">${bar(ctx.used, ctx.windowSize, "mini")}<span>${fmt(ctx.used)}/${fmt(ctx.windowSize)}</span></span>` : `<span class="th-ctx dim" title="Prompt size of the latest call">ctx ${fmt(ctx.used)}</span>`) +
+    (cost ? `<span class="th-cost" title="API cost reported by the provider or computed from your prices">${cost}</span>` : "") +
+    `<svg class="th-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m7 10 5 5 5-5"/></svg></button>` +
+    (expanded ? details() : "");
+}
+
+function details() {
+  const u = state.tokens;
+  const ctx = context();
+  const row = (k: string, v: string) => `<div class="th-line"><span>${esc(k)}</span><strong>${v}</strong></div>`;
+  return `<div class="taskhead-details">` +
+    row("Tokens", `↑ ${u.prompt.toLocaleString()} &nbsp;↓ ${u.completion.toLocaleString()}`) +
+    (u.cacheRead || u.cacheWrite ? row("Cache", `read ${(u.cacheRead || 0).toLocaleString()} · write ${(u.cacheWrite || 0).toLocaleString()}`) : "") +
+    row("API cost", u.cost !== undefined && u.costCalls ? `${fmtCost(u.cost)}${u.costCalls < u.requests ? ` <small>(${u.costCalls} of ${u.requests} calls priced)</small>` : ""}` : `<small>not reported</small>`) +
+    (ctx.windowSize
+      ? `<div class="th-line"><span>Context window</span><strong>${ctx.used.toLocaleString()} / ${ctx.windowSize.toLocaleString()} <small>(${ctx.pct}%)</small></strong></div>${bar(ctx.used, ctx.windowSize)}`
+      : row("Context", `${ctx.used.toLocaleString()} tokens <small>(window not reported)</small>`)) +
+    row("Model calls", `${u.requests}${u.estimated ? ` <small>· ≈${fmt(u.estimated)} estimated</small>` : ""}`) +
+    `<button class="linkbtn" type="button" data-usage-details>Details by request and model →</button></div>`;
+}
+
+/** Footer usage of one request: "↑ 12k ↓ 340 · $0.002". */
+export function turnUsageText(t?: TurnUsage): string {
+  if (!t || !t.requests) return "";
+  const est = t.estimated ? "≈" : "";
+  return `↑ ${est}${fmt(t.prompt)} ↓ ${est}${fmt(t.completion)}${t.cost !== undefined ? ` · ${fmtCost(t.cost)}` : ""}`;
 }
 
 function stat(label: string, value: string, sub = "") {
   return `<div class="ustat"><small>${esc(label)}</small><strong>${value}</strong>${sub ? `<span>${sub}</span>` : ""}</div>`;
 }
 
-export function renderUsageView(msg?: Extract<ToWebview, { type: "usageReport" }>) {
+/** The Token usage view: this chat's totals, context window, per request and per model. */
+export function renderUsageView() {
   const body = $("#usageBody");
-  const last = state.lastUsage;
-  const chat = msg?.chat || state.tokens;
-  let html = `<div class="sectionlabel">Last response</div>`;
-  if (last) {
-    html += `<div class="usage-card"><div class="ugrid">${stat("Input", fmt(last.prompt))}${stat("Output", fmt(last.completion))}${stat("Total", fmt(last.total), last.estimated ? "estimated" : "")}</div>` +
-      `<div class="usage-model">${esc(last.group ? modelLabel(last.group) : "")}${last.model ? ` · ${esc(last.model)}` : ""}</div>` +
-      (last.contextWindow ? `<div class="usage-ctx"><span>Context used</span><span>${fmt(last.prompt)} / ${fmt(last.contextWindow)}</span></div>${bar(last.prompt, last.contextWindow)}` : `<div class="usage-ctx"><span>Context window not reported by the gateway</span></div>`) + `</div>`;
-  } else html += `<div class="empty-state"><strong>No responses yet</strong>Usage appears after Kairo answers.</div>`;
-  html += `<div class="sectionlabel">This chat</div><div class="usage-card"><div class="ugrid">${stat("Input", fmt(chat.prompt))}${stat("Output", fmt(chat.completion))}${stat("Total", fmt(chat.total))}</div><div class="usage-model">${chat.requests} model call${chat.requests === 1 ? "" : "s"}${chat.estimated ? ` · ≈${fmt(chat.estimated)} estimated (provider did not report)` : ""}</div></div>`;
-
-  const report: any = msg?.report;
-  if (!msg) html += `<div class="sectionlabel">Remaining today</div><div class="empty-state"><strong>Loading…</strong></div>`;
-  else if (!report) html += `<div class="sectionlabel">Remaining today</div><div class="empty-state"><strong>Not available</strong>The gateway at ${esc(msg.gatewayUrl)} did not answer /api/usage. Update and restart the gateway.</div>`;
-  else {
-    html += `<div class="sectionlabel">Remaining today · by tier</div>`;
-    html += (report.tiers || []).map((t: any) => `<div class="usage-row"><div><strong>${esc(modelLabel(t.group))}</strong><small>${t.providersCounted}/${t.providersTotal} providers with a known limit · used ${fmt(used(t.usedToday))}</small></div><div class="usage-num">${t.remainingToday === null ? "unknown" : fmt(t.remainingToday)}</div></div>`).join("") || `<div class="empty-state">No tiers configured.</div>`;
-    html += `<div class="sectionlabel">By provider · summed over keys</div>`;
-    html += (report.providers || []).filter((p: any) => p.totals.keysTotal || used(p.totals.usedToday)).map((p: any) => {
-      const t = p.totals;
-      const limit = t.remainingToday !== null ? t.remainingToday + used(t.usedToday) : null;
-      const pmv = typeof t.perMinute === "number" ? { remaining: t.perMinute, limit: null } : t.perMinute;
-      const pm = pmv && pmv.remaining != null ? ` · ${fmt(pmv.remaining)}${pmv.limit != null ? `/${fmt(pmv.limit)}` : ""} per min` : "";
-      const src = t.source === "reported" ? "reported by provider" : t.source === "budget" ? "from your daily budget" : t.source === "mixed" ? "reported + budget" : "no limit known";
-      return `<details class="usage-provider"><summary><div><strong>${esc(p.name)}</strong><small>${t.keysCounted}/${t.keysTotal} keys · used ${fmt(used(t.usedToday))} · ${t.requestsToday} req${pm} · ${src}</small></div><div class="usage-num">${t.remainingToday === null ? "?" : fmt(t.remainingToday)}</div></summary>${bar(used(t.usedToday), limit)}` +
-        (p.keys || []).map((k: any) => `<div class="usage-key"><span>${esc(k.label || k.keyId)}${k.status !== "active" ? ` (${esc(k.status)})` : ""}</span><span>${k.remainingToday === null ? "?" : fmt(k.remainingToday)} left · used ${fmt(used(k.usedToday))}</span></div>`).join("") + `</details>`;
-    }).join("");
-    html += `<p class="reviewnote">Remaining = provider-reported daily limits where available, otherwise the daily budget you set in the gateway (PUT /api/usage/budgets/:provider). Several keys on the same provider account usually share one quota, so the sum can overstate what is left. Updated ${esc(new Date(report.updatedAt || Date.now()).toLocaleTimeString())}.</p>`;
+  const u = state.tokens;
+  if (!u.total) {
+    body.innerHTML = `<div class="empty-state"><strong>No tokens used yet</strong>Usage appears here after Kairo answers in this chat.</div>`;
+    return;
   }
+  const ctx = context();
+  const cost = u.cost !== undefined && u.costCalls ? fmtCost(u.cost) : "—";
+  let html = `<div class="sectionlabel">This chat</div><div class="usage-card"><div class="ugrid">${stat("Input ↑", fmt(u.prompt))}${stat("Output ↓", fmt(u.completion))}${stat("Total", fmt(u.total))}</div>` +
+    `<div class="ugrid second">${stat("Cache read", fmt(u.cacheRead || 0))}${stat("Cache write", fmt(u.cacheWrite || 0))}${stat("API cost", cost, u.costCalls && u.costCalls < u.requests ? `${u.costCalls}/${u.requests} calls priced` : "")}</div>` +
+    `<div class="usage-model">${u.requests} model call${u.requests === 1 ? "" : "s"}${u.estimated ? ` · ≈${fmt(u.estimated)} estimated (the provider sent no usage report)` : ""}</div></div>`;
+  html += `<div class="sectionlabel">Context window</div><div class="usage-card">` +
+    (ctx.windowSize ? `<div class="usage-ctx"><span>Latest prompt</span><span>${ctx.used.toLocaleString()} / ${ctx.windowSize.toLocaleString()} (${ctx.pct}%)</span></div>${bar(ctx.used, ctx.windowSize)}` : `<div class="usage-ctx"><span>Latest prompt</span><span>${ctx.used.toLocaleString()} tokens · window not reported</span></div>`) +
+    `<div class="usage-model">${esc(state.lastUsage?.model || u.lastModel || "")}</div></div>`;
+  const turns = [...state.turns.values()].filter((t) => t.usage?.requests).sort((a, b) => b.n - a.n);
+  if (turns.length) {
+    html += `<div class="sectionlabel">By request</div>` + turns.slice(0, 40).map((t) =>
+      `<div class="usage-row"><div><strong>#${t.n} ${esc((t.text || "Request").slice(0, 70))}</strong><small>${t.usage!.requests} call${t.usage!.requests === 1 ? "" : "s"}${t.usage!.cacheRead ? ` · cache ${fmt(t.usage!.cacheRead)}` : ""}</small></div><div class="usage-num">${esc(turnUsageText(t.usage))}</div></div>`).join("");
+  }
+  const models = Object.entries(u.byModel || {}).sort((a, b) => b[1].prompt + b[1].completion - (a[1].prompt + a[1].completion));
+  if (models.length) {
+    html += `<div class="sectionlabel">By model</div>` + models.map(([name, m]) =>
+      `<div class="usage-row"><div><strong>${esc(/^[A-Z]+$/.test(name) ? modelLabel(name) : name)}</strong><small>${m.requests} call${m.requests === 1 ? "" : "s"}</small></div><div class="usage-num">↑ ${fmt(m.prompt)} ↓ ${fmt(m.completion)}${m.cost !== undefined ? ` · ${fmtCost(m.cost)}` : ""}</div></div>`).join("");
+  }
+  html += `<p class="reviewnote">Token counts come from the provider's usage report; responses without one are estimated from their length (marked ≈). Cost is shown when the provider reports it (e.g. OpenRouter) or when you set prices per model in <code>kairo.usage.prices</code>.</p>`;
   body.innerHTML = html;
 }
 
+export function openUsage() { renderUsageView(); showView("usageView"); }
+
 export function initUsage() {
-  $("#usageRefreshBtn").addEventListener("click", () => { renderUsageView(); send({ type: "getUsage" }); });
+  $("#taskHead").addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.closest("[data-usage-details]")) { openUsage(); return; }
+    if (t.closest(".taskhead-row")) { expanded = !expanded; renderTaskHeader(); }
+  });
 }

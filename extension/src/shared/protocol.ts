@@ -104,14 +104,18 @@ export type StagePhase = "working" | "editing" | "checking" | "completed" | "wai
 export type UiHistEntry =
   | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
   /** End of a request: the rewind point "after this reply" and its changed-file count. */
-  | { kind: "turnEnd"; turnId: string; files: number }
+  | { kind: "turnEnd"; turnId: string; files: number; usage?: TurnUsage }
+  /** "Continue" after a failed, stopped or interrupted request (a rewind point like a user message). */
+  | { kind: "resume"; turnId?: string; text: string }
+  /** Automatic plan-vs-diff check at the end of a request that followed a plan. */
+  | { kind: "selfCheck"; check: SelfCheckView }
   /** Files were restored or reverted; undoCp restores the state before that. */
   | { kind: "restore"; text: string; undoCp?: string }
   /** Summary carried over from the previous (completed) task. */
   | { kind: "carryover"; title: string; summary: string }
   | { kind: "assistant"; text: string; model?: string }
   | { kind: "thinking"; text: string; seconds?: number }
-  | { kind: "error"; text: string }
+  | { kind: "error"; text: string; resumable?: boolean; stopped?: boolean }
   | { kind: "note"; text: string }
   | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
   | { kind: "question"; question: string; options?: string[]; answer?: string }
@@ -121,10 +125,32 @@ export type UiHistEntry =
 
 export type TerminalStatus = "pending" | "running" | "done" | "failed" | "rejected" | "auto";
 
-export interface ChatSummary { id: string; title: string; updatedAt: number; count: number }
+/** Task state shown in Task history. pending = waiting for you (plan decision, stopped, interrupted). */
+export type TaskStatus = "running" | "pending" | "failed" | "completed" | "open";
+export interface ChatSummary {
+  id: string; title: string; updatedAt: number; count: number;
+  status?: TaskStatus; requests?: number; files?: number; tokens?: number; cost?: number; lastRequest?: string;
+}
+
+/** Tokens of one request (all model calls it made). */
+export interface TurnUsage { prompt: number; completion: number; cacheRead: number; cacheWrite: number; requests: number; cost?: number; estimated?: boolean }
+
+/** Result of comparing what a request changed with the plan it followed. */
+export interface SelfCheckView {
+  planned: string[];
+  /** Planned files that were changed. */
+  changed: string[];
+  /** Planned files that were not changed. */
+  missing: string[];
+  /** Files changed during the request that were not in the plan (by commands or outside tools). */
+  unexpected: string[];
+  /** Files you edited while the request ran (never flagged for undo). */
+  yours: string[];
+  ok: boolean;
+}
 
 /** Rewind availability of one request (files can only be restored while history is not sealed). */
-export interface TurnView { id: string; n: number; files: number; canBefore: boolean; canAfter: boolean; finished: boolean }
+export interface TurnView { id: string; n: number; files: number; canBefore: boolean; canAfter: boolean; finished: boolean; text?: string; usage?: TurnUsage }
 
 export type RewindMode = "both" | "chat" | "files";
 
@@ -136,12 +162,22 @@ export interface ChangeGroupView {
   turnId?: string;
   start: number;
   end: number;
-  files: { path: string; added: number; removed: number; ids: string[]; created: boolean; deleted: boolean }[];
+  files: { path: string; added: number; removed: number; ids: string[]; created: boolean; deleted: boolean; reviewed: boolean }[];
+  /** Every change in the group was looked at (your own edits count as reviewed). */
+  reviewed: boolean;
 }
 
 export interface DiffRowView { left?: { n: number; text: string; removed?: boolean }; right?: { n: number; text: string; added?: boolean }; gap?: boolean }
 
-export interface UsageTotals { prompt: number; completion: number; total: number; requests: number; estimated: number }
+export interface ModelUsage { prompt: number; completion: number; requests: number; cost?: number }
+/** Token usage of a chat (saved with it). Cost is only set when the provider reported it or a price is configured. */
+export interface UsageTotals {
+  prompt: number; completion: number; total: number; requests: number; estimated: number;
+  cacheRead?: number; cacheWrite?: number; cost?: number; costCalls?: number;
+  /** Prompt size of the latest model call (= how full the context is) and that model's window. */
+  lastPrompt?: number; contextWindow?: number; lastModel?: string;
+  byModel?: Record<string, ModelUsage>;
+}
 
 /** Workspace map state for the welcome card (counts come from the saved map). */
 export interface MapSummaryView {
@@ -149,7 +185,7 @@ export interface MapSummaryView {
   routes: number; services: number; scripts: number; testCommand?: string; stack: string[]; aiWritten: boolean;
 }
 export interface MapStateView { status: "none" | "mapping" | "ready"; summary?: MapSummaryView }
-export interface LastUsage { prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string }
+export interface LastUsage { prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string; cacheRead?: number; cacheWrite?: number; cost?: number }
 
 /* ------------------------------------------------------------------ */
 /* Host → webview                                                      */
@@ -167,13 +203,15 @@ export type ToWebview =
   | { type: "toast"; text: string }
   | { type: "busy"; busy: boolean }
   | { type: "chatStart" }
-  | { type: "chatEnd"; error?: string }
+  | { type: "chatEnd"; error?: string; stopped?: boolean; resumable?: boolean }
   | { type: "clear" }
   | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
   /** Which gateway model is answering (from the gateway's routing label). */
   | { type: "modelInUse"; group?: string; label: string }
   /** Token usage of one model response, when the provider reports it. */
-  | { type: "usage"; prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string }
+  | { type: "usage"; prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string; cacheRead?: number; cacheWrite?: number; cost?: number; costSource?: "reported" | "price" }
+  | { type: "chatUsage"; usage: UsageTotals }
+  | { type: "selfCheck"; check: SelfCheckView }
   | { type: "assistantDelta"; text: string }
   | { type: "assistantDone" }
   | { type: "thinkingDelta"; text: string }
@@ -198,12 +236,12 @@ export type ToWebview =
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
   | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; usage?: UsageTotals; askTaskComplete?: boolean }
   | { type: "turns"; turns: TurnView[] }
-  | { type: "turnEnd"; turnId: string; files: number; failed: boolean; askComplete: boolean }
+  | { type: "turnEnd"; turnId: string; files: number; failed: boolean; askComplete: boolean; usage?: TurnUsage }
+  | { type: "resumeStart"; turnId: string; text: string }
   | { type: "restored"; text: string; undoCp?: string }
   | { type: "composerFill"; text: string }
   | { type: "changes"; scope: "chat" | "workspace"; groups: ChangeGroupView[]; stats: { records: number; checkpoints: number; oldestRestorable: number | null } }
   | { type: "diff"; path: string; title: string; ids: string[]; rows: DiffRowView[]; binary?: boolean; tooLarge?: boolean; missing?: boolean; added: number; removed: number }
-  | { type: "usageReport"; report: unknown | null; chat: UsageTotals; gatewayUrl: string }
   | ({ type: "mapState"; background?: boolean; error?: string } & MapStateView)
   | { type: "mapProgress"; phase: number; total: number; label: string }
   | { type: "chatList"; chats: ChatSummary[]; activeId: string };
@@ -243,7 +281,8 @@ export type FromWebview =
   | { type: "revertChanges"; ids: string[]; label: string }
   | { type: "clearUndoHistory" }
   | { type: "taskComplete"; turnId?: string }
-  | { type: "getUsage" }
+  | { type: "resumeTurn" }
+  | { type: "markReviewed"; ids: string[]; scope?: "chat" | "workspace" }
   | { type: "mapAnalyze" }
   | { type: "mapExport" }
   | { type: "mapOpen" };

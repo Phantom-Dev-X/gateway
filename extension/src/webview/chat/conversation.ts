@@ -5,6 +5,7 @@ import { record, state } from "../core/state";
 import { modelLabel } from "../../shared/models";
 import { describeTool } from "./toolLabels";
 import { copyButton, rewindButton } from "./messageActions";
+import { send } from "../core/vscode";
 
 /** Raw markdown of each assistant bubble, for the copy button. */
 const rawText = new WeakMap<HTMLElement, string>();
@@ -275,18 +276,43 @@ export function addNote(text: string, doRecord = true) {
   if (doRecord) record({ kind: "note", text });
 }
 
-export function addError(text: string, doRecord = true, onRetry?: () => void) {
-  const row = el("div", "error-row");
-  row.textContent = text;
-  if (onRetry) {
-    const actions = el("div", "error-actions");
-    const retry = el("button", "btn small", "Retry");
-    retry.addEventListener("click", () => { actions.remove(); onRetry(); });
-    actions.appendChild(retry);
+/**
+ * A failed, stopped or interrupted request. With `resumable`, a Continue button picks the request up
+ * where it stopped; only the newest one stays active (a new request removes the buttons).
+ */
+export function addError(text: string, doRecord = true, resumable = false, opts: { stopped?: boolean; active?: boolean } = {}) {
+  const row = el("div", opts.stopped ? "note-row stopped-row" : "error-row");
+  const span = el("span", "");
+  span.textContent = text;
+  row.appendChild(span);
+  if (resumable && opts.active !== false) {
+    const actions = el("div", "error-actions resume-actions");
+    const b = el("button", "btn small primary", "Continue");
+    b.type = "button";
+    b.title = "Continue this request where it stopped";
+    b.addEventListener("click", () => {
+      if (state.busy) return;
+      clearResumeButtons();
+      send({ type: "resumeTurn" });
+    });
+    actions.appendChild(b);
     row.appendChild(actions);
   }
   append(row, true);
-  if (doRecord) record({ kind: "error", text });
+  if (doRecord) record({ kind: "error", text, ...(resumable ? { resumable } : {}), ...(opts.stopped ? { stopped: true } : {}) });
+}
+
+export function clearResumeButtons() { conv().querySelectorAll(".resume-actions").forEach((n) => n.remove()); }
+
+/** "Continue" started: a divider that is also the rewind point of the resumed request. */
+export function addResume(text: string, turnId?: string, doRecord = true) {
+  clearResumeButtons();
+  const row = el("div", "resume-row");
+  row.innerHTML = `<span class="resume-icon">↻</span><span class="resume-text">Continuing: <em></em></span><span class="msgactions"></span>`;
+  ($(".resume-text em", row) as HTMLElement).textContent = text;
+  if (turnId) { const r = rewindButton(turnId, "before"); r.hidden = !state.turns.has(turnId); $(".msgactions", row).appendChild(r); }
+  append(row, true);
+  if (doRecord) record({ kind: "resume", text, ...(turnId ? { turnId } : {}) });
 }
 
 /** End of a turn: close everything that was streaming. */

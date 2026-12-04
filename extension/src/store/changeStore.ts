@@ -42,6 +42,8 @@ export interface ChangeRecord {
   removed: number;
   /** Distinctive words of the changed lines (for search). */
   terms?: string[];
+  /** When you looked at this change (opened its diff or marked it reviewed). */
+  reviewedAt?: number;
 }
 
 export interface Checkpoint {
@@ -67,7 +69,7 @@ export interface RetentionPolicy {
   maxBytes: number;
 }
 
-export interface ChangeGroupFile { path: string; added: number; removed: number; ids: string[]; created: boolean; deleted: boolean }
+export interface ChangeGroupFile { path: string; added: number; removed: number; ids: string[]; created: boolean; deleted: boolean; reviewed: boolean }
 export interface ChangeGroup {
   key: string;
   kind: ChangeSource;
@@ -77,6 +79,7 @@ export interface ChangeGroup {
   start: number;
   end: number;
   files: ChangeGroupFile[];
+  reviewed: boolean;
 }
 
 export interface RestorePlan {
@@ -97,7 +100,8 @@ type LogLine =
   | ({ t: "c" } & ChangeRecord)
   | { t: "u"; id: string; after: string | null; endTs: number; saves: number; added: number; removed: number }
   | ({ t: "k" } & Checkpoint)
-  | { t: "seal"; seq: number };
+  | { t: "seal"; seq: number }
+  | { t: "rv"; ids: string[]; ts: number };
 
 const rid = (prefix: string) => `${prefix}_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
 
@@ -139,6 +143,7 @@ export class ChangeStore {
     else if (l.t === "u") { const r = this.byId.get(l.id); if (r) Object.assign(r, { after: l.after, endTs: l.endTs, saves: l.saves, added: l.added, removed: l.removed }); }
     else if (l.t === "k") { const { t, ...c } = l; this.addCheckpoint(c as Checkpoint); }
     else if (l.t === "seal") this.sealedSeq = Math.max(this.sealedSeq, l.seq);
+    else if (l.t === "rv") for (const id of l.ids || []) { const r = this.byId.get(id); if (r) r.reviewedAt = l.ts; }
   }
 
   private addRecord(r: ChangeRecord) {
@@ -392,6 +397,26 @@ export class ChangeStore {
 
   lastSeq(): number { return this.seq; }
 
+  /** Only Kairo's changes need review (until you open their diff or mark them); yours, restores and outside changes don't. */
+  isReviewed(r: ChangeRecord): boolean { return r.source !== "ai" || !!r.reviewedAt; }
+
+  /** Mark changes as reviewed (opening a diff does this for the changes shown). Returns how many were new. */
+  markReviewed(ids: string[]): number {
+    const ts = Date.now();
+    const fresh = ids.map((id) => this.byId.get(id)).filter((r): r is ChangeRecord => !!r && !this.isReviewed(r));
+    if (!fresh.length) return 0;
+    for (const r of fresh) r.reviewedAt = ts;
+    void this.append({ t: "rv", ids: fresh.map((r) => r.id), ts });
+    return fresh.length;
+  }
+
+  /** How many of Kairo's changes are still unreviewed. */
+  unreviewedCount(filter?: { chatId?: string }): number {
+    let n = 0;
+    for (const r of this.records) if ((!filter?.chatId || r.chatId === filter.chatId) && !this.isReviewed(r)) n++;
+    return n;
+  }
+
   /** History grouped by request (AI) or editing session (you), newest first. */
   groups(limit = 80, filter?: { chatId?: string }): ChangeGroup[] {
     const groups = new Map<string, ChangeGroup>();
@@ -402,19 +427,23 @@ export class ChangeStore {
       let g = groups.get(key);
       if (!g) {
         if (groups.size >= limit) break;
-        g = { key, kind: r.source, title: r.source === "ai" ? (r.task || "Kairo request") : r.source === "human" ? "Your edits" : r.source === "restore" ? (r.tool === "revert" ? "Reverted changes" : "Restored a checkpoint") : "Changed outside VS Code", chatId: r.chatId, turnId: r.turnId, start: r.ts, end: r.endTs || r.ts, files: [] };
+        g = { key, kind: r.source, reviewed: true, title: r.source === "ai" ? (r.task || "Kairo request") : r.source === "human" ? "Your edits" : r.source === "restore" ? (r.tool === "revert" ? "Reverted changes" : "Restored a checkpoint") : "Changed outside VS Code", chatId: r.chatId, turnId: r.turnId, start: r.ts, end: r.endTs || r.ts, files: [] };
         groups.set(key, g);
       }
       g.start = Math.min(g.start, r.ts);
       g.end = Math.max(g.end, r.endTs || r.ts);
       let f = g.files.find((x) => x.path === r.path);
-      if (!f) { f = { path: r.path, added: 0, removed: 0, ids: [], created: false, deleted: false }; g.files.push(f); }
+      if (!f) { f = { path: r.path, added: 0, removed: 0, ids: [], created: false, deleted: false, reviewed: true }; g.files.push(f); }
+      if (!this.isReviewed(r)) f.reviewed = false;
       f.added += r.added; f.removed += r.removed; f.ids.unshift(r.id);
     }
-    for (const g of groups.values()) for (const f of g.files) {
-      const first = this.byId.get(f.ids[0])!, last = this.byId.get(f.ids.at(-1)!)!;
-      f.created = first.before === null && last.after !== null;
-      f.deleted = last.after === null;
+    for (const g of groups.values()) {
+      for (const f of g.files) {
+        const first = this.byId.get(f.ids[0])!, last = this.byId.get(f.ids.at(-1)!)!;
+        f.created = first.before === null && last.after !== null;
+        f.deleted = last.after === null;
+      }
+      g.reviewed = g.files.every((f) => f.reviewed);
     }
     return [...groups.values()].filter((g) => g.files.some((f) => {
       const first = this.byId.get(f.ids[0])!, last = this.byId.get(f.ids.at(-1)!)!;

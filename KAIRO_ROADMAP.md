@@ -8,8 +8,8 @@ The source of truth for the UI is `uploads/agent-workbench-chat.html` (Kairo con
 | 1 | New extension architecture + Kairo UI | ✅ done (0.9.0) |
 | 2 | Workspace intelligence (consented map, export, reuse, background refresh) | ✅ done (0.11.0) |
 | 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | ✅ done (0.10.0) |
-| 4 | AI-accessible diffs + protection of human changes | ✅ mostly done (0.10.0), see notes |
-| 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | partly done (0.10.0): tokens, rewind, task completion |
+| 4 | AI-accessible diffs + protection of human changes | ✅ done (0.10.0; unreviewed filter + plan self-check in 0.12.0) |
+| 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | ✅ done (0.12.0) |
 | 6 | Gateway indexing (file / block / symbol / summary indexes, fast search) | partly done: history/message/archive index in the extension |
 
 
@@ -186,11 +186,22 @@ Deliverables:
   - human changes are never silently discarded.
 - Post-task self-check: Kairo compares its actual diff against the plan, flags unexpected modifications and suggests corrections.
 
-## Stage 5: Reliability & insight
+**0.12.0:**
+- **Unreviewed filter** in Changes: only Kairo's changes need review. Opening a diff or **Mark reviewed** (per request, or *Mark all reviewed*) marks them; a dot shows unreviewed files. Persisted in the change log (`rv` lines).
+- **Plan check** after a request that followed an approved editing plan: the recorded changes (change history since the request's checkpoint) are compared with the plan's files. Planned-but-unchanged files and changes outside the plan (e.g. by a command) are shown on a card; your own edits are listed but never flagged. If the check fails, Kairo gets one hidden follow-up to finish, explain or undo (`agent/selfCheck.ts`).
+
+## Stage 5: Reliability & insight — ✅ done (0.12.0)
 - Retry a failed operation; resume an interrupted task or plan.
 - Task history across conversations, with completed, running, failed and pending states.
 - Code references (`path:line`) become clickable chips that open the file. Selected files and attachments are shown in the conversation.
 - Token usage and estimated cost per reply and per chat, when the gateway reports usage.
+
+**Done in 0.12.0:**
+- **Continue (retry/resume).** A failed, stopped or interrupted request (VS Code closed mid-request) shows **Continue**. It starts a new request of kind `resume` (its own rewind point) that continues the same conversation: unanswered tool calls are closed, a short "the user pressed Continue" note is added, and the accepted plan's files stay editable. Paused plans keep their own Resume.
+- **Task history** with states: running, pending (plan decision, paused stage, stopped or interrupted), failed, done (marked complete), open. Filters by state; each task shows requests, files changed, tokens, cost and the last request.
+- **Tokens (Roo Code style).** Only what the chat used: a compact header above the conversation (↑ input, ↓ output, cache reads, context fill, cost) that expands to details; per-request totals under each reply; a Token usage view by request and by model. No provider "remaining" quota, because providers don't report it reliably.
+- **Cost** only when known: reported by the provider (OpenRouter `usage.cost`) or computed from `kairo.usage.prices` (USD per 1M tokens, matched against the model label). Otherwise no cost is shown.
+- **Gateway dashboard → Usage tab:** tokens used today (total, input, output, requests, estimated share), by intelligence group, top models and by provider/key, including keys removed since.
 
 ## Stage 6: Gateway indexing (separate turn, gateway repo)
 - File index, block/symbol index (functions, classes, components, routes), and per-file summary index, kept up to date incrementally.

@@ -26,22 +26,22 @@ import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderA
 import { initSettings, renderPermissions } from "./views/settings";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting } from "./views/planViews";
 import { initFiles, renderFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
-import { initUsage, renderUsageLabel, renderUsageView } from "./views/usage";
-import { addTurnFooter, showTaskPrompt, hideTaskPrompt, addRestoreNote, refreshTurnControls, openUsage, closeRewindMenu } from "./chat/messageActions";
+import { initUsage, renderTaskHeader, renderUsageView, openUsage } from "./views/usage";
+import { addTurnFooter, showTaskPrompt, hideTaskPrompt, addRestoreNote, refreshTurnControls, closeRewindMenu } from "./chat/messageActions";
+import { addSelfCheck } from "./cards/selfCheck";
 import type { TurnView, UsageTotals } from "../shared/protocol";
 import { initHistory, renderHistory } from "./views/history";
 import { describeTool } from "./chat/toolLabels";
 
 /* ---------------- user actions ---------------- */
 
-let lastRequest: { text: string } | null = null;
 /** Tool arguments by call id, so the finished tool entry is saved with its target. */
 const toolArgs = new Map<string, string>();
 
 function sendMessage(text: string) {
   hideTaskPrompt();
   closeRewindMenu();
-  lastRequest = { text };
+  chat.clearResumeButtons();
   send({ type: "send", text, attachments: [...state.attachments], model: state.model });
   clearAttachments();
 }
@@ -84,7 +84,6 @@ function init() {
     else if (action === "settingsJson") send({ type: "openSettingsJson" });
   });
   onViewChange((id) => { if (id === "filesView") renderFiles(); });
-  $("#usageLabel").addEventListener("click", openUsage);
 
   // File references and code copy buttons anywhere in the conversation.
   document.addEventListener("click", (e) => {
@@ -124,7 +123,7 @@ function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[],
   setTurns(turns);
   state.tokens = { ...zeroUsage(), ...(usage || {}) };
   state.lastUsage = null;
-  renderUsageLabel();
+  renderTaskHeader();
   hideTaskPrompt();
   chat.clearConversation();
   if (entries.length) replay(entries, "EARLIER IN THIS TASK");
@@ -165,11 +164,15 @@ function onHost(msg: ToWebview) {
       renderActiveModel(msg.group, msg.label);
       break;
     case "usage":
-      state.tokens.prompt += msg.prompt; state.tokens.completion += msg.completion; state.tokens.total += msg.total;
-      state.tokens.requests++; if (msg.estimated) state.tokens.estimated += msg.total;
-      state.lastUsage = { prompt: msg.prompt, completion: msg.completion, total: msg.total, estimated: msg.estimated, contextWindow: msg.contextWindow, model: msg.model, group: msg.group };
-      renderUsageLabel();
+      state.lastUsage = { prompt: msg.prompt, completion: msg.completion, total: msg.total, estimated: msg.estimated, contextWindow: msg.contextWindow, model: msg.model, group: msg.group, cacheRead: msg.cacheRead, cacheWrite: msg.cacheWrite, cost: msg.cost };
       break;
+    case "chatUsage":
+      state.tokens = { ...zeroUsage(), ...msg.usage };
+      renderTaskHeader();
+      if ($("#usageView").classList.contains("active")) renderUsageView();
+      break;
+    case "selfCheck": chat.notesDone(); chat.finishAssistant(); addSelfCheck(msg.check); if (!msg.check.ok) chat.showThinking("Checking"); break;
+    case "resumeStart": hideTaskPrompt(); chat.addResume(msg.text, msg.turnId); chat.showThinking(); break;
     case "thinkingDelta": chat.notesDelta(msg.text); break;
     case "thinkingDone": chat.notesDone(); break;
     case "assistantDelta": chat.notesDone(); chat.assistantDelta(msg.text); break;
@@ -218,7 +221,8 @@ function onHost(msg: ToWebview) {
     case "chatEnd":
       closeTurn();
       if (state.planRunning) endExecution();
-      if (msg.error) chat.addError(msg.error, true, lastRequest && !state.awaitingPlan ? () => lastRequest && sendMessage(lastRequest.text) : undefined);
+      if (msg.error) chat.addError(msg.error, true, !!msg.resumable && !state.awaitingPlan);
+      else if (msg.stopped) chat.addError("Stopped.", true, !!msg.resumable, { stopped: true });
       chat.setRouteChip(undefined);
       renderFiles();
       flushPersist();
@@ -228,7 +232,7 @@ function onHost(msg: ToWebview) {
       state.tokens = zeroUsage();
       state.lastUsage = null;
       hideTaskPrompt();
-      renderUsageLabel();
+      renderTaskHeader();
       renderActiveModel();
       break;
     case "attachedFile":
@@ -241,7 +245,7 @@ function onHost(msg: ToWebview) {
       break;
     case "turns": setTurns(msg.turns); refreshTurnControls(); break;
     case "turnEnd":
-      addTurnFooter(msg.turnId, msg.files);
+      addTurnFooter(msg.turnId, msg.files, true, msg.usage);
       if (msg.files) renderFiles();
       if (msg.askComplete && state.askTaskComplete && !state.busy) showTaskPrompt();
       break;
@@ -257,7 +261,6 @@ function onHost(msg: ToWebview) {
     }
     case "changes": onChanges(msg); break;
     case "diff": onDiff(msg); break;
-    case "usageReport": renderUsageView(msg); break;
     case "chatList":
       state.chats = msg.chats;
       state.chatId = msg.activeId || state.chatId;

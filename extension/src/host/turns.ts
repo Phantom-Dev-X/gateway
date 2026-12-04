@@ -1,4 +1,4 @@
-import type { ChatMessage, TurnView, UiHistEntry } from "../shared/protocol";
+import type { ChatMessage, TaskStatus, TurnUsage, TurnView, UiHistEntry, UsageTotals } from "../shared/protocol";
 import { estimateTokens, summarizeTurns } from "../store/archiveStore";
 
 /**
@@ -10,7 +10,7 @@ export interface TurnInfo {
   /** 1-based request number in the chat. */
   n: number;
   text: string;
-  kind: "send" | "plan";
+  kind: "send" | "plan" | "resume";
   ts: number;
   endTs?: number;
   /** Change-history checkpoints before / after the request. */
@@ -22,26 +22,31 @@ export interface TurnInfo {
   /** Files changed by the request. */
   files?: number;
   failed?: boolean;
+  /** Stopped by the user, or cut off by a VS Code reload (both can be resumed). */
+  stopped?: boolean;
+  interrupted?: boolean;
+  usage?: TurnUsage;
 }
 
-export interface ChatUsage { prompt: number; completion: number; total: number; requests: number; estimated: number }
+export type ChatUsage = UsageTotals;
 export const emptyUsage = (): ChatUsage => ({ prompt: 0, completion: 0, total: 0, requests: 0, estimated: 0 });
 
 export type RewindPoint = "before" | "after";
 
 /** Where the transcript is cut: before the request's own message, or after its turn-end marker. */
 export function cutEntries(entries: UiHistEntry[], turnId: string, point: RewindPoint): UiHistEntry[] | null {
+  const starts = (e: UiHistEntry) => e.kind === "user" || e.kind === "resume";
   if (point === "before") {
-    const i = entries.findIndex((e) => e.kind === "user" && e.turnId === turnId);
+    const i = entries.findIndex((e) => starts(e) && (e as { turnId?: string }).turnId === turnId);
     return i < 0 ? null : entries.slice(0, i);
   }
   let i = -1;
   entries.forEach((e, k) => { if (e.kind === "turnEnd" && e.turnId === turnId) i = k; });
   if (i < 0) {
     // No end marker (stopped request): cut before the next request.
-    const start = entries.findIndex((e) => e.kind === "user" && e.turnId === turnId);
+    const start = entries.findIndex((e) => starts(e) && (e as { turnId?: string }).turnId === turnId);
     if (start < 0) return null;
-    const next = entries.findIndex((e, k) => k > start && e.kind === "user");
+    const next = entries.findIndex((e, k) => k > start && starts(e));
     return next < 0 ? entries.slice() : entries.slice(0, next);
   }
   return entries.slice(0, i + 1);
@@ -90,5 +95,36 @@ export function buildCarryover(title: string, messages: ChatMessage[], archivedS
 }
 
 export function turnViews(turns: TurnInfo[], restorable: (cp?: string) => boolean): TurnView[] {
-  return turns.map((t) => ({ id: t.id, n: t.n, files: t.files || 0, canBefore: restorable(t.cpBefore), canAfter: restorable(t.cpAfter), finished: t.histEnd !== undefined }));
+  return turns.map((t) => ({ id: t.id, n: t.n, files: t.files || 0, canBefore: restorable(t.cpBefore), canAfter: restorable(t.cpAfter), finished: t.histEnd !== undefined, text: t.text.replace(/\s+/g, " ").slice(0, 120), ...(t.usage ? { usage: t.usage } : {}) }));
+}
+
+/**
+ * Task state for Task history. `live` describes the open chat: running (the agent is working) or
+ * waiting (a plan needs your decision, or a stage is paused).
+ */
+export function taskStatus(chat: { turns?: TurnInfo[]; completedAt?: number }, live?: { running?: boolean; waiting?: boolean }): TaskStatus {
+  if (live?.running) return "running";
+  if (live?.waiting) return "pending";
+  const last = chat.turns?.at(-1);
+  if (chat.completedAt && (!last || last.ts <= chat.completedAt)) return "completed";
+  if (!last) return chat.completedAt ? "completed" : "open";
+  if (last.interrupted || last.stopped) return "pending";
+  if (last.failed) return "failed";
+  return "open";
+}
+
+/**
+ * Requests that never finished because VS Code closed mid-request. They are marked interrupted;
+ * returns them so the caller can add a "Continue" note to the transcript.
+ */
+export function markInterrupted(turns: TurnInfo[] | undefined, busyTurnId?: string): TurnInfo[] {
+  const out: TurnInfo[] = [];
+  for (const t of turns || []) {
+    if (t.endTs !== undefined || t.id === busyTurnId) continue;
+    t.endTs = t.ts;
+    t.interrupted = true;
+    t.failed = true;
+    out.push(t);
+  }
+  return out;
 }
