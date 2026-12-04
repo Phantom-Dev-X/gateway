@@ -21,7 +21,7 @@ import { replay } from "./chat/replay";
 import { addQuestionCard, closeOpenQuestions } from "./cards/question";
 import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals } from "./cards/terminal";
 import { addApprovalCard, addImageApprovalCard, closeOpenApprovals } from "./cards/approval";
-import { addPlanProposal, addDraft, closeOpenPlans } from "./cards/plan";
+import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions } from "./views/settings";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting } from "./views/planViews";
@@ -207,6 +207,9 @@ function onHost(msg: ToWebview) {
       break;
     case "draftPlan": closeTurn(); addDraft(msg.draft); break;
     case "planFinalizing": chat.addNote("Finalizing the plan into stages…"); chat.showThinking("Finalizing"); break;
+    case "finalizeFromChat": draftFinalizing(); break;
+    case "finalizeFailed": chat.hideThinking(); draftFinalizeFailed(msg.error); break;
+    case "replaceAnswer": chat.replaceAnswer(msg.text); break;
     case "planReady": chat.hideThinking(); showStagePlan(msg.plan, msg.paused, msg.resumeNotBefore); break;
     case "planCleared": if (!state.planRunning) { clearStagePlan(); state.awaitingPlan = false; } break;
     case "stageProgress": stageProgress(msg.stage, msg.total, msg.phase, msg.detail); break;

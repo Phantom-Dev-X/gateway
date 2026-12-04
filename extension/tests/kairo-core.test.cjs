@@ -167,3 +167,40 @@ test('Plan mode runs inspection commands under the normal terminal settings', as
 });
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+const STAGE_JSON = JSON.stringify({ title: 'Add reset page', stages: [{ title: 'Page', summary: 's', group: 'SONNET', files: ['src/pages/ResetPassword.tsx'], prompt: 'Create the page.' }] });
+
+test('a failed finalize puts the draft back, drops the hidden finalize request, and can be retried', async () => {
+  const events = [];
+  let fail = true;
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream() { if (fail) throw new Error('Gateway 503: Service Unavailable'); return { content: STAGE_JSON, tool_calls: [], finish_reason: 'stop' }; } };
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'plan', getRootName: () => 'proj', getPermissions: () => P() });
+  agent.history.push({ role: 'user', content: 'add a reset page' }, { role: 'assistant', content: 'Here is a draft.' });
+  agent.hasDraftPlan = true;
+  const before = agent.history.length;
+  await agent.finalizePlan('OPUS');
+  assert.equal(agent.hasDraft, true, 'draft is back');
+  assert.equal(agent.history.length, before, 'finalize request removed from history');
+  assert.ok(!agent.history.some(m => String(m.content).startsWith('Create a staged execution plan')));
+  assert.match(events.find(e => e.type === 'finalizeFailed').error, /503/);
+  fail = false;
+  await agent.finalizePlan('OPUS');
+  assert.ok(events.some(e => e.type === 'planReady' && e.plan.stages.length === 1), 'retry works');
+  assert.equal(agent.hasDraft, false);
+});
+
+test('a stage-plan JSON written as a normal Plan-mode reply is shown as the stage plan, not raw JSON', async () => {
+  const events = [];
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream() { return { content: '```json\n' + STAGE_JSON + '\n```', tool_calls: [], finish_reason: 'stop' }; } };
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'plan', getRootName: () => 'proj', getPermissions: () => P() });
+  await agent.send('finalize plan', [], 'OPUS');
+  assert.ok(events.some(e => e.type === 'planReady' && e.plan.title === 'Add reset page'));
+  assert.match(events.find(e => e.type === 'replaceAnswer').text, /Plan finalized: \*\*Add reset page\*\* \(1 stage\)/);
+  assert.equal(agent.awaitingPlanDecision, true);
+});
+
+test('typed finalize commands are recognised; other messages are not', () => {
+  const { isFinalizeCommand } = load('src/agent/plan.ts', 'plan-words');
+  for (const t of ['finalize', 'Finalize plan', 'finalize the plan', 'ok finalize it now', 'finalise plan pls', 'please finalize the draft!', 'yes, finalize']) assert.equal(isFinalizeCommand(t), true, t);
+  for (const t of ['finalize the plan but change step 2 to use zod', 'why did finalize fail?', 'dont finalize', 'add a reset page']) assert.equal(isFinalizeCommand(t), false, t);
+});

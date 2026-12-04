@@ -65,6 +65,12 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
 }
 
 /** Tools whose progress is shown by their own card instead of a tool row. */
+/** A reply that is just a stage-plan JSON object (optionally fenced), e.g. {"title":…,"stages":[…]}. */
+export function looksLikeStagePlan(text: string): boolean {
+  const t = String(text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  return t.startsWith("{") && t.endsWith("}") && /"stages"\s*:\s*\[/.test(t) && /"prompt"\s*:/.test(t);
+}
+
 /** Plan mode: may this command run, must the user OK it, or is it refused? Reads package.json scripts. */
 function planCommandCheck(rawArgs: string): PlanCommandCheck {
   let command = "";
@@ -289,8 +295,21 @@ export class AgentLoop {
     this.post({ type: "planCleared" });
     this.capturingPlan = true;
     this.post({ type: "planFinalizing" });
-    await this.send(FINALIZE_PLAN_PROMPT, [], model, { quiet: true });
+    const mark = this.history.length;
+    const res = await this.send(FINALIZE_PLAN_PROMPT, [], model, { quiet: true });
+    if (!this.finalizedPlan) {
+      // Failed (gateway down, all models failed, bad JSON, stopped): the hidden finalize request
+      // must not stay in the chat — a later message would make the model answer it as raw JSON.
+      // Put the draft back so the user can simply try again.
+      this.history.length = Math.min(this.history.length, mark);
+      this.capturingPlan = false;
+      this.hasDraftPlan = true;
+      this.post({ type: "finalizeFailed", error: res.error || "Finalizing did not produce a plan." });
+    }
   }
+
+  /** A draft plan is waiting for Finalize / Keep discussing. */
+  get hasDraft(): boolean { return this.hasDraftPlan; }
 
   /** User approval starts an explicit, sequential stage loop. Shell auto-approval is opt-in. */
   async executePlan(_model: GatewayModel, stageModels?: GatewayModel[]) {
@@ -704,6 +723,17 @@ export class AgentLoop {
                 this.finalizedPlan = JSON.stringify(plan, null, 2);
                 this.post({ type: "planReady", plan });
               } catch (e: any) { error = String(e.message || e); failed = true; }
+            }
+            else if (mode === "plan" && !opts?.quiet && !opts?.stage && looksLikeStagePlan(finalContent)) {
+              // The model wrote the finalize JSON as a normal reply: show it as the stage plan, not raw JSON.
+              try {
+                const plan = parsePlan(finalContent);
+                this.finalizedPlan = JSON.stringify(plan, null, 2);
+                this.activePlanId = null;
+                this.allTouched.clear();
+                this.post({ type: "replaceAnswer", text: `Plan finalized: **${plan.title}** (${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}). Review the stages and pick a model for each, then approve.` });
+                this.post({ type: "planReady", plan });
+              } catch { /* not a valid plan: leave the reply as it is */ }
             }
           } else if (this.capturingPlan) {
             this.capturingPlan = false;

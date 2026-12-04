@@ -201,6 +201,12 @@ export type ToWebview =
   | { type: "permissions"; permissions: Permissions }
   | { type: "branch"; branch?: string }
   | { type: "toast"; text: string }
+  /** Finalizing the draft failed; the draft is back and can be finalized again. */
+  | { type: "finalizeFailed"; error: string }
+  /** The user typed "finalize": the draft card switches to "Finalizing" like a button click. */
+  | { type: "finalizeFromChat" }
+  /** Replace the text of the answer that is streaming (e.g. a raw plan JSON shown as a stage plan instead). */
+  | { type: "replaceAnswer"; text: string }
   /** A lasting note in the chat (e.g. "retrying with the backup model"), recorded with the chat. */
   | { type: "notice"; text: string; caption?: string }
   | { type: "busy"; busy: boolean }

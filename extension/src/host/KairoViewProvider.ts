@@ -10,6 +10,7 @@ import { addToChat, addToTurn, emptyTurnUsage, priceUsage } from "./usage";
 import type { ChatMessage, ChatSummary, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
 import { GatewayClient } from "../gateway/client";
+import { isFinalizeCommand } from "../agent/plan";
 import { AgentLoop } from "../agent/loop";
 import { ChatStore } from "./chatStore";
 import * as config from "./config";
@@ -625,6 +626,13 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "mapExport": await this.map?.exportMap(); break;
       case "mapOpen": await this.map?.openMap(); break;
       case "send": {
+        // Typing "finalize" / "finalize the plan" does what the Finalize Plan button does.
+        if (this.loop.hasDraft && !this.loop.isBusy && isFinalizeCommand(String(msg.text ?? ""))) {
+          if (isGatewayModel(msg.model)) this.model = msg.model;
+          this.post({ type: "finalizeFromChat" });
+          void this.loop.finalizePlan(this.model);
+          break;
+        }
         if (this.loop.awaitingPlanDecision) { this.post({ type: "chatEnd", error: "Please answer the plan question first (Finalize, Approve, or keep discussing)." }); return; }
         if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "chatEnd", error: "Open a workspace folder first." }); return; }
         if (this.loop.isBusy || this.openTurn || this.starting) { this.post({ type: "toast", text: "Kairo is still working" }); return; }

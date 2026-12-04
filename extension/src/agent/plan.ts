@@ -60,3 +60,7 @@ export function parseReceipt(text: string): string {
   }
   return receipt;
 }
+
+/** "finalize", "finalize the plan", "ok finalize it now", "finalise plan pls"… */
+const FINALIZE_WORDS = /^\s*(?:(?:ok(?:ay)?|yes|yeah|go|now|pls|please|alright)[\s,!.]*)*finali[sz]e(?:\s+(?:the|this|my|it|that))?(?:\s+(?:draft|plan))*(?:[\s,]+(?:now|pls|please|then))*[\s.!]*$/i;
+export function isFinalizeCommand(text: string): boolean { return FINALIZE_WORDS.test(text); }

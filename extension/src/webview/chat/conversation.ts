@@ -106,6 +106,14 @@ export function assistantDelta(text: string) {
   }
 }
 
+/** Replace the streaming answer's text (it is recorded with the new text when it finishes). */
+export function replaceAnswer(text: string) {
+  if (!live) { assistantDelta(text); return; }
+  live.text = text;
+  if (live.raf != null) { cancelAnimationFrame(live.raf); live.raf = null; }
+  ($(".bubble", live.row) as HTMLElement).innerHTML = renderMarkdown(text);
+}
+
 export function finishAssistant() {
   if (!live) return;
   if (live.raf != null) cancelAnimationFrame(live.raf);

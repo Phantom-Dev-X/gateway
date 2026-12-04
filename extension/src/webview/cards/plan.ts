@@ -1,7 +1,7 @@
 import { linkText } from "../core/markdown";
 import { $, el, esc, pad2 } from "../core/dom";
 import { ICON } from "../core/icons";
-import { record, state } from "../core/state";
+import { record, schedulePersist, state } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { append, bumpThinking } from "../chat/conversation";
@@ -127,20 +127,44 @@ export function addDraft(d: PlanDraft) {
   const later = el("button", "btn small quiet-btn", "Keep discussing");
   const fin = el("button", "btn primary", "Finalize Plan&nbsp; →");
   actions.append(later, fin);
-  fin.addEventListener("click", () => {
-    if (state.busy) return;
+  const markFinalizing = () => {
     actions.innerHTML = `<span class="answer-sent">Finalizing — splitting into stages…</span>`;
     ($(".draft-badge", block) as HTMLElement).textContent = "FINALIZING";
     entry.finalized = true;
+    schedulePersist();
+  };
+  fin.addEventListener("click", () => {
+    if (state.busy) return;
+    markFinalizing();
     send({ type: "finalizePlan", model: state.model });
     toast("Finalizing the draft into stages");
   });
+  activeDraft = {
+    finalizing: markFinalizing,
+    failed: (error: string) => {
+      ($(".draft-badge", block) as HTMLElement).textContent = "DRAFT";
+      entry.finalized = false;
+      schedulePersist();
+      fin.innerHTML = "Try again&nbsp; →";
+      actions.innerHTML = "";
+      const why = el("span", "answer-sent", "");
+      why.style.color = "#f3b3ba";
+      why.textContent = `Finalizing failed: ${error.slice(0, 160)}`;
+      actions.append(why, later, fin);
+      state.awaitingPlan = true;
+    },
+  };
   later.addEventListener("click", () => {
     if (state.busy) return;
     actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Okay — tell me what to change.</span>`;
     send({ type: "discussPlan" });
   });
 }
+
+/** The newest live draft card: switch it to "Finalizing", or back to its buttons after a failure. */
+let activeDraft: { finalizing: () => void; failed: (error: string) => void } | null = null;
+export function draftFinalizing() { activeDraft?.finalizing(); }
+export function draftFinalizeFailed(error: string) { activeDraft?.failed(error); }
 
 export function addDraftStatic(d: PlanDraft, finalized?: boolean) {
   append(overviewBlock(d));
