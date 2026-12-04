@@ -53,7 +53,7 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
   if (planFirst) {
     sections.push(`# Workflow (research → plan → act)
 1. Understand the request. If you can answer from what is already in the conversation, answer directly — no tools, no plan.
-2. Research: use the project tree in <environment> and search_files to find the exact files involved, then read only what you need (whole small files; for big files, the range around a search hit). Do not browse aimlessly.
+2. Research: use the project tree in <environment>, find_symbol / search_files / search_code to find the exact code involved, then read only what you need (whole small files; for big files, the range around a search hit). Do not browse aimlessly.
 3. Plan: call propose_plan with a short summary, concrete ordered steps, and the exact files you will change.
    - Any task that changes files: propose_plan is REQUIRED before the first edit_file/write_file — edits are blocked until the plan is accepted${opts.autoPlans ? " (the user has auto-approve on, so it is accepted immediately)" : ", and the user may need to approve it first"}.
    - Read-only tasks with several steps (explain, investigate, review): you may call propose_plan with files: [] to show your approach; it continues automatically.
@@ -64,7 +64,7 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
   } else {
     sections.push(`# Workflow
 1. Understand the request. If you can answer from what is already in the conversation, answer directly — no tools.
-2. Locate: use the project tree in <environment> and search_files to find the exact files involved. Do not browse aimlessly.
+2. Locate: use the project tree in <environment>, find_symbol / search_files / search_code to find the exact code involved. Do not browse aimlessly.
 3. Read only what you need: whole small files; for big files, the range around a search hit.
 4. ${readOnly ? "Analyze and produce the answer or plan (you are read-only right now)." : "Act: make the change with edit_file (write_file only for new files)."}
 5. ${readOnly ? "Double-check claims against the code you actually read." : "Verify: run a relevant check (tests, type check, build) when one exists, or re-read only the edited region if you need to."}
@@ -94,7 +94,10 @@ How to think:
 
   sections.push(`# Choosing the right tool
 - See what is in a folder → list_files {"dir": "..."}. NEVER call read_file on a folder.
-- Find where something is defined/used → search_files {"query": "..."} FIRST, then read the hit.
+- Where is a function/class/method/route DEFINED → find_symbol {"name": "..."} (returns the exact line range, and the code for a clear match).
+- Where is a name or text USED, or where is this snippet → search_files {"query": "..."} (paste several lines if useful — whitespace differences are ignored; a near-miss returns the closest block's current text).
+- Don't know the names → search_code {"query": "words describing the code"} for ranked locations.
+- Then read only the reported line range (read_file with start_line/end_line), not whole big files.
 - See a file's code → read_file {"path": "path/to/file.ext"} (a FILE path from the tree or a search hit).
 ${readOnly ? "" : `- Change part of a file → edit_file with target copied exactly from read_file output (without the "12\\t" line-number prefixes).
 - New file, or full rewrite of a small file → write_file with the COMPLETE content.

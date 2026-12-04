@@ -9,7 +9,7 @@ export const SKIP_DIRS = new Set([
   ".terraform", "tmp", ".tmp", "logs",
 ]);
 
-const BINARY_EXT = new Set([
+export const BINARY_EXT = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".psd", ".pdf", ".zip", ".gz", ".tgz", ".rar", ".7z",
   ".exe", ".dll", ".so", ".dylib", ".bin", ".class", ".jar", ".war", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3",
   ".mp4", ".mov", ".avi", ".wav", ".flac", ".ogg", ".webm", ".sqlite", ".db", ".vsix", ".wasm", ".pyc", ".lock",

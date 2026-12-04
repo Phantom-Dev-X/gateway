@@ -127,7 +127,7 @@ test('small files are read whole; long files get a range plus an outline', async
   assert.match(small.output, /lines 1-6 of 6/);
   const big = await run('read_file', { path: 'big.ts' });
   assert.match(big.output, /lines 1-250 of 600/);
-  assert.match(big.output, /L450: export function deepHelper/);
+  assert.match(big.output, /L450: function deepHelper — export function deepHelper\(\)/);
 });
 
 test('hallucinated tool names and parameter aliases are repaired', async () => {

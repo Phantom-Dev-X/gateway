@@ -10,7 +10,7 @@ The source of truth for the UI is `uploads/agent-workbench-chat.html` (Kairo con
 | 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | ✅ done (0.10.0) |
 | 4 | AI-accessible diffs + protection of human changes | ✅ done (0.10.0; unreviewed filter + plan self-check in 0.12.0) |
 | 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | ✅ done (0.12.0) |
-| 6 | Gateway indexing (file / block / symbol / summary indexes, fast search) | partly done: history/message/archive index in the extension |
+| 6 | Code indexing (file / block / symbol indexes, fast search) | ✅ done (0.13.0) |
 
 
 ---
@@ -203,10 +203,25 @@ Deliverables:
 - **Cost** only when known: reported by the provider (OpenRouter `usage.cost`) or computed from `kairo.usage.prices` (USD per 1M tokens, matched against the model label). Otherwise no cost is shown.
 - **Gateway dashboard → Usage tab:** tokens used today (total, input, output, requests, estimated share), by intelligence group, top models and by provider/key, including keys removed since.
 
-## Stage 6: Gateway indexing (separate turn, gateway repo)
+## Stage 6: Code indexing — ✅ done (0.13.0)
 - File index, block/symbol index (functions, classes, components, routes), and per-file summary index, kept up to date incrementally.
 - Fast search tools:
   - find a file by fuzzy name;
   - find a symbol or block;
   - semantic summary search;
   - ranked results with exact line ranges.
+
+**Done in 0.13.0** (in the extension, where the files are; the gateway stays a router):
+- **One in-memory code index per workspace** (`src/codeindex/`, served by `host/codeIndex.ts`). It is built in the background at startup with the shared walker (skip dirs, `.gitignore`, binary/lockfile/minified filters), with a 128 MB text budget. Files over the budget are still indexed and are read from disk when searched. Updates are incremental: Kairo's own writes re-index the file at once, file-watcher events are applied in batches, and pending events are flushed before every search.
+- **Symbol index** (`symbols.ts`): functions, classes, methods with their container, interfaces/types/enums/structs/traits, Express and Python routes, and Markdown sections, each with an exact start–end line range and a joined multi-line signature. Covers JS/TS, Python, Go, Rust, Java/Kotlin/C#/Swift/Dart/Scala, C/C++, Ruby, PHP and Markdown. Body lines are skipped (locals and nested helpers don't flood results), but any line at or above the header's indentation is checked again, so one miscounted brace can't hide the rest of a file.
+- **Block index** (`chunks.ts` + `lexical.ts`): one chunk per top-level symbol, including its doc comment and decorators. Big classes are split per member, and code outside symbols goes into blank-line-aligned windows. BM25 runs over identifiers: whole names plus their camelCase/snake_case parts, so "rate limit" finds `rateLimit` and `rate_limit`. Path and symbol names get extra weight.
+- **Snippet matching** (`match.ts`): pasted multi-line code matches regardless of indentation and spacing. A changed snippet returns the closest block, scored by token similarity per line, with its current text.
+- **Tools:**
+  - `search_files` is answered from memory and labels each hit with its enclosing function. It falls back from exact → whitespace-insensitive → closest block → all-words. A miss suggests similar definitions and related code.
+  - `find_symbol` (new) finds definitions by name, prefix, camel initials, `Class.method`, route (`GET /api/x`, tolerating a mount prefix) or file name. For a clear match it returns the code.
+  - `search_code` (new) gives ranked blocks for descriptive words.
+  - `edit_file`, when the target is not found, shows the closest block, or the other file the text is in.
+  - `read_file` outlines long files from real symbol ranges.
+- **Summary index:** not built as a separate index. The saved workspace map (Stage 2) covers areas, entry points and APIs, and `search_code` covers "where is the code that does X" through identifiers, comments and strings. Embeddings were left out on purpose: they need a model call per chunk and a vector store, go stale on every edit, and are weaker than lexical search for exact identifiers.
+- Measured on a 4,650-file / 55 MB test tree: background build ≈ 5.7 s; exact / regex / whitespace search 35–55 ms; closest-block search ≈ 200 ms; symbol lookup 30–50 ms; ranked block search ≈ 20 ms; re-indexing a changed file ≈ 30 ms. On this repo (137 files): build ≈ 0.3 s, queries 1–15 ms.
+- Palette: **Kairo: Rebuild Code Index** (also reports files, symbols, chunks and memory).

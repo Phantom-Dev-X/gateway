@@ -2,7 +2,7 @@
  * A small in-memory inverted index with BM25 ranking. Used for archived chat, change records and
  * anything else Kairo stores that the model may need to find again quickly.
  */
-const STOP = new Set("the a an and or of to in on for is are was were be it this that with as at by from not no but if then so do does did can will would should could i you we they he she my your our their me us them its into out up about than too very just also have has had".split(" "));
+export const STOP = new Set("the a an and or of to in on for is are was were be it this that with as at by from not no but if then so do does did can will would should could i you we they he she my your our their me us them its into out up about than too very just also have has had".split(" "));
 
 /** Words, identifiers and path parts; camelCase and snake_case are split too, so "readFile" finds "read". */
 export function tokenize(text: string): string[] {

@@ -46,8 +46,9 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   fn(
     "search_files",
-    "Search file CONTENTS across the workspace (like grep). Returns matching lines as path:line: text, grouped by file. " +
-      "Use FIRST when you need to find where a function, component, variable, route, string or error message is defined or used — it is much cheaper than reading files. " +
+    "Search file CONTENTS across the workspace (like grep, answered instantly from the code index). Returns matching lines as path:line: text grouped by file, each labeled with the function/class it is in. " +
+      "Use to find where a string, identifier, error message or route is USED, or to locate a code snippet: you may paste several lines — whitespace/indentation differences are ignored, and if the text was changed a bit it returns the closest block with its current text. " +
+      "For where something is DEFINED prefer find_symbol; when you don't know the exact names, use search_code. " +
       "Literal text by default; set regex:true for a regular expression. Narrow with glob (file name pattern) and dir. " +
       "Example: {\"query\":\"function handleLogin\"} or {\"query\":\"use(State|Effect)\\\\(\",\"regex\":true,\"glob\":\"*.tsx\",\"dir\":\"src\"}",
     {
@@ -56,6 +57,33 @@ export const TOOL_DEFS: ToolDef[] = [
       case_sensitive: { type: "boolean", description: "Default false (case-insensitive)." },
       glob: { type: "string", description: "Optional file-name filter, e.g. \"*.ts\" or \"*.{js,jsx}\"." },
       dir: { type: "string", description: "Optional workspace-relative directory to search in, e.g. \"src\"." },
+    },
+    ["query"]
+  ),
+  fn(
+    "find_symbol",
+    "Find where a function, class, method, interface, type, route or Markdown section is DEFINED, by name — from the code index, instantly. " +
+      "Returns each definition's exact line range (path:start-end) and signature; for a clear match it also returns the definition's code, so you often don't need read_file. " +
+      "Partial names work (prefix, camelCase initials like \"hLR\" → handleLoginRequest, fuzzy). Use \"Class.method\" to pick a method; routes look like \"POST /login\". A file name (\"auth.ts\") also lists matching files. " +
+      "Example: {\"name\":\"handleLogin\"} or {\"name\":\"AuthService.refresh\",\"include_code\":true}",
+    {
+      name: { type: "string", description: "Symbol name (or part of it), \"Class.method\", a route like \"GET /users\", or a file name." },
+      kind: { type: "string", enum: ["function", "method", "class", "interface", "type", "enum", "struct", "trait", "impl", "module", "variable", "route", "section"], description: "Optional kind filter." },
+      dir: { type: "string", description: "Optional workspace-relative directory to search in." },
+      include_code: { type: "boolean", description: "Return the best match's code (default: only when the match is unambiguous and under 150 lines). false = never." },
+    },
+    ["name"]
+  ),
+  fn(
+    "search_code",
+    "Find code by what it does when you don't know the exact names: ranks the workspace's functions/classes/blocks by the words in your query (identifiers are split, so \"rate limit retry\" finds rateLimitRetry and retry_on_rate_limit). " +
+      "Returns the best locations with exact line ranges and the lines that matched. Use descriptive words, domain terms, likely identifiers or error text. " +
+      "Example: {\"query\":\"retry after rate limit cooldown\"} or {\"query\":\"jwt token refresh\",\"dir\":\"src/auth\"}",
+    {
+      query: { type: "string", description: "Words describing the code: concepts, likely identifiers, messages." },
+      dir: { type: "string", description: "Optional workspace-relative directory." },
+      glob: { type: "string", description: "Optional file-name filter, e.g. \"*.ts\"." },
+      limit: { type: "integer", description: "Max results (default 8, max 20)." },
     },
     ["query"]
   ),
@@ -253,6 +281,8 @@ export const TOOL_EXAMPLES: Record<string, string> = {
   read_file: '{"path":"src/app.ts"}',
   list_files: '{"dir":"src"}',
   search_files: '{"query":"functionName"}',
+  find_symbol: '{"name":"functionName"}',
+  search_code: '{"query":"words describing the code"}',
   edit_file: '{"path":"src/app.ts","target":"exact old text","replacement":"new text"}',
   write_file: '{"path":"src/new-file.ts","content":"full file content"}',
   run_command: '{"command":"npm test"}',
@@ -276,7 +306,9 @@ export const TOOL_EXAMPLES: Record<string, string> = {
 const TOOL_ALIASES: Record<string, string> = {
   read: "read_file", readfile: "read_file", read_files: "read_file", cat: "read_file", open_file: "read_file", view_file: "read_file", view: "read_file", get_file: "read_file", read_file_content: "read_file",
   ls: "list_files", list: "list_files", list_dir: "list_files", list_directory: "list_files", listdir: "list_files", list_folder: "list_files", glob: "list_files", tree: "list_files", list_files_in_directory: "list_files",
-  grep: "search_files", search: "search_files", find: "search_files", search_code: "search_files", grep_search: "search_files", codebase_search: "search_files", search_file: "search_files", find_in_files: "search_files", ripgrep: "search_files",
+  grep: "search_files", search: "search_files", find: "search_files", grep_search: "search_files", search_file: "search_files", find_in_files: "search_files", ripgrep: "search_files",
+  codebase_search: "search_code", semantic_search: "search_code", search_codebase: "search_code", code_search: "search_code",
+  find_definition: "find_symbol", go_to_definition: "find_symbol", goto_definition: "find_symbol", get_definition: "find_symbol", find_symbols: "find_symbol", workspace_symbols: "find_symbol", symbol_search: "find_symbol", search_symbols: "find_symbol", find_function: "find_symbol", find_class: "find_symbol", find_file: "find_symbol",
   edit: "edit_file", replace: "edit_file", str_replace: "edit_file", str_replace_editor: "edit_file", replace_in_file: "edit_file", apply_diff: "edit_file", search_replace: "edit_file", search_and_replace: "edit_file", modify_file: "edit_file", update_file: "edit_file",
   write: "write_file", create_file: "write_file", write_to_file: "write_file", save_file: "write_file", new_file: "write_file",
   bash: "run_command", shell: "run_command", exec: "run_command", execute: "run_command", execute_command: "run_command", run: "run_command", terminal: "run_command", run_terminal_cmd: "run_command", run_shell_command: "run_command",
@@ -310,6 +342,17 @@ const ALIASES: Record<string, Record<string, string[]>> = {
     dir: ["path", "directory", "folder", "search_path", "target_directory"],
     case_sensitive: ["caseSensitive", "case"],
   },
+  find_symbol: {
+    name: ["symbol", "symbol_name", "query", "identifier", "function_name", "class_name", "function", "class", "pattern", "search", "file", "filename", "file_name", "path"],
+    include_code: ["includeCode", "with_code", "code", "include_body"],
+    dir: ["directory", "folder", "search_path", "path_prefix"],
+  },
+  search_code: {
+    query: ["q", "search", "text", "description", "pattern", "keywords", "search_term"],
+    dir: ["path", "directory", "folder", "target_directory", "search_path"],
+    glob: ["include", "file_pattern", "filePattern", "files", "file_type"],
+    limit: ["max_results", "top_k", "k", "count"],
+  },
   edit_file: {
     target: ["old_str", "old_string", "old_text", "oldText", "search", "find", "original", "old", "old_code", "from"],
     replacement: ["new_str", "new_string", "new_text", "newText", "replace", "new", "new_code", "replacement_text", "to"],
@@ -324,8 +367,8 @@ const ALIASES: Record<string, Record<string, string[]>> = {
   },
 };
 
-const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results"]);
-const BOOL_FIELDS = new Set(["regex", "case_sensitive", "screenshot", "force_google"]);
+const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results", "limit"]);
+const BOOL_FIELDS = new Set(["regex", "case_sensitive", "screenshot", "force_google", "include_code"]);
 
 /**
  * Repair common argument mistakes: alias keys, numbers sent as strings, booleans as strings,

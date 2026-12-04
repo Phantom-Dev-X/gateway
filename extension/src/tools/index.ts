@@ -6,6 +6,9 @@ import * as fsSync from "fs";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./definitions";
 import { runShell } from "./shell";
+import { fuzzyBlock } from "../codeindex/match";
+import { extractSymbols } from "../codeindex/symbols";
+import { formatOutline } from "../codeindex/format";
 export { assessCommandRisk } from "./shell";
 
 const IGNORE_DIRS = new Set([
@@ -72,6 +75,20 @@ export function registerExtraTool(name: string, handler: ExtraToolHandler) { ext
 let writeObserver: FileWriteObserver | null = null;
 export function setFileWriteObserver(o: FileWriteObserver | null) { writeObserver = o; }
 
+/**
+ * The code index (host side). When set, search_files is answered from memory, long-file outlines
+ * come from real symbol ranges, a failed edit target is located (in the file or elsewhere), and
+ * every write updates the index before the next search. Without it the tools scan the disk.
+ */
+export interface CodeIntel {
+  searchFiles(args: any): Promise<ToolResult | null>;
+  /** Where a snippet that is not in `abs` actually is (another file), or null. */
+  locateElsewhere(abs: string, snippet: string): Promise<string | null>;
+  touched(abs: string): void;
+}
+let codeIntel: CodeIntel | null = null;
+export function setCodeIntel(ci: CodeIntel | null) { codeIntel = ci; }
+
 /** SHA-256 of each file as Kairo last saw it (read or written), to notice edits made in between. */
 const seenHashes = new Map<string, string>();
 const sha = (s: string | Buffer) => crypto.createHash("sha256").update(s).digest("hex");
@@ -86,7 +103,7 @@ async function observedWrite<T extends ToolResult>(abs: string, tool: string, be
   try { result = await run(); return result; }
   finally {
     const after = result?.ok ? await fs.readFile(abs).catch(() => null) : before;
-    if (result?.ok) rememberSeen(abs, after);
+    if (result?.ok) { rememberSeen(abs, after); codeIntel?.touched(abs); }
     try { await writeObserver?.end(abs, before, after, tool, !!result?.ok); } catch { /* history must never break a write */ }
   }
 }
@@ -137,7 +154,9 @@ async function read_file(args: any): Promise<ToolResult> {
   const numbered = slice.map((l, i) => `${start + i}\t${l}`).join("\n");
   let footer = "";
   if (end < total) {
-    const rest = outline(lines, end);
+    let rest = "";
+    try { rest = formatOutline(extractSymbols(toWorkspaceRelative(abs), text), end + 1); } catch { /* fall back below */ }
+    if (!rest) rest = outline(lines, end);
     footer = `\n[Showing lines ${start}-${end} of ${total}. ${total - end} more lines. Request another range with start_line/end_line only if you need it.]` +
       (rest ? `\nOutline of lines after ${end}:\n${rest}` : "");
   }
@@ -349,6 +368,18 @@ async function edit_file(args: any): Promise<ToolResult> {
       const actual = all.slice(s0 - 1, e0).join("\n");
       return { ok: false, output: `target not found exactly — whitespace/indentation differs. A ${loose.count > 1 ? `non-unique (${loose.count} matches) ` : ""}whitespace-insensitive match is at lines ${s0}-${e0}. Retry with target copied exactly from the file:\n${actual.slice(0, 4000)}` };
     }
+    // The model's copy is off by more than whitespace: show the closest block so it can retry in one go.
+    const region = text.slice(from, until).split(/\r?\n/);
+    const offsetLine = text.slice(0, from).split("\n").length - 1;
+    const close = fuzzyBlock(region, target, 1)[0];
+    if (close) {
+      const all = text.split(/\r?\n/);
+      const s0 = close.start + offsetLine, e0 = Math.min(close.end + offsetLine, s0 + 60);
+      const actual = all.slice(s0 - 1, e0).map((l, i) => `${s0 + i}\t${l}`).join("\n");
+      return { ok: false, output: `target not found exactly. The closest block is lines ${s0}-${e0} (${Math.round(close.score * 100)}% of the target's lines match) — the file's current text there:\n${actual.slice(0, 5000)}\nRetry with target copied from this text (without the line-number prefixes), or re-read the file if this is not the right place.` };
+    }
+    const elsewhere = hasRange ? null : await codeIntel?.locateElsewhere(abs, target).catch(() => null);
+    if (elsewhere) return { ok: false, output: `target not found in ${toWorkspaceRelative(abs)}. ${elsewhere}` };
     return { ok: false, output: "target not found in the selected file/range — re-read the relevant lines and copy the target exactly (no line-number prefixes)." };
   }
   const second = text.indexOf(target, first + 1);
@@ -692,7 +723,7 @@ export async function executeTool(
       case "list_files":
         return await list_files(args);
       case "search_files":
-        return await search_files(args);
+        return (codeIntel ? await codeIntel.searchFiles(args) : null) ?? await search_files(args);
       case "run_command": {
         // Files a command creates/changes are recorded by the host's file watcher meanwhile.
         writeObserver?.commandStart?.();

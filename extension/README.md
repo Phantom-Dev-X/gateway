@@ -16,6 +16,11 @@ An AI coding agent for VS Code, powered by the local Studio Index Gateway (`http
 - **Kairo and your edits.** Kairo can list and diff recorded changes (including the edits you made since its last change), undo its own changes, and search archived conversation. It will not overwrite a file you changed since it last read it.
 - **Workspace map.** A new chat offers to map the project (read-only, only when you press **Analyze workspace**). The map covers folders and feature areas, entry points, APIs and services, scripts and test commands, and conventions. It is saved in VS Code's workspace storage and reused by every chat, so Kairo goes straight to the right files. It refreshes quietly in the background when the structure changes. **Export workspace map (.md)** gives you a handoff file for another AI.
 - **Plan check.** After carrying out an approved plan, Kairo compares what actually changed with the plan's files. Missing files or changes outside the plan show on a card, and Kairo follows up once to finish, explain or undo them. Your own edits are never treated as mistakes.
+- **Code index.** Kairo keeps an index of the workspace's code in memory and updates it as files change, so searching never re-reads the disk:
+  - Finding a definition (`find_symbol`) returns the exact line range, plus the code for a clear match.
+  - `search_files` accepts pasted code even with different indentation, and finds the closest block when the code was changed a bit.
+  - `search_code` ranks code by descriptive words.
+  - It respects `.gitignore`. **Kairo: Rebuild Code Index** rebuilds it and shows its size.
 - **Long chats** are archived automatically: the latest 7 requests stay in the conversation; older ones leave the context but stay searchable, and Kairo recalls them when needed.
 - **Task done?** After a request, Kairo asks whether the task is finished. **Yes** starts a new chat with a short summary of the old one.
 - **References and copying.** `path:line` references in replies open the file at that line. Messages and code blocks have a Copy button.
@@ -57,8 +62,11 @@ src/
   shared/                protocol (host ⇄ webview messages), models
   host/                  view provider, config, chat store, attachments, webview HTML, paths,
                          history (change history + AI history tools), turns (rewind/archive math),
-                         workspaceMap (saved map service + workspace_map tool), usage (token/cost totals)
+                         workspaceMap (saved map service + workspace_map tool), usage (token/cost totals),
+                         codeIndex (code index service)
   workspace/             workspace walker, scanner (local facts), map writer (Markdown + AI overview)
+  codeindex/             code index: symbols, structural chunks, BM25, snippet matching, tool output
+                         (host/codeIndex.ts keeps it current and serves find_symbol / search_code)
   store/                 blob store, change log + checkpoints, search index, archive, diff
   gateway/               HTTP/SSE client, reasoning parser
   agent/                 agent loop, prompts, plans, permission gate, stage checkpoints, plan self-check

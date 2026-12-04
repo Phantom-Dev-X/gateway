@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -68,6 +68,10 @@
       {
         "command": "kairo.forgetWorkspaceMap",
         "title": "Kairo: Forget Workspace Map"
+      },
+      {
+        "command": "kairo.rebuildCodeIndex",
+        "title": "Kairo: Rebuild Code Index"
       }
     ],
     "keybindings": [

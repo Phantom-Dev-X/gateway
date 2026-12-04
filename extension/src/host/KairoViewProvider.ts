@@ -3,6 +3,7 @@ import * as path from "path";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { HistoryService } from "./history";
+import { CodeIndexService } from "./codeIndex";
 import { WorkspaceMapService } from "./workspaceMap";
 import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, markInterrupted, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
 import { addToChat, addToTurn, emptyTurnUsage, priceUsage } from "./usage";
@@ -52,6 +53,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private history?: HistoryService;
   /** Saved workspace map (workspace intelligence). */
   private map?: WorkspaceMapService;
+  private codeIndex?: CodeIndexService;
   /** The request in progress (set between beginTurn and the matching chatEnd). */
   private openTurn: TurnInfo | null = null;
   private starting = false;
@@ -86,6 +88,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.recoverInterrupted();
     this.initHistory(storageUri);
     this.initMap(storageUri);
+    this.initCodeIndex();
     const current = this.chats.current();
     this.loop.restoreConversation(current.messages, current.imageRefs || []);
     this.disposables.push(vscode.workspace.onDidChangeConfiguration((e) => {
@@ -109,6 +112,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.loop.stop();
     this.history?.dispose();
     this.map?.dispose();
+    this.codeIndex?.dispose();
     for (const d of this.disposables) d.dispose();
   }
 
@@ -192,6 +196,21 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     if (!folder || !storageUri) return;
     this.map = new WorkspaceMapService(path.join(storageUri.fsPath, "kairo-map"), folder.uri.fsPath, folder.name, this.gateway, (m) => this.post(m), config.mapAutoRefresh);
     void this.map.ready.then(() => this.post({ type: "mapState", ...this.map!.view() }));
+  }
+
+  private initCodeIndex() {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!root) return;
+    try { this.codeIndex = new CodeIndexService(root); }
+    catch (err) { console.error("Kairo code index unavailable:", err); }
+  }
+
+  /** Palette: rebuild the code index from disk and report its size. */
+  async rebuildCodeIndex() {
+    if (!this.codeIndex) { void vscode.window.showInformationMessage("Open a folder to use the Kairo code index."); return; }
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Kairo: indexing workspace" }, () => this.codeIndex!.rebuild());
+    const s = this.codeIndex.stats();
+    void vscode.window.showInformationMessage(`Kairo code index: ${s.files} files, ${s.symbols} symbols, ${s.chunks} chunks (${s.memoryMB} MB) in ${s.buildMs} ms.${s.truncated ? " File limit reached — some files are not indexed." : ""}`);
   }
 
   /** Workspace map commands (palette). */

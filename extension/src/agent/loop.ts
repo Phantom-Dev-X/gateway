@@ -820,7 +820,7 @@ export class AgentLoop {
             toolOk = res.ok;
             toolOutput = res.output;
             // Re-reading identical content wastes time and context: point back to the earlier result.
-            if (toolOk && (tc.name === "read_file" || tc.name === "list_files" || tc.name === "search_files")) {
+            if (toolOk && ["read_file", "list_files", "search_files", "find_symbol", "search_code"].includes(tc.name)) {
               const key = `${tc.name}\0${tc.arguments}`;
               const seen = readCache.get(key);
               if (seen && seen.output === toolOutput && seen.repeats < 1) {
@@ -845,7 +845,7 @@ export class AgentLoop {
             consecutiveReadOnlyFailures = 0;
             if (!recoverableEdit) failed = true;
           }
-          if (toolOk && ["read_file", "search_files", "list_files"].includes(tc.name)) reads++;
+          if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code"].includes(tc.name)) reads++;
           if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); } }
             catch { failed = true; }
