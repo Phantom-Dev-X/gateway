@@ -2,10 +2,11 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import * as crypto from "crypto";
 import * as vscode from "vscode";
-import { exec } from "child_process";
 import * as fsSync from "fs";
-import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "./paths";
-import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./toolDefs";
+import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
+import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./definitions";
+import { runShell } from "./shell";
+export { assessCommandRisk } from "./shell";
 
 const IGNORE_DIRS = new Set([
   "node_modules",
@@ -34,7 +35,6 @@ const WHOLE_FILE_LINES = 400;
 /** For longer files, the default first chunk; an outline of the rest is appended. */
 const DEFAULT_READ_LINES = 250;
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|bmp|svgz|pdf|zip|gz|tgz|tar|rar|7z|woff2?|ttf|otf|eot|mp4|mov|avi|mp3|wav|ogg|wasm|exe|dll|so|dylib|bin|class|jar|pyc|lockb|sqlite|db)$/i;
-const MAX_CMD_CHARS = 4000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 export interface ToolResult {
@@ -43,7 +43,7 @@ export interface ToolResult {
 }
 
 export const TOOLS = TOOL_DEFS;
-export { canonicalToolName } from "./toolDefs";
+export { canonicalToolName } from "./definitions";
 
 /** Tools that mutate files or run commands (need approval in Plan mode). */
 export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "run_command", "save_image"]);
@@ -482,26 +482,11 @@ async function search_files(args: any): Promise<ToolResult> {
   return { ok: true, output: `${total} match${total === 1 ? "" : "es"} in ${byFile.size} file${byFile.size === 1 ? "" : "s"}:\n${body}${note}` };
 }
 
-function run_command(args: any, signal?: AbortSignal): Promise<ToolResult> {
-  const command: string = args.command ?? "";
-  if (!command) return Promise.resolve({ ok: false, output: "command required" });
-  const root = getWorkspaceRoot();
-  return new Promise((resolve) => {
-    exec(
-      command,
-      { cwd: root, signal, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, shell: process.platform === "win32" ? "cmd.exe" : "/bin/bash" },
-      (err, stdout, stderr) => {
-        let out = "";
-        if (stdout) out += stdout;
-        if (stderr) out += (out ? "\n--- stderr ---\n" : "") + stderr;
-        if (err && !out) out = String(err.message);
-        else if (err && err.code !== undefined && !stderr) out += `\n[exit code: ${err.code}]`;
-        // Keep last 4000 chars
-        if (out.length > MAX_CMD_CHARS) out = "…" + out.slice(-MAX_CMD_CHARS);
-        resolve({ ok: !err || (err as any).code === 0, output: out || "(no output)" });
-      }
-    );
-  });
+async function run_command(args: any, signal?: AbortSignal, onOutput?: (chunk: string) => void): Promise<ToolResult> {
+  const command: string = typeof args.command === "string" ? args.command : "";
+  if (!command.trim()) return { ok: false, output: "run_command needs \"command\"." };
+  const res = await runShell(command, { cwd: getWorkspaceRoot(), signal, onOutput });
+  return { ok: res.ok, output: res.output };
 }
 
 /** GET {gateway}/api/memory?id=&query= — gateway token-saver snapshots. */
@@ -609,7 +594,9 @@ export async function executeTool(
   askQuestion: (question: string, options?: string[]) => Promise<string>,
   gatewayUrl = "http://localhost:4000",
   signal?: AbortSignal,
-  imageInspectionApproved = false
+  imageInspectionApproved = false,
+  /** Live terminal output for run_command (streamed to the terminal card). */
+  onOutput?: (chunk: string) => void
 ): Promise<ToolResult> {
   const prepared = prepareToolCall(rawName, rawArgs);
   if (prepared.error) return { ok: false, output: prepared.error };
@@ -652,7 +639,7 @@ export async function executeTool(
       case "search_files":
         return await search_files(args);
       case "run_command":
-        return await run_command(args, signal);
+        return await run_command(args, signal, onOutput);
       case "ask_question": {
         const answer = await askQuestion(String(args.question ?? ""), Array.isArray(args.options) ? args.options.map(String) : undefined);
         return { ok: true, output: answer };

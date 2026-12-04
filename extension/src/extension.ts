@@ -1,21 +1,17 @@
 import * as vscode from "vscode";
-import { StudioSidebarProvider } from "./sidebar";
+import { KairoViewProvider } from "./host/KairoViewProvider";
 
-let provider: StudioSidebarProvider | undefined;
+let provider: KairoViewProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
-  provider = new StudioSidebarProvider(context.extensionUri, context.globalState, context.workspaceState);
-
+  provider = new KairoViewProvider(context.extensionUri, context.globalState, context.workspaceState);
   context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider(StudioSidebarProvider.viewType, provider, {
-      webviewOptions: { retainContextWhenHidden: true },
-    }),
-    vscode.commands.registerCommand("studioIndexCoder.open", async () => {
-      await vscode.commands.executeCommand("studioIndexCoder.sidebar.focus");
-    }),
-    vscode.commands.registerCommand("studioIndexCoder.newChat", () => provider?.newChat()),
-    vscode.commands.registerCommand("studioIndexCoder.attachActiveFile", () => void provider?.attachActiveFile()),
-    vscode.commands.registerCommand("studioIndexCoder.stop", () => provider?.stopGeneration()),
+    vscode.window.registerWebviewViewProvider(KairoViewProvider.viewType, provider, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand("kairo.open", () => vscode.commands.executeCommand(`${KairoViewProvider.viewType}.focus`)),
+    vscode.commands.registerCommand("kairo.newChat", () => provider?.newChat()),
+    vscode.commands.registerCommand("kairo.attachActiveFile", () => provider?.attachActiveFile()),
+    vscode.commands.registerCommand("kairo.stop", () => provider?.stopGeneration()),
+    vscode.commands.registerCommand("kairo.openSettings", () => vscode.commands.executeCommand("workbench.action.openSettings", "kairo")),
     { dispose: () => provider?.dispose() }
   );
 }

@@ -11,4 +11,5 @@ data/images/
 extension/out/
 extension/media/main.js
 extension/media/style.css
+extension/media/main.css
 extension/*.vsix

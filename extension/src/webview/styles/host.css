@@ -1,0 +1,115 @@
+/*
+ * Kairo inside a VS Code sidebar: the design's .window becomes the whole view.
+ * design.css stays a verbatim copy of the reference; everything Kairo adds lives here.
+ * `body.kairo` raises specificity so these win over the design's media queries.
+ */
+/* The design is drawn at a small type scale; --kairo-scale (setting kairo.uiScale) enlarges it
+   uniformly. transform keeps the layout exact; the window is sized so it fills the view after scaling. */
+:root { --kairo-scale: 1.2; }
+html, body.kairo { height: 100%; }
+body.kairo { display: block; min-height: 0; padding: 0; margin: 0; overflow: hidden; background: var(--bg, #070910); }
+body.kairo:before { display: none; }
+body.kairo .stage { display: block; position: relative; width: 100%; height: 100%; gap: 0; overflow: hidden; }
+body.kairo .stage-label { display: none; }
+body.kairo .window {
+  width: calc(100vw / var(--kairo-scale)); max-width: none;
+  height: calc(100vh / var(--kairo-scale)); max-height: none; min-height: 0;
+  position: absolute; left: 0; top: 0; margin: 0;
+  transform: scale(var(--kairo-scale)); transform-origin: 0 0;
+  border: 0; border-radius: 0; box-shadow: none;
+}
+body.kairo button { font-family: inherit; cursor: pointer; }
+body.kairo button:disabled { cursor: default; opacity: .55; }
+body.kairo .msgmain { max-width: calc(100% - 30px); }
+body.kairo .msg.user .msgmain { max-width: 86%; }
+
+/* ---- title bar additions ---- */
+.health-dot { width: 6px; height: 6px; border-radius: 50%; background: #56647d; margin-right: 4px; align-self: center; }
+.health-dot.ok { background: var(--green); box-shadow: 0 0 7px rgba(109,217,165,.45); }
+.health-dot.down { background: var(--red); box-shadow: 0 0 7px rgba(238,135,145,.4); }
+.morewrap { position: relative; }
+.moremenu { right: 0; left: auto; min-width: 150px; top: 30px; }
+.menuitem { display: block; width: 100%; text-align: left; padding: 7px 9px; border: 0; border-radius: 6px; background: transparent; color: #c5cfdf; font-size: 8.5px; }
+.menuitem:hover { background: rgba(255,255,255,.06); }
+.activemodel { font-size: 7px; color: #9fd8e6; padding: 2px 6px; border-radius: 4px; background: rgba(117,214,232,.08); margin-right: 6px; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: .03em; }
+.live-dot.busy { background: var(--purple2); box-shadow: 0 0 8px rgba(185,173,255,.6); animation: kpulse 1.2s ease-in-out infinite; }
+@keyframes kpulse { 50% { opacity: .35; } }
+
+/* ---- composer ---- */
+.sendbtn .stop-icon { display: none; }
+.sendbtn.stop .send-icon { display: none; }
+.sendbtn.stop .stop-icon { display: block; }
+.usage { font-size: 7px; color: #65738a; }
+.attach-row { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 2px 6px; }
+.attach-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 4px 3px 7px; border: 1px solid var(--line2); border-radius: 6px; background: rgba(255,255,255,.03); color: #b8c3d5; font-size: 7.5px; }
+.attach-chip img { width: 16px; height: 16px; object-fit: cover; border-radius: 3px; }
+.attach-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.attach-chip button { border: 0; background: transparent; color: #7f8ca2; font-size: 10px; line-height: 1; padding: 0 2px; }
+.composer-wrap { position: relative; }
+.drop-overlay { position: absolute; inset: 4px; display: grid; place-items: center; border: 1px dashed rgba(152,136,255,.5); border-radius: 10px; background: rgba(12,16,26,.92); color: #c7bcff; font-size: 9px; z-index: 6; }
+.drop-overlay[hidden] { display: none; }
+
+/* ---- conversation additions ---- */
+.msg-attachments { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; justify-content: flex-end; }
+.msg-attachments span { font-size: 7px; color: #8fa0b8; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,.04); }
+.bubble { overflow-wrap: anywhere; }
+.bubble h1, .bubble h2, .bubble h3, .bubble h4 { margin: 8px 0 4px; color: #eef1f8; font-size: 10.5px; }
+.bubble ul, .bubble ol { margin: 0 0 6px; padding-left: 16px; }
+.bubble li { margin: 1px 0; }
+.bubble code { font: 8.5px ui-monospace, SFMono-Regular, Consolas, monospace; padding: 1px 4px; border-radius: 4px; background: rgba(152,136,255,.1); color: #d6ceff; }
+.bubble table { border-collapse: collapse; margin: 4px 0 8px; font-size: 8.5px; }
+.bubble th, .bubble td { border: 1px solid var(--line2); padding: 3px 6px; }
+.bubble blockquote { margin: 4px 0; padding-left: 8px; border-left: 2px solid rgba(152,136,255,.4); color: #9aa7bb; }
+.bubble a { color: var(--cyan); text-decoration: none; }
+.bubble a:hover { text-decoration: underline; }
+.code-block { margin: 6px 0 8px; border: 1px solid var(--line2); border-radius: 7px; overflow: hidden; background: #080c13; }
+.code-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 8px; border-bottom: 1px solid var(--line); color: #7f8ca2; font-size: 7px; letter-spacing: .06em; text-transform: uppercase; }
+.code-head button { border: 0; background: transparent; color: #9aa7bb; font-size: 7px; }
+.code-block pre { margin: 0; padding: 8px; overflow: auto; }
+.code-block code { background: none; padding: 0; color: #cdd6e4; font-size: 8px; line-height: 1.6; }
+.fileref { color: var(--cyan); cursor: pointer; border-bottom: 1px dotted rgba(117,214,232,.4); }
+.fileref:hover { color: #a6ecf7; }
+.msg.assistant.streaming .bubble:after { content: ""; display: inline-block; width: 5px; height: 10px; margin-left: 2px; vertical-align: -1px; background: var(--purple2); animation: kpulse 1s steps(2) infinite; }
+.note-row { margin: 6px 0 10px 32px; color: #7f8ca2; font-size: 8px; display: flex; gap: 6px; align-items: center; }
+.note-row:before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #56647d; flex: none; }
+.error-row { margin: 6px 0 12px 32px; max-width: calc(100% - 34px); padding: 8px 10px; border: 1px solid rgba(238,135,145,.25); border-radius: 9px; background: rgba(238,135,145,.06); color: #f3b3ba; font-size: 8.5px; line-height: 1.55; }
+.error-row .error-actions { margin-top: 6px; display: flex; gap: 6px; }
+.workrow .rowdetail { display: block; color: #6c7a90; font-size: 7px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workrow.failed:before { background: var(--red); }
+.workrow.failed .rowstate { color: var(--red); }
+.approach-body { max-height: 260px; overflow: auto; }
+.approach-line { white-space: pre-wrap; }
+.approach-card.done .approach-state { color: var(--green); }
+.welcome-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+
+/* ---- cards ---- */
+.custom-answer { display: flex; gap: 6px; margin: 2px 0 7px; }
+.custom-answer input, .feedback-input { flex: 1; min-width: 0; height: 27px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 6px; background: rgba(5,8,13,.6); color: #dfe6f2; font: inherit; font-size: 8px; outline: none; }
+.custom-answer input:focus, .feedback-input:focus { border-color: rgba(152,136,255,.5); }
+.approval-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.risk-banner { margin: 6px 0 2px; padding: 6px 8px; border: 1px solid rgba(238,135,145,.25); border-radius: 6px; background: rgba(238,135,145,.07); color: #f3b3ba; font-size: 7.5px; }
+.terminal-output pre { max-height: 240px; overflow: auto; font-size: 7.5px; }
+.interaction-card.auto .approval-state { color: var(--cyan); }
+.plan-files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.plan-files span { font: 7px ui-monospace, Consolas, monospace; padding: 1px 5px; border-radius: 4px; background: rgba(117,214,232,.07); color: #9fd8e6; }
+.plan-steps { margin: 6px 0 0; padding-left: 16px; color: #b8c3d5; font-size: 8px; line-height: 1.6; }
+.feedback-row { display: flex; gap: 6px; margin-top: 7px; }
+.args-preview { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #070d11; color: #9fb3c8; font: 7.5px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+
+/* ---- stage / execution views ---- */
+.assign-files { margin-top: 5px; color: #6c7a90; font: 7px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.exec-stage.failed { border-color: rgba(238,135,145,.3); }
+.exec-stage.failed .exec-status { color: var(--red); }
+.logerr { color: #f3b3ba; }
+.empty-state { padding: 26px 16px; text-align: center; color: #7f8ca2; font-size: 8.5px; line-height: 1.6; }
+.empty-state strong { display: block; color: #c5cfdf; font-size: 9.5px; margin-bottom: 4px; }
+
+/* ---- history view ---- */
+.history-item { cursor: pointer; }
+.history-item.active { border-color: rgba(152,136,255,.35); }
+.history-item .delete { margin-left: auto; border: 0; background: transparent; color: #6c7a90; font-size: 11px; padding: 0 4px; }
+.history-item .delete:hover { color: var(--red); }
+body.kairo #promptInput { resize: none; }
+/* Draft footer: summary on its own line when the sidebar is narrow, actions together on the right. */
+body.kairo .draft-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; }
+body.kairo .draft-actions { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }

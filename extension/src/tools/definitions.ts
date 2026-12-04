@@ -1,4 +1,4 @@
-import { ToolDef } from "./types";
+import { ToolDef } from "../shared/protocol";
 
 /**
  * Tool schemas sent to the model.
@@ -163,9 +163,19 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   fn(
     "offer_plan_finalization",
-    "Plan mode only. After you have written a concrete, actionable draft plan (steps, exact files, verification), call this with the full draft so the user can choose to finalize it. Never use for ordinary questions or discussion. It does not execute anything.",
-    { draft: { type: "string", description: "The complete proposed plan with actionable steps and files." } },
-    ["draft"]
+    "Plan mode only. After researching, present what you found and a concrete draft plan; the user sees an overview card and a draft plan card with a Finalize Plan button. Never use for ordinary questions or discussion. It does not execute anything.",
+    {
+      title: { type: "string", description: "Short plan title." },
+      overview: { type: "string", description: "2-5 sentences: what you found in the workspace and the recommended approach." },
+      findings: { type: "array", items: { type: "string" }, description: "Key findings, each citing files (path:line where useful)." },
+      risks: { type: "array", items: { type: "string" }, description: "Risks or open questions (may be empty)." },
+      steps: {
+        type: "array",
+        description: "Ordered steps.",
+        items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string", description: "Exact files and changes." } }, required: ["title", "detail"] },
+      },
+    },
+    ["title", "overview", "steps"]
   ),
   fn(
     "save_image",

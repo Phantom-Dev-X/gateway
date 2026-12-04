@@ -1,0 +1,160 @@
+# Kairo — staged roadmap
+
+The source of truth for the UI is `uploads/agent-workbench-chat.html` (Kairo concept). The full requirements are in the user's
+"KAIRO — Final UI & Agent Feature Requirements" brief. Each stage is shippable on its own, and its tests pass before the next stage starts.
+
+| # | Stage | Status |
+|---|-------|--------|
+| 1 | New extension architecture + Kairo UI | **this turn** |
+| 2 | Workspace intelligence (consented map, export, reuse, background refresh) | next |
+| 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | planned |
+| 4 | AI-accessible diffs + protection of human changes | planned |
+| 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | planned |
+| 6 | Gateway indexing (file / block / symbol / summary indexes, fast search) | gateway turn |
+
+---
+
+## Stage 1: Architecture + Kairo UI — ✅ done (0.9.0)
+**Goal:** delete the old monolithic extension code and rebuild it as Kairo, with a clear folder structure. The UI matches the concept HTML, and every existing agent feature is kept.
+
+Structure (`extension/src`):
+```
+extension.ts                 activation only: wires host services together
+shared/                      code used by BOTH the extension host and the webview
+  protocol.ts                every host⇄webview message + chat/tool types (single source of truth)
+  models.ts                  model list (Optus, Sonnet, ICO) → gateway groups
+host/                        VS Code side
+  config.ts                  typed settings + permission policy
+  paths.ts                   workspace path safety
+  chatStore.ts               saved conversations
+  KairoViewProvider.ts       webview lifecycle + message routing
+  webviewHtml.ts             HTML shell (layout of the concept)
+  attachments.ts             active file / dropped file / image attachments
+gateway/                     talking to the local gateway
+  client.ts, reasoning.ts
+agent/                       the agent
+  loop.ts                    conversation turns, tool execution, approvals
+  prompts.ts                 system prompt
+  plan.ts                    plan parsing (draft → stages)
+  stageCheckpoint.ts         per-stage undo
+tools/                       tools the AI can call
+  definitions.ts             schemas + argument repair
+  index.ts                   executor
+  shell.ts                   streaming terminal + risk detection
+webview/                     the Kairo UI (browser side)
+  main.ts                    bootstrap + message router
+  core/                      bridge, dom helpers, icons, markdown, state, toast
+  chat/                      transcript, messages, worklog/working notes, composer
+  cards/                     question, terminal, approval, plan proposal, plan draft, workspace map
+  views/                     router + stages, execution, settings, history, changes
+  styles/                    tokens, shell, chat, cards, views (bundled into media/main.css)
+```
+Deliverables:
+- Kairo branding:
+  - extension id `kairo`;
+  - settings `kairo.*`;
+  - commands `Kairo: …`.
+- Shell from the concept:
+  - title bar (history, settings, more);
+  - workspace bar (folder, git branch, "Files & diffs");
+  - Build | Plan switch;
+  - model picker in order **Optus, Sonnet, ICO**;
+  - context line;
+  - "New session" button.
+- Conversation:
+  - every new chat starts with a friendly Kairo introduction;
+  - user messages on the right, Kairo on the left;
+  - animated thinking indicator;
+  - live worklog of activities (collapsible);
+  - "working notes" card for visible thinking;
+  - streaming markdown answers with the model in use shown on each reply.
+- Cards:
+  - question card: options plus a custom answer, and the question and answer are kept in history;
+  - terminal approval card: **Run once / Reject**, then the output **streamed live** with the exit code;
+  - read approval card;
+  - Build-mode plan proposal card.
+- Plan mode in the exact sequence:
+  1. Activities.
+  2. **Overview** of findings.
+  3. **Draft plan**.
+  4. **Finalize Plan**.
+  5. Stages view with a **per-stage model picker**.
+  6. **Approve Plan**.
+  7. Execution view: overall %, per-stage progress, current activity, completed tasks, errors, Stop and Resume.
+- Settings view with independent permissions:
+  - auto-approve **file reads** (default on);
+  - auto-approve **file edits** (default off);
+  - auto-approve **terminal commands** (default off);
+  - **always confirm destructive actions** (default on): risky commands such as `rm -rf`, `git reset --hard`, force push or `curl | sh` always ask, even with auto-approve on.
+- History view (saved conversations), toast notifications, Stop button.
+- All existing tests ported to the new paths, plus new tests for the permission policy and the terminal.
+
+## Stage 2: Workspace intelligence
+- New chat: Kairo introduces itself and offers **Analyze workspace / Not now**. Nothing is read before approval.
+- Friendly progress shows real phases: folders, entry points, APIs and services, scripts and checks, writing the guide.
+- Workspace map in Markdown:
+  - structure and feature areas;
+  - entry points;
+  - APIs and services;
+  - scripts;
+  - tech stack;
+  - conventions.
+- Saved under `.kairo/workspace-map.md` and in workspace state.
+- **Export (.md)** button (save dialog).
+- Reused by every new chat: a compact version goes into the system prompt, so there is no re-analysis.
+- File watcher with debounce: a quiet background refresh, then a "Workspace map updated" toast. Manual **Update map** button too.
+- Short replies (A, B, Yes, No, ok, thanks…) never trigger analysis or a long tool run.
+- The prompt makes Kairo acknowledge the request naturally before long operations.
+
+## Stage 3: Workspace-wide change history
+- Persistent store in `.kairo/history/`:
+  - an index plus content-addressed snapshots, so original and modified versions are kept;
+  - survives restarts and new chats.
+- AI changes: every write is recorded with request id, chat id, task text, model and time, and **grouped by request**.
+- Human changes:
+  - `onDidSaveTextDocument` records saves in the background, without blocking the save;
+  - a `FileSystemWatcher` catches changes made by other tools (git, formatters, scripts), marked "external".
+- Grouping into editing sessions:
+  - consecutive saves by the same source merge into one session when they are close in time (idle gap of 10 minutes or less) and small (each save changes 40 lines or fewer);
+  - the diff compares the state before the session with the latest save;
+  - a session can span multiple files;
+  - human, AI and external changes are never merged with each other;
+  - two AI requests are never merged;
+  - large or unrelated changes start a new entry;
+  - checkpoints are kept, so earlier versions stay restorable.
+- **Changes view** (concept "Changed files"):
+  - AI requests grouped (click a request to see its files);
+  - human sessions;
+  - a filter for "unreviewed";
+  - date, time, path, source and task on each entry.
+- **Diff view**: side by side and unified, with additions, deletions, modified hunks and file path, plus "Open in VS Code diff".
+- **Restore checkpoint** for a file or a whole group, which itself is recorded as a change. A "Review changes since last checkpoint" action.
+
+## Stage 4: AI-accessible diffs + human change protection
+- New tools:
+  - `list_changes` (workspace-wide, filter by source, file, task or time);
+  - `get_file_diff` (file, from/to checkpoint);
+  - `get_task_changes` (request id);
+  - `changes_since_my_last_edit` (human/external edits since Kairo's last operation).
+- A "Kairo is reviewing changes" activity card whenever the AI requests diffs.
+- **Protection:**
+  - before any edit, Kairo compares the file to the version it last read (hash);
+  - if the user changed it, the edit is blocked;
+  - Kairo receives the human diff and must re-read and merge;
+  - on a real conflict it asks the user with a question card;
+  - human changes are never silently discarded.
+- Post-task self-check: Kairo compares its actual diff against the plan, flags unexpected modifications and suggests corrections.
+
+## Stage 5: Reliability & insight
+- Retry a failed operation; resume an interrupted task or plan.
+- Task history across conversations, with completed, running, failed and pending states.
+- Code references (`path:line`) become clickable chips that open the file. Selected files and attachments are shown in the conversation.
+- Token usage and estimated cost per reply and per chat, when the gateway reports usage.
+
+## Stage 6: Gateway indexing (separate turn, gateway repo)
+- File index, block/symbol index (functions, classes, components, routes), and per-file summary index, kept up to date incrementally.
+- Fast search tools:
+  - find a file by fuzzy name;
+  - find a symbol or block;
+  - semantic summary search;
+  - ranked results with exact line ranges.

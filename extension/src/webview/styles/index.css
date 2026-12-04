@@ -1,0 +1,3 @@
+/* Kairo styles: the design reference first, then the sidebar adaptations and additions. */
+@import "./design.css";
+@import "./host.css";

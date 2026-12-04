@@ -3,17 +3,19 @@ import * as fs from "fs/promises";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { resolveWorkspacePath, toWorkspaceRelative } from "./paths";
-import { parsePlan, parseReceipt, StagePlan } from "./plan";
+import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
+import { parsePlan, parseReceipt, parseDraft } from "./plan";
+import { gateTool, READ_TOOLS } from "./permissions";
 const execFileAsync = promisify(execFile);
-import { GatewayClient, GatewayChatError } from "./gateway";
-export { GatewayChatError } from "./gateway";
+import { GatewayClient, GatewayChatError } from "../gateway/client";
+export { GatewayChatError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
-import { executeTool, isMutating, prepareToolCall, TOOLS } from "./tools";
+import { executeTool, isMutating, prepareToolCall, TOOLS } from "../tools";
 import { buildSystemPrompt, collectEnvironment } from "./prompts";
-import { stripGatewayTag } from "./reasoning";
+import { stripGatewayTag } from "../gateway/reasoning";
 export { buildSystemPrompt } from "./prompts";
-import { Attachment, ChatMessage, FromWebview, GatewayMode, GatewayModel, ToWebview } from "./types";
+import { Attachment, ChatMessage, GatewayMode, GatewayModel, PlanDraft, PlanProposal, Permissions, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
+import type { VisionProvider } from "../host/config";
 
 
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
@@ -25,7 +27,7 @@ function buildAttachmentBlock(a: Attachment): string {
 }
 
 export const FINALIZE_PLAN_PROMPT = `Create a staged execution plan for the user's actual request. Return only valid JSON:
-{"title":"short title","stages":[{"group":"HAIKU|SONNET|OPUS","files":["exact/workspace-relative-file.ts"],"prompt":"self-contained step: exact scoped files, changes, acceptance criteria"}]}.
+{"title":"short title","stages":[{"title":"short stage name","summary":"one sentence the user reads","group":"HAIKU|SONNET|OPUS","files":["exact/workspace-relative-file.ts"],"prompt":"self-contained step: exact scoped files, changes, acceptance criteria"}]}.
 Every stage must list 1–20 exact workspace-relative file paths to modify, with no wildcards. No mutations outside those files are allowed. Use 1 to 20 sequential, small stages. Pick the group independently per stage by difficulty. Include necessary interfaces and context in each prompt; assume the executor has no earlier chat, but can read workspace files. If a stage needs an attached image, include its exact imageId and instruct the executor to recall the cached image description; if the original is required as a project asset, specify an approved new file path and use save_image. Include necessary verification steps; shell commands are subject to user settings. Include final integration criteria in the last stage. Do not execute any changes while planning.`;
 
 /**
@@ -58,10 +60,10 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
 }
 
 /** Tools whose progress is shown by their own card instead of a tool row. */
-const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan"]);
+const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan", "run_command"]);
 const FILE_WRITE_TOOLS = ["edit_file", "write_file", "save_image"];
 
-export interface PlanProposal { summary: string; steps: string[]; files: string[]; verification?: string }
+export type { PlanProposal } from "../shared/protocol";
 
 /** Validate propose_plan arguments (already alias-normalized by prepareToolCall). */
 export function parsePlanProposal(rawArgs: string): { plan?: PlanProposal; error?: string } {
@@ -95,6 +97,17 @@ interface PendingQuestion {
   resolve: (answer: string) => void;
 }
 
+/** What the agent needs from its host (the Kairo view). Everything is a getter so settings apply live. */
+export interface AgentLoopDeps {
+  gateway: GatewayClient;
+  post: (msg: ToWebview) => void;
+  getMode: () => GatewayMode;
+  getRootName: () => string;
+  getExtraPrompt?: () => string;
+  getPermissions?: () => Permissions;
+  getVisionProvider?: () => VisionProvider;
+}
+
 export class AgentLoop {
   private abort: AbortController | null = null;
   private busy = false;
@@ -121,17 +134,30 @@ export class AgentLoop {
   private imageRefs = new Map<string, string>();
   private executedToolCallIdsByTurn = new Map<string, Map<string, Set<string>>>();
 
-  constructor(
-    private gateway: GatewayClient,
-    private post: (msg: ToWebview) => void,
-    private getMode: () => GatewayMode,
-    private getRootName: () => string,
-    private getExtraPrompt: () => string,
-    private getAutoApproveShellCommands: () => boolean = () => false,
-    private getVisionProvider: () => "groq" | "openrouter" | "cloudflare" = () => "groq",
-    /** When true, plans that change files are approved automatically (read-only plans always are). */
-    private getAutoApprovePlans: () => boolean = () => false
-  ) {}
+  private gateway: GatewayClient;
+  private post: (msg: ToWebview) => void;
+  private getMode: () => GatewayMode;
+  private getRootName: () => string;
+  private getExtraPrompt: () => string;
+  private getPermissions: () => Permissions;
+  private getVisionProvider: () => VisionProvider;
+  /** Terminal commands the user allowed for the rest of this session ("Allow this session"). */
+  private sessionAllowedCommands = new Set<string>();
+  private pendingTerminalCommand: string | null = null;
+
+  constructor(deps: AgentLoopDeps) {
+    this.gateway = deps.gateway;
+    this.post = deps.post;
+    this.getMode = deps.getMode;
+    this.getRootName = deps.getRootName;
+    this.getExtraPrompt = deps.getExtraPrompt ?? (() => "");
+    this.getPermissions = deps.getPermissions ?? (() => ({ ...DEFAULT_PERMISSIONS }));
+    this.getVisionProvider = deps.getVisionProvider ?? (() => "groq");
+  }
+
+  private getAutoApproveShellCommands(): boolean { return this.getPermissions().autoTerminal; }
+  /** "Auto-approve edits": plans that change files start without waiting (read-only plans always do). */
+  private getAutoApprovePlans(): boolean { return this.getPermissions().autoEdits; }
 
   get isBusy() {
     return this.busy;
@@ -219,17 +245,20 @@ export class AgentLoop {
   }
 
   /** User approval starts an explicit, sequential stage loop. Shell auto-approval is opt-in. */
-  async executePlan(_model: GatewayModel) {
+  async executePlan(_model: GatewayModel, stageModels?: GatewayModel[]) {
     if (this.busy || this.planRunning || !this.finalizedPlan) return;
     if (Date.now() < this.resumeNotBefore) {
-      this.post({ type: "planReady", plan: this.finalizedPlan, paused: true, resumeNotBefore: this.resumeNotBefore });
+      this.post({ type: "planReady", plan: parsePlan(this.finalizedPlan), paused: true, resumeNotBefore: this.resumeNotBefore });
       return;
     }
     if (!vscode.workspace.isTrusted) {
       this.post({ type: "chatEnd", error: "Trust this workspace in VS Code before executing a plan." });
-      this.post({ type: "planReady", plan: this.finalizedPlan }); return;
+      this.post({ type: "planReady", plan: parsePlan(this.finalizedPlan) }); return;
     }
     const plan: StagePlan = parsePlan(this.finalizedPlan);
+    // The user can pick a different model per stage in the review screen.
+    if (Array.isArray(stageModels)) plan.stages.forEach((st, i) => { const m = stageModels[i]; if (m === "OPUS" || m === "SONNET" || m === "HAIKU") st.group = m; });
+    this.finalizedPlan = JSON.stringify(plan, null, 2);
     const planTurnId = randomUUID();
     this.totalStages = plan.stages.length; this.currentStage = 0;
     const conversationBeforeStages = this.history;
@@ -256,7 +285,7 @@ export class AgentLoop {
         const stage = next.stage;
         if (stage.previousReceipt) latestReceipt = stage.previousReceipt;
         this.currentStage = stage.number;
-        this.post({ type: "stageProgress", stage: stage.number, total: this.totalStages, phase: "working", detail: "Reading and working on the approved stage." });
+        this.post({ type: "stageProgress", stage: stage.number, total: this.totalStages, phase: "working", detail: plan.stages[stage.number - 1]?.title || "Reading and working on the approved stage." });
         const allowedFiles = plan.stages[stage.number - 1]?.files;
         if (!allowedFiles?.length) throw new Error("Missing approved file scope for this stage.");
         // Resolve before execution, refusing paths outside the workspace and symlinks escaping it.
@@ -282,7 +311,7 @@ export class AgentLoop {
           (this.getAutoApproveShellCommands() ? `Shell commands may run automatically; use only necessary commands. ` : `Shell commands require explicit user approval. `) +
           `At completion include exactly one line beginning RECEIPT: followed by a cumulative factual summary ` +
           `of important previous and current changes, at most 200 UTF-8 bytes total after the label. Do not claim checks you did not run.`;
-        const result = await this.send(prompt, [], stage.group, { forceMode: "build", stage: true, internal: true, allowedPaths, turnId: planTurnId, completeTurn: false });
+        const result = await this.send(prompt, [], plan.stages[stage.number - 1]?.group || stage.group, { forceMode: "build", stage: true, internal: true, allowedPaths, turnId: planTurnId, completeTurn: false });
         if (signal.aborted) break;
         if (result.error || result.failed) {
           if (result.rateLimited) this.resumeNotBefore = Date.now() + 60_000;
@@ -332,7 +361,7 @@ export class AgentLoop {
       this.planRunning = false; this.planAbort = null; this.abort = null; this.busy = false;
       this.post({ type: "chatEnd", error });
       this.post({ type: "busy", busy: false });
-      if (error && this.finalizedPlan) this.post({ type: "planReady", plan: this.finalizedPlan, paused: true, resumeNotBefore: this.resumeNotBefore });
+      if (error && this.finalizedPlan) this.post({ type: "planReady", plan: parsePlan(this.finalizedPlan), paused: true, resumeNotBefore: this.resumeNotBefore });
     }
   }
 
@@ -397,8 +426,10 @@ export class AgentLoop {
   }
 
   /** Called when webview approves/rejects a tool. */
-  approve(callId: string, approved: boolean) {
+  approve(callId: string, approved: boolean, scope: "once" | "session" = "once") {
     if (this.pendingApproval && this.pendingApproval.callId === callId) {
+      // "Allow this session" on a terminal card: the same (non-risky) command runs without asking again.
+      if (approved && scope === "session" && this.pendingTerminalCommand) this.sessionAllowedCommands.add(this.pendingTerminalCommand);
       this.pendingApproval.resolve(approved);
       this.pendingApproval = null;
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "working", detail: approved ? "Approval received; continuing." : "Request rejected; checking outcome." });
@@ -469,7 +500,7 @@ export class AgentLoop {
 
     let error: string | undefined;
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
-    let offeredDraft = ""; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
+    let offeredDraft: PlanDraft | null = null; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
     let executedToolCallIds = this.executedToolCallIdsByTurn.get(turnId);
     if (!executedToolCallIds) {
       executedToolCallIds = new Map<string, Set<string>>();
@@ -522,9 +553,11 @@ export class AgentLoop {
           },
           onDelta,
           signal,
-          onReasoning
+          onReasoning,
+          (route) => { if (!opts?.quiet) this.post({ type: "modelInUse", group: route.group, label: route.label }); }
         );
         closeThinking();
+        if (result.usage) this.post({ type: "usage", ...result.usage });
         // Learn how this model thinks: native reasoners aren't asked for a second <think> block;
         // a response with no thinking at all makes the next reminder firmer.
         const native = !!(result as any).nativeReasoning;
@@ -552,7 +585,7 @@ export class AgentLoop {
               try {
                 const plan = parsePlan(finalContent);
                 this.finalizedPlan = JSON.stringify(plan, null, 2);
-                this.post({ type: "planReady", plan: this.finalizedPlan });
+                this.post({ type: "planReady", plan });
               } catch (e: any) { error = String(e.message || e); failed = true; }
             }
           } else if (this.capturingPlan) {
@@ -620,6 +653,8 @@ export class AgentLoop {
           if (opts?.stage && !opts.reviewOnly && ["edit_file", "write_file", "save_image"].includes(tc.name)) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "editing", detail: `Attempting ${tc.name}.` });
           if (!OWN_CARD_TOOLS.has(tc.name)) this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
 
+          /** Set when the tool rendered its own card (terminal, plan); otherwise the result goes in the work log. */
+          let shownInCard = false;
           let toolOutput: string;
           let toolOk = true;
           let userRejected = false;
@@ -641,6 +676,7 @@ export class AgentLoop {
             toolOk = false; toolOutput = planGate(tc.arguments)!;
           } else if (tc.name === "propose_plan") {
             const res = await this.handlePlanProposal(tc.id, tc.arguments, planFirst, signal);
+            shownInCard = true;
             toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
             if (res.acceptedFiles) acceptedPlanFiles = res.acceptedFiles;
           } else if (opts?.reviewOnly && isMutating(tc.name)) {
@@ -651,13 +687,12 @@ export class AgentLoop {
             toolOk = false;
             toolOutput = "Plan mode is read-only: edits and shell commands are blocked. Approve a plan or switch to Build mode first.";
           } else if (tc.name === "offer_plan_finalization") {
-            let draft = "";
-            try { draft = String(JSON.parse(tc.arguments || "{}").draft || "").trim(); } catch { /* invalid arguments */ }
-            if (mode !== "plan" || opts?.stage || draft.length < 60 || draft.length > 12000) {
-              toolOk = false; toolOutput = "Only offer finalization in Plan mode after providing an actual actionable draft plan (60–12000 characters).";
+            const parsed = mode === "plan" && !opts?.stage ? parseDraft(tc.arguments) : { error: "Only offer finalization in Plan mode." };
+            if (!parsed.draft) {
+              toolOk = false; toolOutput = parsed.error || "Invalid draft plan.";
             } else {
-              offeredDraft = draft;
-              toolOutput = "The draft will be shown to the user with a finalization question. This does not approve or execute it.";
+              offeredDraft = parsed.draft;
+              toolOutput = "The overview and draft plan are shown to the user with a Finalize Plan button. This does not approve or execute anything. End your turn with a one-line note.";
             }
           } else if (tc.name === "inspect_image") {
             let args: any;
@@ -680,17 +715,12 @@ export class AgentLoop {
             const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
             if (!approved || signal.aborted) { toolOk = false; userRejected = true; toolOutput = "Screenshot analysis was not approved; the page was not sent to Gemini."; }
             else { const res = await this.runTool(tc.name, tc.arguments); toolOk = res.ok; toolOutput = res.output; }
-          } else if (tc.name === "run_command" && !this.getAutoApproveShellCommands()) {
-            const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
-            if (!approved || signal.aborted) {
-              toolOk = false;
-              userRejected = true;
-              toolOutput = "User rejected or stopped this action; it was not run.";
-            } else {
-              const res = await this.runTool(tc.name, tc.arguments);
-              toolOk = res.ok;
-              toolOutput = res.output;
-            }
+          } else if (tc.name === "run_command") {
+            const res = await this.runTerminal(tc.id, tc.arguments, signal);
+            shownInCard = !res.noCard;
+            toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
+          } else if (READ_TOOLS.has(tc.name) && gateTool(tc.name, {}, this.getPermissions()).action === "ask" && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "read"))) {
+            toolOk = false; userRejected = true; toolOutput = "The user declined this read. Ask what they would like instead, or continue without it.";
           } else if (tc.name === "ask_question") {
             let argsObj: any = {};
             try {
@@ -739,7 +769,12 @@ export class AgentLoop {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); } }
             catch { failed = true; }
           }
-          if (!OWN_CARD_TOOLS.has(tc.name)) this.post({
+          // A card-tool that was blocked before its card appeared (plan mode, untrusted workspace…)
+          // still reports as a failed work-log row, so the user sees why nothing happened.
+          if (OWN_CARD_TOOLS.has(tc.name) && !shownInCard && !toolOk && tc.name !== "offer_plan_finalization") {
+            this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
+          }
+          if (!OWN_CARD_TOOLS.has(tc.name) || (!shownInCard && !toolOk && tc.name !== "offer_plan_finalization")) this.post({
             type: "toolEnd",
             callId: tc.id,
             name: tc.name,
@@ -831,25 +866,58 @@ export class AgentLoop {
     return { ok: false, rejected: true, output: "The user rejected the plan. Do not edit any files. Briefly ask what they would like instead." };
   }
 
-  private async runTool(name: string, rawArgs: string, imageInspectionApproved = false) {
+  private async runTool(name: string, rawArgs: string, imageInspectionApproved = false, onOutput?: (chunk: string) => void) {
     const invoke = () => executeTool(
       name,
       rawArgs,
       (q, opts) => this.waitQuestion(`q_${Date.now()}`, q, opts),
       this.gateway.url,
       this.abort?.signal,
-      imageInspectionApproved
+      imageInspectionApproved,
+      onOutput
     );
     return this.planRunning && this.stageCheckpoint ? this.stageCheckpoint.run(name, rawArgs, invoke) : invoke();
   }
 
-  private waitApproval(callId: string, name: string, args: string, diff?: string): Promise<boolean> {
+  private waitApproval(callId: string, name: string, args: string, diff?: string, kind: "read" | "edit" | "fetch" = "fetch"): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       this.pendingApproval = { callId, resolve };
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
-      this.post({ type: "approvalRequest", callId, name, args, diff });
+      this.post({ type: "approvalRequest", callId, kind, name, args, diff });
     });
   }
+
+  /**
+   * Terminal card flow: show the command, wait for Run once / Allow this session / Reject unless
+   * auto-approved, then stream the real output into the card. Risky commands always ask when
+   * "Always confirm destructive actions" is on.
+   */
+  private async runTerminal(callId: string, rawArgs: string, signal: AbortSignal): Promise<{ ok: boolean; output: string; rejected?: boolean; noCard?: boolean }> {
+    let command = "";
+    try { command = String(JSON.parse(rawArgs || "{}").command ?? ""); } catch { /* reported below */ }
+    if (!command.trim()) return { ok: false, noCard: true, output: "run_command needs \"command\"." };
+    const gate = gateTool("run_command", { command }, this.getPermissions());
+    const sessionOk = gate.action === "ask" && !gate.risk && this.sessionAllowedCommands.has(command);
+    const ask = gate.action === "ask" && !sessionOk;
+    const cwd = (() => { try { return toWorkspaceRelative(resolveWorkspacePath(".")) || "."; } catch { return "."; } })();
+    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? gate.risk : undefined });
+    if (ask) {
+      this.pendingTerminalCommand = command;
+      const decision = await this.waitApproval(callId, "run_command", rawArgs);
+      this.pendingTerminalCommand = null;
+      if (!decision || signal.aborted) {
+        this.post({ type: "terminalEnd", callId, exitCode: null, ok: false });
+        return { ok: false, rejected: true, output: "The user rejected this command; it was not run. Do not retry it unchanged — ask or choose another approach." };
+      }
+    }
+    if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "working", detail: `Running ${command.slice(0, 80)}` });
+    const res = await this.runTool("run_command", rawArgs, false, (chunk) => this.post({ type: "terminalOutput", callId, chunk }));
+    const code = /\[exit code: (-?\d+)\]\s*$/.exec(res.output);
+    this.post({ type: "terminalEnd", callId, exitCode: code ? Number(code[1]) : null, ok: res.ok });
+    return res;
+  }
+
+
 
   private waitImageApproval(callId: string, filename: string, provider: string, reason: string, question: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {

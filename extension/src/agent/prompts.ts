@@ -1,11 +1,11 @@
 import * as os from "os";
 import * as vscode from "vscode";
-import { GatewayMode } from "./types";
-import { buildProjectTree } from "./tools";
-import { toWorkspaceRelative } from "./paths";
+import { GatewayMode } from "../shared/protocol";
+import { buildProjectTree } from "../tools";
+import { toWorkspaceRelative } from "../host/paths";
 
 /**
- * System prompt for Studio Index Coder.
+ * System prompt for Kairo.
  *
  * Design notes (from studying Claude Code, Roo Code and Cline):
  *  - Give the model an explicit WORKFLOW (understand → locate → read → act → verify → report)
@@ -42,7 +42,7 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
   const sections: string[] = [];
 
   sections.push(
-    `You are Studio Index Coder, an expert software engineer working as an autonomous coding agent inside the user's VS Code workspace "${rootName}". ` +
+    `You are Kairo, an expert software engineer working as a friendly, autonomous coding agent inside the user's VS Code workspace "${rootName}". ` +
       `You solve tasks by calling tools, reading their results, and iterating until the task is fully done. You are precise, fast and economical: every tool call must move the task forward.`
   );
 
@@ -124,6 +124,8 @@ ${readOnly ? "" : "- After a successful edit_file you do not need to re-read the
 
   sections.push(`# Communication
 - Be concise and direct; no filler or flattery. Use Markdown. Reference code as path:line.
+- Be warm and natural, like a capable teammate. Before a longer operation (several reads, a command, a plan), say in one short line what you are about to do; the user sees your words as you go.
+- Short replies such as "A", "yes", "no" or "go ahead" answer your last question: act on them directly without re-researching.
 - Final reply: what you did or found, files changed, and anything the user must do — usually 1-6 lines unless they asked for detail.
 - If blocked, say what blocked you and what you tried. Never claim to have run checks or made changes you did not.`);
 
@@ -134,7 +136,7 @@ ${readOnly ? "" : "- After a successful edit_file you do not need to re-read the
   } else if (mode === "plan") {
     modeLines.push(
       "PLAN MODE (read-only): you may only read, search, list, recall, ask and use the web. Never edit files or run commands — those tools are disabled.",
-      "Investigate just enough to write a concrete plan: numbered steps, the exact files to change, and how to verify. When an actionable draft is ready, call offer_plan_finalization with the full draft. For ordinary questions, just answer."
+      "Investigate just enough to write a concrete plan: numbered steps, the exact files to change, and how to verify. When an actionable draft is ready, call offer_plan_finalization with a title, a short overview of what you found, key findings (with file references), risks, and ordered steps (each naming exact files). For ordinary questions, just answer."
     );
   } else {
     modeLines.push(

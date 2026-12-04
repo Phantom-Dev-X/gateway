@@ -1,8 +1,8 @@
 import * as fs from "fs/promises";
 import * as crypto from "crypto";
 import * as vscode from "vscode";
-import { resolveWorkspacePath } from "./paths";
-import { parseEditParts, ToolResult } from "./tools";
+import { resolveWorkspacePath } from "../host/paths";
+import { parseEditParts, ToolResult } from "../tools";
 
 const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
 type Saved = { original: Buffer | null; expected: Buffer | null; name: string };

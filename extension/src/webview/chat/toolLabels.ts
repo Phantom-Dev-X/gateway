@@ -1,0 +1,26 @@
+/** Friendly work-log labels for each tool call ("Reading src/app.ts"). Add new tools here. */
+export function describeTool(name: string, rawArgs: string): { label: string; detail: string } {
+  let a: any = {};
+  try { a = JSON.parse(rawArgs || "{}"); } catch { /* show the name only */ }
+  const path = typeof a.path === "string" ? a.path : "";
+  const short = (s: unknown, n = 70) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+  switch (name) {
+    case "read_file": return { label: `Reading ${path || "a file"}`, detail: a.start_line ? `lines ${a.start_line}–${a.end_line ?? "end"}` : "" };
+    case "list_files": return { label: `Looking through ${path || "the workspace"}`, detail: a.recursive ? "including subfolders" : "" };
+    case "search_files": return { label: `Searching for “${short(a.query ?? a.pattern, 40)}”`, detail: a.dir || a.path || a.glob ? short(a.dir || a.path || a.glob) : "" };
+    case "find_edit_match": return { label: `Locating the edit in ${path || "a file"}`, detail: "" };
+    case "edit_file": return { label: `Editing ${path || "a file"}`, detail: "" };
+    case "write_file": return { label: `Writing ${path || "a file"}`, detail: "" };
+    case "save_image": return { label: `Saving image to ${path || "the workspace"}`, detail: "" };
+    case "run_command": return { label: "Running a command", detail: short(a.command) };
+    case "web_search": return { label: `Searching the web for “${short(a.query, 40)}”`, detail: "" };
+    case "fetch_url": return { label: "Reading a web page", detail: short(a.url) };
+    case "recall_memory": return { label: "Recalling saved context", detail: short(a.query || a.id) };
+    case "inspect_image": return { label: "Taking a closer look at an image", detail: short(a.question) };
+    case "ask_haiku": return { label: "Asking ICO for a quick check", detail: short(a.question || a.prompt) };
+    case "ask_sonnet": return { label: "Consulting Sonnet", detail: short(a.question || a.prompt) };
+    case "ask_opus": return { label: "Consulting Optus", detail: short(a.question || a.prompt) };
+    case "ask_question": return { label: "Asking you a question", detail: "" };
+    default: return { label: name.replace(/_/g, " "), detail: path };
+  }
+}

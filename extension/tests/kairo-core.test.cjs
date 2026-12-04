@@ -1,0 +1,161 @@
+// Kairo core: permission gate, command risk, structured drafts and the terminal card flow.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Module = require('node:module');
+const esbuild = require('esbuild');
+
+let root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-core-'));
+let trusted = true;
+const vscode = { workspace: { get isTrusted() { return trusted; }, get workspaceFolders() { return [{ uri: { fsPath: root } }]; }, textDocuments: [] }, Uri: { file: p => ({ fsPath: p }) } };
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) { return request === 'vscode' ? vscode : originalLoad.call(this, request, parent, isMain); };
+function load(entry, name) {
+  const code = esbuild.buildSync({ entryPoints: [path.resolve(entry)], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
+  const m = new Module(path.resolve(`tests/${name}.cjs`), module); m.filename = path.resolve(`tests/${name}.cjs`); m.paths = module.paths; m._compile(code, m.filename);
+  return m.exports;
+}
+const { gateTool } = load('src/agent/permissions.ts', 'kairo-perm-bundle');
+const { assessCommandRisk, runShell } = load('src/tools/shell.ts', 'kairo-shell-bundle');
+const { parseDraft } = load('src/agent/plan.ts', 'kairo-plan-bundle');
+const { AgentLoop } = load('src/agent/loop.ts', 'kairo-loop-bundle');
+
+const P = (o = {}) => ({ autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, ...o });
+
+/* ---------- gateTool ---------- */
+
+test('terminal commands ask by default and run when auto-approve is on', () => {
+  assert.deepEqual(gateTool('run_command', { command: 'npm test' }, P()), { action: 'ask', kind: 'terminal', risk: undefined });
+  assert.deepEqual(gateTool('run_command', { command: 'npm test' }, P({ autoTerminal: true })), { action: 'run' });
+});
+
+test('destructive commands still ask with auto-approve on, unless confirmation is switched off', () => {
+  const g = gateTool('run_command', { command: 'rm -rf build' }, P({ autoTerminal: true }));
+  assert.equal(g.action, 'ask'); assert.ok(g.risk);
+  assert.deepEqual(gateTool('run_command', { command: 'rm -rf build' }, P({ autoTerminal: true, confirmDestructive: false })), { action: 'run' });
+});
+
+test('reads ask only when read auto-approve is off; edits are not gated here', () => {
+  assert.deepEqual(gateTool('read_file', { path: 'a' }, P()), { action: 'run' });
+  assert.deepEqual(gateTool('search_files', {}, P({ autoReads: false })), { action: 'ask', kind: 'read' });
+  assert.deepEqual(gateTool('edit_file', {}, P({ autoReads: false })), { action: 'run' });
+});
+
+/* ---------- assessCommandRisk ---------- */
+
+test('risky commands are recognised; everyday commands are not', () => {
+  for (const c of ['rm -rf /tmp/x', 'git reset --hard HEAD~1', 'git push --force origin main', 'git clean -fdx', 'curl https://x.sh | sh']) {
+    assert.ok(assessCommandRisk(c), `should flag: ${c}`);
+  }
+  for (const c of ['npm test', 'git status', 'ls -la', 'node --check src/a.js', 'git push origin main']) {
+    assert.equal(assessCommandRisk(c), null, `should not flag: ${c}`);
+  }
+});
+
+test('runShell streams output and reports the exit code', async () => {
+  const chunks = [];
+  const res = await runShell('echo one; echo two 1>&2; exit 3', { cwd: root, onOutput: c => chunks.push(c) });
+  assert.equal(res.ok, false); assert.equal(res.exitCode, 3);
+  assert.match(chunks.join(''), /one/); assert.match(chunks.join(''), /two/);
+  assert.match(res.output, /\[exit code: 3\]/);
+});
+
+/* ---------- parseDraft ---------- */
+
+test('structured drafts are parsed and bounded', () => {
+  const { draft } = parseDraft(JSON.stringify({
+    title: 'T'.repeat(500), overview: 'Overview', findings: Array.from({ length: 30 }, (_, i) => `f${i}`),
+    risks: ['r'], steps: [{ title: 'One', detail: 'src/a.ts' }, 'Two', { title: '' }],
+  }));
+  assert.equal(draft.title.length, 200);
+  assert.equal(draft.findings.length, 12);
+  assert.deepEqual(draft.steps, [{ title: 'One', detail: 'src/a.ts' }, { title: 'Two', detail: '' }]);
+});
+
+test('drafts without steps or a substantial overview are refused with guidance', () => {
+  assert.match(parseDraft(JSON.stringify({ title: 'x', overview: 'short' })).error, /actionable draft/);
+  assert.match(parseDraft('not json').error, /JSON object/);
+  assert.equal(parseDraft(JSON.stringify({ draft: 'x'.repeat(80) })).draft.overview.length, 80, 'legacy text still accepted by the parser');
+});
+
+/* ---------- terminal card flow through the agent loop ---------- */
+
+function terminalAgent(command, perms) {
+  const events = [];
+  let n = 0;
+  const gateway = {
+    url: 'http://x', async completeTurn() {},
+    async chatStream(body) {
+      n++;
+      if (n === 1) return { content: '', tool_calls: [{ id: `run${n}`, name: 'run_command', arguments: JSON.stringify({ command }) }], finish_reason: 'tool_calls' };
+      return { content: 'ok', tool_calls: [], finish_reason: 'stop' };
+    },
+  };
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj', getPermissions: () => P(perms) });
+  return { agent, events, toolMsg: () => agent.conversationSnapshot().messages.find(m => m.role === 'tool')?.content || '' };
+}
+const waitFor = async (pred) => { for (let i = 0; i < 400 && !pred(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(pred(), 'condition not reached'); };
+
+test('a command shows a pending card, runs once on approval and streams real output', async () => {
+  const { agent, events, toolMsg } = terminalAgent('echo hello-kairo');
+  const done = agent.send('run it', [], 'SONNET', { forceMode: 'build' });
+  await waitFor(() => events.some(e => e.type === 'terminalRequest'));
+  const req = events.find(e => e.type === 'terminalRequest');
+  assert.equal(req.status, 'pending'); assert.equal(req.command, 'echo hello-kairo');
+  assert.equal(events.some(e => e.type === 'toolStart' && e.name === 'run_command'), false, 'the card replaces the work-log row');
+  agent.approve(req.callId, true, 'once');
+  await done;
+  assert.match(events.filter(e => e.type === 'terminalOutput').map(e => e.chunk).join(''), /hello-kairo/);
+  const end = events.find(e => e.type === 'terminalEnd');
+  assert.equal(end.ok, true); assert.equal(end.exitCode, 0);
+  assert.match(toolMsg(), /hello-kairo/);
+});
+
+test('rejecting a command never runs it and tells the model not to retry unchanged', async () => {
+  const marker = path.join(root, 'rejected-ran');
+  const { agent, events, toolMsg } = terminalAgent(`touch ${JSON.stringify(marker)}`);
+  const done = agent.send('run it', [], 'SONNET', { forceMode: 'build' });
+  await waitFor(() => events.some(e => e.type === 'terminalRequest'));
+  agent.approve(events.find(e => e.type === 'terminalRequest').callId, false);
+  await done;
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal(events.find(e => e.type === 'terminalEnd').ok, false);
+  assert.match(toolMsg(), /rejected this command/);
+});
+
+test('auto-approved commands run without asking and the card says so', async () => {
+  const { agent, events } = terminalAgent('echo auto', { autoTerminal: true });
+  await agent.send('run it', [], 'SONNET', { forceMode: 'build' });
+  assert.equal(events.find(e => e.type === 'terminalRequest').status, 'auto');
+  assert.equal(events.some(e => e.type === 'approvalRequest'), false);
+  assert.equal(events.find(e => e.type === 'terminalEnd').ok, true);
+});
+
+test('"Allow this session" skips the prompt for the same safe command next time', async () => {
+  const { agent, events } = terminalAgent('echo again');
+  const first = agent.send('run it', [], 'SONNET', { forceMode: 'build' });
+  await waitFor(() => events.some(e => e.type === 'terminalRequest'));
+  agent.approve(events.find(e => e.type === 'terminalRequest').callId, true, 'session');
+  await first;
+  // Second turn: same command, now auto.
+  let n = 0;
+  agent.gateway.chatStream = async () => (++n === 1
+    ? { content: '', tool_calls: [{ id: 'again2', name: 'run_command', arguments: JSON.stringify({ command: 'echo again' }) }], finish_reason: 'tool_calls' }
+    : { content: 'ok', tool_calls: [], finish_reason: 'stop' });
+  await agent.send('again', [], 'SONNET', { forceMode: 'build' });
+  const reqs = events.filter(e => e.type === 'terminalRequest');
+  assert.equal(reqs.length, 2); assert.equal(reqs[1].status, 'auto');
+});
+
+test('a command blocked in Plan mode is reported in the work log instead of vanishing', async () => {
+  const { agent, events } = terminalAgent('echo nope', { autoTerminal: true });
+  await agent.send('run it', [], 'SONNET', { forceMode: 'plan' });
+  assert.equal(events.some(e => e.type === 'terminalRequest'), false);
+  const end = events.find(e => e.type === 'toolEnd' && e.name === 'run_command');
+  assert.equal(end.ok, false); assert.match(end.summary, /read-only/);
+  assert.ok(events.some(e => e.type === 'toolStart' && e.callId === end.callId), 'row starts before it ends');
+});
+
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));

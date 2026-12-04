@@ -12,7 +12,7 @@ vscode.WorkspaceEdit = class { constructor(){this.operations=[];} deleteFile(uri
 vscode.workspace.applyEdit = async edit => { for (const file of edit.operations) fs.unlinkSync(file); return true; };
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) { if (request === 'vscode') return vscode; return originalLoad.call(this, request, parent, isMain); };
-const bundle = esbuild.buildSync({ entryPoints: [path.resolve('src/loop.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
+const bundle = esbuild.buildSync({ entryPoints: [path.resolve('src/agent/loop.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
 const loaded = new Module(path.resolve('tests/fake-bundle.cjs'), module); loaded.filename = path.resolve('tests/fake-bundle.cjs'); loaded.paths = module.paths; loaded._compile(bundle, loaded.filename);
 const { AgentLoop, GatewayChatError } = loaded.exports;
 
@@ -42,7 +42,7 @@ function fakeGateway(kind, events) {
 function setup(kind, autoCommands = false) {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-plan-'));
   const events = []; const gateway = fakeGateway(kind, events);
-  const agent = new AgentLoop(gateway, m => events.push(m), () => 'plan', () => 'workspace', () => '', () => autoCommands);
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'plan', getRootName: () => 'workspace', getPermissions: () => ({ autoReads: true, autoEdits: false, autoTerminal: autoCommands, confirmDestructive: true }) });
   agent.finalizedPlan = JSON.stringify({ title: 'Test', stages: [{ group: 'SONNET', prompt: 'implement', files: ['good.js'] }] });
   return { agent, gateway, events };
 }
@@ -162,7 +162,7 @@ test('failed image analysis stops the turn without sending a fake placeholder', 
 });
 test('save_image writes original image as a new file and refuses to overwrite it', async () => {
   setup('normal');
-  const code = esbuild.buildSync({ entryPoints: [path.resolve('src/tools.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
+  const code = esbuild.buildSync({ entryPoints: [path.resolve('src/tools/index.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
   const m = new Module(path.resolve('tests/tool-bundle.cjs'), module); m.filename = path.resolve('tests/tool-bundle.cjs'); m.paths = module.paths; m._compile(code, m.filename);
   const original = globalThis.fetch; const bytes = Buffer.from('image fixture');
   globalThis.fetch = async () => new Response(bytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
@@ -243,13 +243,21 @@ test('draft offer appears only after an actual draft tool call; finalization req
   agent.finalizedPlan = null; agent.history = [];
   await agent.finalizePlan('SONNET');
   assert.equal(events.some(e => e.type === 'planFinalizing'), false);
-  const draft = '1. Inspect src/a.js and its existing exports.\n2. Update src/a.js and verify the changes with targeted checks.';
+  const draft = { title: 'Update a.js', overview: 'a.js exports one helper; the change is local.', findings: ['src/a.js:1 exports start()'], steps: [{ title: 'Inspect', detail: 'src/a.js exports' }, { title: 'Update and verify', detail: 'src/a.js + targeted checks' }] };
+  let legacyTried = false;
   gateway.chatStream = async body => {
-    if (body.messages.some(m => m.role === 'tool')) return { content: 'Here is the draft.', tool_calls: [], finish_reason: 'stop' };
-    return { content: '', tool_calls: [{ id: 'offer1', name: 'offer_plan_finalization', arguments: JSON.stringify({ draft }) }], finish_reason: 'tool_calls' };
+    const tools = body.messages.filter(m => m.role === 'tool');
+    if (!tools.length) { legacyTried = true; return { content: '', tool_calls: [{ id: 'offer0', name: 'offer_plan_finalization', arguments: JSON.stringify({ draft: 'x'.repeat(80) }) }], finish_reason: 'tool_calls' }; }
+    if (tools.length === 1) { assert.match(tools[0].content, /missing required parameter/); return { content: '', tool_calls: [{ id: 'offer1', name: 'offer_plan_finalization', arguments: JSON.stringify(draft) }], finish_reason: 'tool_calls' }; }
+    return { content: 'Here is the draft.', tool_calls: [], finish_reason: 'stop' };
   };
   await agent.send('Please plan this', [], 'SONNET');
-  assert.equal(events.find(e => e.type === 'draftPlan').draft, draft);
+  assert.ok(legacyTried);
+  const shown = events.find(e => e.type === 'draftPlan').draft;
+  assert.equal(shown.title, 'Update a.js');
+  assert.equal(shown.overview, draft.overview);
+  assert.deepEqual(shown.findings, draft.findings);
+  assert.deepEqual(shown.steps, draft.steps);
   assert.equal(events.some(e => e.type === 'planReady'), false);
   assert.equal(events.some(e => e.type === 'toolStart' && e.name === 'offer_plan_finalization'), false);
 });
@@ -410,7 +418,7 @@ test('gateway classifies exhausted attempts instead of relying on truncated erro
   const oldFetch = global.fetch;
   try {
     global.fetch = async () => new Response(JSON.stringify({error:{message:'SONNET failed',attempts:[{status:429,reason:'rate limit'}]}}),{status:503});
-    const build = esbuild.buildSync({entryPoints:[path.resolve('src/gateway.ts')],bundle:true,write:false,platform:'node',format:'cjs'}).outputFiles[0].text;
+    const build = esbuild.buildSync({entryPoints:[path.resolve('src/gateway/client.ts')],bundle:true,write:false,platform:'node',format:'cjs'}).outputFiles[0].text;
     const m = new Module(path.resolve('tests/gateway-fake.cjs'), module); m.filename=path.resolve('tests/gateway-fake.cjs'); m._compile(build,m.filename);
     const client = new m.exports.GatewayClient('http://localhost');
     await assert.rejects(client.chatStream({model:'SONNET',messages:[],stream:true},()=>{}), e => e.rateLimited === true);

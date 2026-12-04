@@ -1,12 +1,16 @@
 import type { Memento } from "vscode";
-import type { ChatMessage, UiHistEntry } from "./types";
+import type { ChatMessage, ChatSummary, UiHistEntry } from "../shared/protocol";
 import { randomUUID } from "crypto";
 
 export interface SavedChat {
   id: string; title: string; updatedAt: number; entries: UiHistEntry[];
   messages: ChatMessage[]; imageRefs: [string, string][];
 }
-export interface ChatSummary { id: string; title: string; updatedAt: number; count: number }
+export type { ChatSummary } from "../shared/protocol";
+
+/** Kairo's storage key, and the key used by the previous extension (imported once on first run). */
+export const CHATS_KEY = "kairo.sessions.v1";
+export const LEGACY_CHATS_KEY = "studioIndexCoder.sessions.v1";
 
 /** Workspace-local state, not project files or globally shared chat state. */
 export class ChatStore {
@@ -14,7 +18,8 @@ export class ChatStore {
   private activeId: string;
   private chain: Promise<void> = Promise.resolve();
   constructor(private state: Memento) {
-    const saved = state.get<{ activeId?: string; chats?: SavedChat[] }>("studioIndexCoder.sessions.v1", {});
+    // First run after the Kairo rename: carry the old chats over (the old key is left untouched).
+    const saved = state.get<{ activeId?: string; chats?: SavedChat[] }>(CHATS_KEY) ?? state.get<{ activeId?: string; chats?: SavedChat[] }>(LEGACY_CHATS_KEY, {}) ?? {};
     this.chats = Array.isArray(saved.chats) ? saved.chats.filter(c => typeof c?.id === "string" && Array.isArray(c.entries) && Array.isArray(c.messages)) : [];
     this.activeId = this.chats.some(c => c.id === saved.activeId) ? saved.activeId! : (this.chats[0]?.id || "");
     if (!this.activeId) this.create();
@@ -54,7 +59,7 @@ export class ChatStore {
   async save(): Promise<void> {
     // Clone before enqueueing so later chat switches cannot redirect a pending write.
     const value = JSON.parse(JSON.stringify({ activeId: this.activeId, chats: this.chats }));
-    this.chain = this.chain.catch(() => {}).then(async () => { await this.state.update("studioIndexCoder.sessions.v1", value); });
+    this.chain = this.chain.catch(() => {}).then(async () => { await this.state.update(CHATS_KEY, value); });
     return this.chain;
   }
 }

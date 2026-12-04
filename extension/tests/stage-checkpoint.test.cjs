@@ -22,7 +22,7 @@ const vscode = {
   }
 };
 const old=Module._load; Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};
-const code=esbuild.buildSync({entryPoints:[path.resolve('src/stageCheckpoint.ts')],bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+const code=esbuild.buildSync({entryPoints:[path.resolve('src/agent/stageCheckpoint.ts')],bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
 const mod=new Module(path.resolve('tests/checkpoint-bundle.cjs'),module);mod.filename=path.resolve('tests/checkpoint-bundle.cjs');mod.paths=module.paths;mod._compile(code,mod.filename);
 const {StageCheckpoint}=mod.exports;
 function setup(){root=fs.mkdtempSync(path.join(os.tmpdir(),'stage-checkpoint-'));vscode.workspace.textDocuments=[];}

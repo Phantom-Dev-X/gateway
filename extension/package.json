@@ -1,13 +1,13 @@
 {
-  "name": "studio-index-coder",
-  "displayName": "Studio Index Coder",
-  "description": "Lightweight agentic coding sidebar for your local AI Gateway (localhost:4000)",
-  "version": "0.8.0",
+  "name": "kairo",
+  "displayName": "Kairo",
+  "description": "Kairo \u2014 an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
+  "version": "0.9.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://example.com/local-gateway/studio-index-coder"
+    "url": "https://github.com/Phantom-dev-x/gateway"
   },
   "engines": {
     "vscode": "^1.85.0"
@@ -21,75 +21,109 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "studioIndexCoder",
-          "title": "Studio Index Coder",
+          "id": "kairo",
+          "title": "Kairo",
           "icon": "media/icon.svg"
         }
       ]
     },
     "views": {
-      "studioIndexCoder": [
+      "kairo": [
         {
           "type": "webview",
-          "id": "studioIndexCoder.sidebar",
-          "name": "Studio Index Coder"
+          "id": "kairo.chat",
+          "name": "Kairo"
         }
       ]
     },
     "commands": [
       {
-        "command": "studioIndexCoder.open",
-        "title": "Studio Index Coder: Open Sidebar"
+        "command": "kairo.open",
+        "title": "Kairo: Open"
       },
       {
-        "command": "studioIndexCoder.newChat",
-        "title": "Studio Index Coder: New Chat"
+        "command": "kairo.newChat",
+        "title": "Kairo: New Session"
       },
       {
-        "command": "studioIndexCoder.attachActiveFile",
-        "title": "Studio Index Coder: Attach Active File"
+        "command": "kairo.attachActiveFile",
+        "title": "Kairo: Attach Active File"
       },
       {
-        "command": "studioIndexCoder.stop",
-        "title": "Studio Index Coder: Stop Generation"
+        "command": "kairo.stop",
+        "title": "Kairo: Stop"
+      },
+      {
+        "command": "kairo.openSettings",
+        "title": "Kairo: Permissions & Settings"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "kairo.attachActiveFile",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
       }
     ],
     "configuration": {
-      "title": "Studio Index Coder",
+      "title": "Kairo",
       "properties": {
-        "studioIndexCoder.gatewayUrl": {
+        "kairo.gatewayUrl": {
           "type": "string",
           "default": "http://localhost:4000",
-          "description": "Base URL of the local AI Gateway"
+          "description": "Base URL of the local AI Gateway."
         },
-        "studioIndexCoder.model": {
+        "kairo.model": {
           "type": "string",
           "enum": [
-            "SONNET",
             "OPUS",
+            "SONNET",
             "HAIKU"
           ],
-          "default": "SONNET",
-          "description": "Default model for new chats"
+          "enumItemLabels": [
+            "Optus",
+            "Sonnet",
+            "ICO"
+          ],
+          "enumDescriptions": [
+            "Optus \u2014 fast analysis & coordination (gateway group OPUS)",
+            "Sonnet \u2014 reasoning & implementation (gateway group SONNET)",
+            "ICO \u2014 focused tasks & verification (gateway group HAIKU)"
+          ],
+          "default": "OPUS",
+          "description": "Default model for new requests."
         },
-        "studioIndexCoder.systemPrompt": {
+        "kairo.customInstructions": {
           "type": "string",
           "default": "",
-          "description": "Optional extra instructions appended to the built-in agent system prompt (e.g. project conventions)."
+          "description": "Extra instructions appended to Kairo's system prompt (project conventions, preferences)."
         },
-        "studioIndexCoder.autoApproveShellCommands": {
+        "kairo.autoApprove.reads": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Read, search and inspect workspace files without asking."
+        },
+        "kairo.autoApprove.edits": {
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "description": "Automatically run AI-proposed shell commands in trusted workspaces during Build mode and approved plan stages without asking. WARNING: commands can execute arbitrary code, delete files, access secrets or the network, and bypass stage file-scope restrictions. Plan mode and final review stay read-only. Enable only if you accept these risks."
+          "description": "Plans that create or modify files start without waiting for your approval. Kairo always shows the plan first; read-only plans never wait."
         },
-        "studioIndexCoder.autoApprovePlans": {
+        "kairo.autoApprove.terminal": {
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "description": "Build mode: the agent researches, then shows a plan before editing. When OFF (default), plans that change files wait for your approval; read-only plans always continue automatically. When ON, every plan is shown and carried out immediately. Toggle with the \"Plans\" button in the chat bar."
+          "description": "Run terminal commands without a Run once / Reject card. WARNING: commands can execute arbitrary code, delete files and access the network. Plan mode stays read-only."
         },
-        "studioIndexCoder.visionProvider": {
+        "kairo.confirmDestructive": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Always ask before risky commands (recursive deletes, git reset --hard, force push, curl | sh, sudo, publishing\u2026), even when terminal auto-approve is on."
+        },
+        "kairo.visionProvider": {
           "type": "string",
           "enum": [
             "groq",

@@ -25,10 +25,10 @@ function load(entry, name) {
   const mod = new Module(path.resolve(`tests/${name}.cjs`), module); mod.filename = path.resolve(`tests/${name}.cjs`); mod.paths = module.paths; mod._compile(code, mod.filename);
   return mod.exports;
 }
-const tools = load('src/tools.ts', 'intel-tools-bundle');
-const reasoning = load('src/reasoning.ts', 'intel-reasoning-bundle');
-const prompts = load('src/prompts.ts', 'intel-prompts-bundle');
-const gatewayMod = load('src/gateway.ts', 'intel-gateway-bundle');
+const tools = load('src/tools/index.ts', 'intel-tools-bundle');
+const reasoning = load('src/gateway/reasoning.ts', 'intel-reasoning-bundle');
+const prompts = load('src/agent/prompts.ts', 'intel-prompts-bundle');
+const gatewayMod = load('src/gateway/client.ts', 'intel-gateway-bundle');
 const run = (name, args) => tools.executeTool(name, typeof args === 'string' ? args : JSON.stringify(args), async () => '', 'http://localhost:4000');
 
 function setup() {
@@ -240,7 +240,8 @@ test('native reasoning and <think> text form ONE continuous thought before the a
     const firstText = events.findIndex(e => e[0] === 'text');
     assert.ok(events.slice(firstText).every(e => e[0] === 'text'), 'no visible text between thought parts');
     assert.equal(events.filter(e => e[0] === 'think').map(e => e[1]).join(''), 'native thought. Goal: x\nNext: answer');
-    assert.equal(r.content, '*[BUILD | SONNET -> m]*\n\nThe answer.', 'model label kept, placed before the answer');
+    assert.equal(r.content, 'The answer.', 'routing label removed from the visible answer');
+    assert.equal(r.route.group, 'SONNET', 'routing label parsed into the route (shown as the model chip)');
   } finally { global.fetch = realFetch; }
 });
 
@@ -260,7 +261,7 @@ test('tool-call-only responses with a thought show no stray label text', async (
 });
 
 test('think reminder is added to the outgoing request only, and escalates after a skipped thought', async () => {
-  const loopMod = load('src/loop.ts', 'intel-loop-bundle');
+  const loopMod = load('src/agent/loop.ts', 'intel-loop-bundle');
   setup();
   const bodies = [];
   let n = 0;
@@ -274,7 +275,7 @@ test('think reminder is added to the outgoing request only, and escalates after 
     }
   };
   const events = [];
-  const agent = new loopMod.AgentLoop(gateway, m => events.push(m), () => 'build', () => 'proj', () => '');
+  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj' });
   const result = await agent.send('Read app.js', [], 'SONNET');
   assert.equal(result.error, undefined);
   const firstLast = bodies[0].messages.at(-1);
@@ -304,7 +305,7 @@ test('gateway client tells native reasoning apart from written <think> blocks', 
 });
 
 test('models with built-in reasoning are not asked for a second <think> block, and it is remembered per group', async () => {
-  const loopMod = load('src/loop.ts', 'intel-loop-native-bundle');
+  const loopMod = load('src/agent/loop.ts', 'intel-loop-native-bundle');
   setup();
   const bodies = [];
   let n = 0;
@@ -317,7 +318,7 @@ test('models with built-in reasoning are not asked for a second <think> block, a
       return { content: 'Done.', reasoning: 'native', nativeReasoning: true, tool_calls: [], finish_reason: 'stop' };
     }
   };
-  const agent = new loopMod.AgentLoop(gateway, () => {}, () => 'plan', () => 'proj', () => '');
+  const agent = new loopMod.AgentLoop({ gateway, post: () => {}, getMode: () => 'plan', getRootName: () => 'proj' });
   await agent.send('Read app.js', [], 'OPUS');
   assert.match(bodies[1].messages.at(-1).content, /built-in reasoning \(no separate <think> block needed\)/);
   await agent.send('Again', [], 'OPUS');
@@ -329,7 +330,7 @@ test('models with built-in reasoning are not asked for a second <think> block, a
 /* ---------------- research → plan → approval → act ---------------- */
 
 function planAgent(script, { autoPlans = false, mode = 'build' } = {}) {
-  const loopMod = load('src/loop.ts', 'intel-loop-plan-bundle');
+  const loopMod = load('src/agent/loop.ts', 'intel-loop-plan-bundle');
   const bodies = []; const events = []; let n = 0;
   const gateway = {
     url: 'http://localhost:4000', async completeTurn() {},
@@ -340,7 +341,7 @@ function planAgent(script, { autoPlans = false, mode = 'build' } = {}) {
       return { content: '', reasoning: 'Goal: x', tool_calls: step.map((c, i) => ({ id: `c${n}_${i}`, name: c[0], arguments: JSON.stringify(c[1]) })), finish_reason: 'tool_calls' };
     }
   };
-  const agent = new loopMod.AgentLoop(gateway, m => events.push(m), () => mode, () => 'proj', () => '', () => false, () => 'groq', () => autoPlans);
+  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => mode, getRootName: () => 'proj', getPermissions: () => ({ autoReads: true, autoEdits: autoPlans, autoTerminal: false, confirmDestructive: true }) });
   return { agent, bodies, events, toolMsgs: () => agent.conversationSnapshot().messages.filter(m => m.role === 'tool').map(m => m.content) };
 }
 const EDIT = ['edit_file', { path: 'src/app.js', target: 'const port = 3000;', replacement: 'const port = 4000;' }];
@@ -438,7 +439,7 @@ test('propose_plan arguments from weak models are repaired; bad plans get action
   assert.equal(p.error, undefined);
   assert.deepEqual(p.args.steps, ['edit a', 'test']);
   assert.deepEqual(p.args.files, ['src/a.ts', 'src/b.ts']);
-  const loopMod = load('src/loop.ts', 'intel-loop-parse-bundle');
+  const loopMod = load('src/agent/loop.ts', 'intel-loop-parse-bundle');
   assert.match(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: [], files: [] })).error, /1-30 concrete steps/);
   assert.match(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: ['a'], files: ['src/*.ts'] })).error, /no wildcards/);
   assert.deepEqual(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: ['a'], files: ['./src\\a.ts'] })).plan.files, ['src/a.ts']);

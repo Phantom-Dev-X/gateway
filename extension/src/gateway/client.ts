@@ -1,5 +1,22 @@
-import { GatewayMode, GatewayState } from "./types";
+import { GatewayMode, GatewayState } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
+
+/** Where the gateway sent a request: model group plus a readable "Provider / model" label. */
+export interface GatewayRoute { group: string; label: string }
+export interface TokenUsage { prompt: number; completion: number; total: number }
+
+/** "*[BUILD | SONNET -> Groq / qwen3]*" → { group: "SONNET", label: "Groq / qwen3" } */
+export function parseGatewayRoute(tag: string): GatewayRoute | undefined {
+  const m = /\[(?:PLAN|BUILD) \| ([A-Z]+) -> ([^\]]*)\]/.exec(tag);
+  return m ? { group: m[1], label: m[2].trim() } : undefined;
+}
+
+function readUsage(u: any): TokenUsage | undefined {
+  const prompt = Number(u.prompt_tokens ?? u.input_tokens ?? 0) || 0;
+  const completion = Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0;
+  const total = Number(u.total_tokens ?? prompt + completion) || 0;
+  return total ? { prompt, completion, total } : undefined;
+}
 
 export class GatewayChatError extends Error {
   constructor(message: string, public readonly rateLimited: boolean) { super(message); }
@@ -99,7 +116,9 @@ export class GatewayClient {
     },
     onDelta: (text: string) => void,
     signal?: AbortSignal,
-    onReasoning?: (text: string) => void
+    onReasoning?: (text: string) => void,
+    /** Which provider/model the gateway routed this request to (from its routing label). */
+    onRoute?: (route: GatewayRoute) => void
   ): Promise<{
     content: string;
     reasoning: string;
@@ -107,6 +126,8 @@ export class GatewayClient {
     nativeReasoning: boolean;
     tool_calls: { id: string; name: string; arguments: string; extra_content?: unknown }[];
     finish_reason: string | null;
+    route?: GatewayRoute;
+    usage?: TokenUsage;
   }> {
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
@@ -135,18 +156,16 @@ export class GatewayClient {
     const toolAcc = new Map<number, { id: string; name: string; arguments: string; extra_content?: unknown }>();
     let finish_reason: string | null = null;
 
-    // The gateway prefixes its model label to the first content chunk. Hold it back until real
-    // answer text starts, so it never splits the thoughts (native reasoning + <think>) in two.
+    // The gateway prefixes its routing label ("*[BUILD | SONNET -> Groq / qwen]*") to the first
+    // content chunk. Kairo shows it as a model chip, so it is taken out of the answer text.
     let firstContent = true;
-    let heldTag = "";
+    let route: GatewayRoute | undefined;
+    let usage: TokenUsage | undefined;
+    let leading = true;
     const emit = (part: { text: string; thinking: string }) => {
       if (part.thinking) { reasoning += part.thinking; onReasoning?.(part.thinking); }
       let text = part.text;
-      if (heldTag) {
-        if (!text.trim()) return;
-        text = `${heldTag}\n\n${text.replace(/^\s+/, "")}`;
-        heldTag = "";
-      }
+      if (leading) { text = text.replace(/^\s+/, ""); if (text) leading = false; }
       if (text) { content += text; onDelta(text); }
     };
 
@@ -162,6 +181,7 @@ export class GatewayClient {
         return;
       }
       if (json?.error) throw new Error(`Gateway stream error: ${String(json.error.message || json.error)}`);
+      if (json?.usage && typeof json.usage === "object") usage = readUsage(json.usage);
       const choice = json?.choices?.[0];
       if (!choice) return;
       if (choice.finish_reason) finish_reason = choice.finish_reason;
@@ -173,7 +193,7 @@ export class GatewayClient {
         if (firstContent) {
           firstContent = false;
           const split = splitGatewayTag(piece);
-          if (split.tag) { heldTag = split.tag; piece = split.rest; }
+          if (split.tag) { route = parseGatewayRoute(split.tag); piece = split.rest; if (route) onRoute?.(route); }
         }
         if (piece) emit(splitter.push(piece));
       }
@@ -218,7 +238,7 @@ export class GatewayClient {
       }))
       .filter((t) => t.name);
 
-    return { content, reasoning, nativeReasoning, tool_calls, finish_reason };
+    return { content, reasoning, nativeReasoning, tool_calls, finish_reason, route, usage };
   }
 
   async completeTurn(turnId: string): Promise<void> {
