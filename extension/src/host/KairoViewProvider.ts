@@ -79,6 +79,10 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       getPermissions: config.permissions,
       getVisionProvider: config.visionProvider,
       getContextNotes: () => this.contextNotes(),
+      getUserEditedFiles: async () => {
+        if (!this.history) return [];
+        try { return [...new Set(this.history.changes.humanSinceLastAi().map((r) => r.path))]; } catch { return []; }
+      },
       changesDuringTurn: async () => {
         const turn = this.openTurn;
         if (!turn?.cpBefore || !this.history) return [];

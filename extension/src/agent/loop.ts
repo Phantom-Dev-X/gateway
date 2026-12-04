@@ -14,7 +14,7 @@ export { GatewayChatError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
 import { executeTool, forgetSeen, isMutating, prepareToolCall, TOOLS } from "../tools";
-import { buildSystemPrompt, collectEnvironment } from "./prompts";
+import { buildSystemPrompt, collectEnvironment, collectTurnDetails } from "./prompts";
 import { loadProjectRules } from "./projectRules";
 import { autoContinueNote, looksLikeAnnouncement } from "./announce";
 import { stripGatewayTag } from "../gateway/reasoning";
@@ -75,17 +75,10 @@ export type ThinkState = "unknown" | "native" | "tags" | "none";
  * Models with built-in reasoning are not asked for a second <think> block (no double thinking).
  */
 export function withThinkReminder(messages: ChatMessage[], state: ThinkState | boolean, extra = ""): ChatMessage[] {
-  const last = messages[messages.length - 1];
-  if (!last || (last.role !== "user" && last.role !== "tool") || typeof last.content !== "string") return messages;
   const st: ThinkState = state === true ? "none" : state === false ? "tags" : state;
-  const notes: Record<ThinkState, string> = {
-    unknown: "Think first — in your built-in reasoning if you have it, otherwise in a <think> block (Goal / Known / Missing / Next) — then respond or call tools.",
-    native: "Think first in your built-in reasoning (no separate <think> block needed), then respond or call tools.",
-    tags: "Start your response with the <think> block (Goal / Known / Missing / Next), then respond or call tools.",
-    none: "Your previous response skipped the mandatory thinking. Start THIS response with a <think> block (Goal / Known / Missing / Next), then respond or call tools.",
-  };
-  const note = notes[st] + (extra ? ` ${extra}` : "");
-  return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n<system-reminder>${note}</system-reminder>` }];
+  // Models with built-in reasoning think on their own: only the extra note (if any) is added.
+  const note = st === "native" ? extra : `Think first if this step needs it (built-in reasoning, or a short <think> block); routine steps go straight to the tool calls.${extra ? ` ${extra}` : ""}`;
+  return note ? withReminder(messages, note) : messages;
 }
 
 /** Tools a stage executor gets: apply edits, run the plan's checks, read its own files as a fallback. */
@@ -193,6 +186,8 @@ export interface AgentLoopDeps {
   getVisionProvider?: () => VisionProvider;
   /** Extra context for the system prompt: archived-conversation index, carried-over task summary. */
   getContextNotes?: () => string;
+  /** Files the user edited since Kairo's last change (listed in the per-turn details). */
+  getUserEditedFiles?: () => Promise<string[]>;
   /** Every recorded file change since the open request started (AI, commands, your saves). */
   changesDuringTurn?: () => Promise<RecordedChange[]>;
 }
@@ -236,6 +231,7 @@ export class AgentLoop {
   private getPermissions: () => Permissions;
   private getVisionProvider: () => VisionProvider;
   private getContextNotes: () => string;
+  private getUserEditedFiles: () => Promise<string[]>;
   private changesDuringTurn?: () => Promise<RecordedChange[]>;
   /** Accepted plan files of a request that failed or was stopped, so Continue can keep editing them. */
   private resumePlanFiles: string[] | null = null;
@@ -252,6 +248,7 @@ export class AgentLoop {
     this.getPermissions = deps.getPermissions ?? (() => ({ ...DEFAULT_PERMISSIONS }));
     this.getVisionProvider = deps.getVisionProvider ?? (() => "groq");
     this.getContextNotes = deps.getContextNotes ?? (() => "");
+    this.getUserEditedFiles = deps.getUserEditedFiles ?? (async () => []);
     this.changesDuringTurn = deps.changesDuringTurn;
   }
 
@@ -670,6 +667,7 @@ export class AgentLoop {
       return true;
     });
     let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
+    let requestNo = 0; let lastToolFailed = false;
     /** Identical read results seen in this send(), to stop wasteful re-reads. */
     const readCache = new Map<string, { output: string; repeats: number }>();
 
@@ -699,7 +697,11 @@ export class AgentLoop {
         else if (!last || last.role !== "user") this.history.push({ role: "user", content: RESUME_NOTE });
         messages = [system, ...this.history];
       } else {
-        const userContent = parts.length ? parts.join("\n\n") + "\n\n" + userText : userText;
+        let details = "";
+        if (!opts?.quiet && !opts?.stage) {
+          try { details = await collectTurnDetails(await this.getUserEditedFiles()); } catch { /* optional context */ }
+        }
+        const userContent = (parts.length ? parts.join("\n\n") + "\n\n" + userText : userText) + (details ? `\n\n${details}` : "");
         const userMessage: ChatMessage = { role: "user", content: userContent };
         messages = [system, ...this.history, userMessage];
         this.history.push(userMessage);
@@ -725,9 +727,14 @@ export class AgentLoop {
           if (!opts?.quiet) this.post({ type: "thinkingDelta", text: t });
         };
 
+        // Adaptive thinking (like Roo Code, no thinking forced on every step): the reminder is added at the
+        // start of a request and after a failed tool, where thinking pays off; routine steps get none.
+        const planNote = planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "";
+        const thinkPoint = requestNo === 0 || lastToolFailed;
         const outgoing = opts?.stage && !opts.reviewOnly
           ? withReminder(messages, STAGE_REMINDER)
-          : withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "");
+          : thinkPoint ? withThinkReminder(messages, thinkState, planNote) : planNote ? withReminder(messages, planNote) : messages;
+        requestNo++; lastToolFailed = false;
         if (retryHint) outgoing.push({ role: "user", content: retryHint });
         let result: Awaited<ReturnType<GatewayClient["chatStream"]>>;
         try {
@@ -1025,6 +1032,7 @@ export class AgentLoop {
             }
           }
 
+          if (!toolOk) lastToolFailed = true;
           const readOnlyFailure = !toolOk && !isMutating(tc.name) && !userRejected;
           const recoverableEdit = !!opts?.stage && tc.name === "edit_file" && !toolOk && !userRejected && editRecoveryAttempts < 2 && /target not found|target is not unique|SHA-256 mismatch|changed since read|Line range is outside/i.test(toolOutput);
           if (recoverableEdit) {

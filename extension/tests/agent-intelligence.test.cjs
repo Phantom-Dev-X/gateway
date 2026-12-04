@@ -253,13 +253,14 @@ test('project rules: AGENTS.md / CLAUDE.md / .kairo/rules are loaded, deduplicat
 
 /* ---------------- mandatory thinking ---------------- */
 
-test('prompt makes thinking mandatory, adaptive (no double thinking) and uncapped', () => {
+test('thinking is adaptive (Roo-style): needed steps only, built-in reasoning not duplicated, uncapped', () => {
   const p = prompts.buildSystemPrompt('proj', 'build', '', {});
-  assert.match(p, /Response format \(MANDATORY for every response\)/);
-  assert.match(p, /including responses that only call tools/);
-  assert.match(p, /Goal:[\s\S]*Known:[\s\S]*Missing:[\s\S]*Next:/);
-  assert.match(p, /built-in reasoning\/thinking channel, that IS your thinking[\s\S]*do NOT repeat it in a <think> block/);
-  assert.match(p, /Think as much as the step needs/);
+  assert.match(p, /# Thinking/);
+  assert.match(p, /Routine steps \(an obvious read, a planned edit, a check\) need no thinking text/);
+  assert.match(p, /Goal \/ Known \/ Missing \/ Next/);
+  assert.match(p, /built-in reasoning if you have one \(never repeat it in a <think> block\)/);
+  assert.match(p, /Think as long as the problem needs/);
+  assert.doesNotMatch(p, /MANDATORY for every response/);
   assert.ok(!/2-8 lines/.test(p), 'no length cap on thinking');
 });
 
@@ -298,7 +299,7 @@ test('tool-call-only responses with a thought show no stray label text', async (
   } finally { global.fetch = realFetch; }
 });
 
-test('think reminder is added to the outgoing request only, and escalates after a skipped thought', async () => {
+test('think reminder only at the start of a request and after a failed tool; never stored; details ride on the user message', async () => {
   const loopMod = load('src/agent/loop.ts', 'intel-loop-bundle');
   setup();
   const bodies = [];
@@ -309,18 +310,21 @@ test('think reminder is added to the outgoing request only, and escalates after 
       bodies.push(structuredClone(body));
       n++;
       if (n === 1) return { content: '', reasoning: '', nativeReasoning: false, tool_calls: [{ id: 't1', name: 'read_file', arguments: '{"path":"src/app.js"}' }], finish_reason: 'tool_calls' };
+      if (n === 2) return { content: '', reasoning: '', nativeReasoning: false, tool_calls: [{ id: 't2', name: 'read_file', arguments: '{"path":"src/missing.js"}' }], finish_reason: 'tool_calls' };
       onReasoning?.('Goal: done'); return { content: 'Done.', reasoning: 'Goal: done', nativeReasoning: false, tool_calls: [], finish_reason: 'stop' };
     }
   };
   const events = [];
-  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj' });
+  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj', getUserEditedFiles: async () => ['src/app.js'] });
   const result = await agent.send('Read app.js', [], 'SONNET');
   assert.equal(result.error, undefined);
-  const firstLast = bodies[0].messages.at(-1);
-  assert.match(firstLast.content, /^Read app\.js\n\n<system-reminder>Think first — in your built-in reasoning if you have it, otherwise in a <think> block/);
-  const secondLast = bodies[1].messages.at(-1);
-  assert.equal(secondLast.role, 'tool');
-  assert.match(secondLast.content, /skipped the mandatory thinking. Start THIS response with a <think> block/);
+  const first = bodies[0].messages.at(-1).content;
+  assert.match(first, /^Read app\.js\n\n<environment_details>\nTime: [\s\S]*Files the user edited since your last change \(re-read before editing them\): src\/app\.js\n<\/environment_details>/);
+  assert.match(first, /<system-reminder>Think first if this step needs it/);
+  assert.doesNotMatch(bodies[1].messages.at(-1).content, /Think first/, 'routine step after a good tool result: no think reminder');
+  assert.match(bodies[2].messages.at(-1).content, /<system-reminder>Think first if this step needs it/, 'after a failed tool: reminder');
+  assert.equal(bodies[0].messages[0].content, bodies[2].messages[0].content, 'system prompt identical across requests');
+  assert.doesNotMatch(bodies[0].messages[0].content, /Time: |Open tabs: |Active file: /, 'volatile details are not in the system prompt');
   const history = agent.conversationSnapshot().messages;
   assert.ok(!JSON.stringify(history).includes('system-reminder'), 'reminders never persist in history');
   assert.ok(events.some(e => e.type === 'thinkingDelta') && events.some(e => e.type === 'thinkingDone'));
@@ -358,11 +362,11 @@ test('models with built-in reasoning are not asked for a second <think> block, a
   };
   const agent = new loopMod.AgentLoop({ gateway, post: () => {}, getMode: () => 'plan', getRootName: () => 'proj' });
   await agent.send('Read app.js', [], 'OPUS');
-  assert.match(bodies[1].messages.at(-1).content, /built-in reasoning \(no separate <think> block needed\)/);
+  assert.doesNotMatch(bodies[1].messages.at(-1).content, /Think first/);
   await agent.send('Again', [], 'OPUS');
-  assert.match(bodies[2].messages.at(-1).content, /no separate <think> block needed/, 'second message starts already knowing');
+  assert.doesNotMatch(bodies[2].messages.at(-1).content, /Think first/, 'second message starts already knowing');
   await agent.send('Other group', [], 'HAIKU');
-  assert.match(bodies[3].messages.at(-1).content, /otherwise in a <think> block/, 'other groups are not assumed');
+  assert.match(bodies[3].messages.at(-1).content, /Think first if this step needs it/, 'other groups are not assumed');
 });
 
 /* ---------------- research → plan → approval → act ---------------- */
