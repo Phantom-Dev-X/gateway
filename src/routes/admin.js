@@ -32,6 +32,7 @@ import { getMode, setMode } from '../utils/modeState.js';
 import { searchFileChunks } from '../utils/fileChunker.js';
 import { analyzeImage, recallImage, recallImageNote, listImageNotes, imageInspectionStatus, inspectImage, originalImage, findImages, deleteImage } from '../utils/imageArchive.js';
 import { createPlan, getPlan, nextStage, completeStage, finishPlan } from '../utils/stagePlans.js';
+import { usageSummary, getBudgets, setBudget } from '../utils/usageLedger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -311,6 +312,22 @@ router.get('/state', (_req, res) => {
   });
 });
 
+// Token usage per provider key today, what is left (reported by the provider or estimated from
+// your budget), and totals per model tier. Used by the Kairo usage panel.
+router.get('/usage', (_req, res) => {
+  const keys = listKeys().filter((k) => k.enabled !== false).map((k) => ({ id: k.id, providerId: k.providerId, label: k.label, status: k.status }));
+  res.json(usageSummary({ keys, providers: Object.values(getAllProviders()), groups: getGroups() }));
+});
+
+router.get('/usage/budgets', (_req, res) => res.json(getBudgets()));
+
+router.put('/usage/budgets/:providerId', (req, res) => {
+  const providerId = String(req.params.providerId || '');
+  if (!getAllProviders()[providerId]) return res.status(404).json({ error: 'Unknown provider' });
+  try { res.json(setBudget(providerId, req.body?.tokensPerDay ?? null)); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+
 router.post('/mode', (req, res) => {
   const { mode } = req.body || {};
   const updated = setMode(mode);
@@ -339,6 +356,12 @@ router.post('/keys', (req, res) => {
       return res.status(400).json({
         error: 'Cloudflare Workers AI requires your Cloudflare Account ID.'
       });
+    }
+
+    const providerDef = getAllProviders()[providerId];
+    const cleanAccountId = String(accountId || '').trim();
+    if (cleanAccountId && providerDef?.accountIdPattern && !new RegExp(providerDef.accountIdPattern).test(cleanAccountId)) {
+      return res.status(400).json({ error: `${providerDef.accountIdLabel || 'Account ID'} may contain only letters, digits and dashes.` });
     }
 
     const created = addKey({ providerId, apiKey, label, accountId });

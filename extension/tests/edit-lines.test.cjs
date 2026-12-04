@@ -17,7 +17,7 @@ const vscode = {
   }
 };
 const old = Module._load; Module._load = function(r,p,i) { return r === 'vscode' ? vscode : old.call(this,r,p,i); };
-const code = esbuild.buildSync({ entryPoints: [path.resolve('src/tools.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
+const code = esbuild.buildSync({ entryPoints: [path.resolve('src/tools/index.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
 const mod = new Module(path.resolve('tests/tools-bundle.cjs'), module); mod.filename=path.resolve('tests/tools-bundle.cjs'); mod.paths=module.paths; mod._compile(code,mod.filename);
 const { executeTool } = mod.exports;
 const run = (name,args) => executeTool(name,JSON.stringify(args),async()=>'', 'http://localhost:4000');

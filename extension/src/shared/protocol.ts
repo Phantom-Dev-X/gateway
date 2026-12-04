@@ -1,0 +1,288 @@
+/**
+ * Everything the extension host and the Kairo webview say to each other, plus the chat/tool
+ * types both sides use. This file is the single source of truth: the webview imports it too,
+ * so a message type can never drift between the two sides.
+ */
+import type { GatewayModel } from "./models";
+export type { GatewayModel } from "./models";
+
+export type GatewayMode = "plan" | "build";
+
+export interface GatewayState {
+  mode: GatewayMode;
+  tokenStats?: unknown;
+  groups?: unknown;
+  [k: string]: unknown;
+}
+
+/* ------------------------------------------------------------------ */
+/* Model conversation                                                  */
+/* ------------------------------------------------------------------ */
+
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+  /** Provider metadata replayed verbatim (e.g. Gemini 3 thought signatures). */
+  extra_content?: unknown;
+}
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content?: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  model?: string;
+}
+
+export interface ToolDef {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: { type: "object"; properties: Record<string, unknown>; required?: string[] };
+  };
+}
+
+export interface Attachment {
+  name: string;
+  path?: string;
+  content: string;
+  selection?: boolean;
+  kind?: "text" | "image";
+}
+
+/* ------------------------------------------------------------------ */
+/* Permissions                                                         */
+/* ------------------------------------------------------------------ */
+
+/** Independent auto-approval switches (Settings view). */
+export interface Permissions {
+  /** read_file / list_files / search_files run without asking. */
+  autoReads: boolean;
+  /** Plans that change files start without waiting (edits are always behind an accepted plan). */
+  autoEdits: boolean;
+  /** Terminal commands run without a Run once / Reject card. */
+  autoTerminal: boolean;
+  /** Risky commands (rm -rf, force push, curl | sh …) always ask, even with auto-approve on. */
+  confirmDestructive: boolean;
+}
+
+export type PermissionKey = keyof Permissions;
+
+export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true };
+
+/* ------------------------------------------------------------------ */
+/* Plans                                                               */
+/* ------------------------------------------------------------------ */
+
+/** Build mode: a plan the agent shows before it edits (propose_plan). */
+export interface PlanProposal { summary: string; steps: string[]; files: string[]; verification?: string }
+
+/** read = read-only plan (auto), auto = auto-approved by setting, pending = waiting for the user. */
+export type PlanCardStatus = "read" | "auto" | "pending" | "approved" | "changes" | "rejected" | "cancelled";
+
+/** Plan mode: overview of findings + draft plan (offer_plan_finalization). */
+export interface PlanDraft {
+  title: string;
+  overview: string;
+  findings: string[];
+  risks: string[];
+  steps: { title: string; detail: string }[];
+}
+
+/** Plan mode: the finalized, staged plan (each stage has its own model). */
+export interface PlanStage { group: GatewayModel; title: string; summary: string; prompt: string; files: string[] }
+export interface StagePlan { title: string; stages: PlanStage[] }
+
+export type StagePhase = "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished";
+
+/* ------------------------------------------------------------------ */
+/* Saved transcript (what the webview re-renders when a chat reopens)  */
+/* ------------------------------------------------------------------ */
+
+export type UiHistEntry =
+  | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
+  /** End of a request: the rewind point "after this reply" and its changed-file count. */
+  | { kind: "turnEnd"; turnId: string; files: number; usage?: TurnUsage }
+  /** "Continue" after a failed, stopped or interrupted request (a rewind point like a user message). */
+  | { kind: "resume"; turnId?: string; text: string }
+  /** Automatic plan-vs-diff check at the end of a request that followed a plan. */
+  | { kind: "selfCheck"; check: SelfCheckView }
+  /** Files were restored or reverted; undoCp restores the state before that. */
+  | { kind: "restore"; text: string; undoCp?: string }
+  /** Summary carried over from the previous (completed) task. */
+  | { kind: "carryover"; title: string; summary: string }
+  | { kind: "assistant"; text: string; model?: string }
+  | { kind: "thinking"; text: string; seconds?: number }
+  | { kind: "error"; text: string; resumable?: boolean; stopped?: boolean }
+  | { kind: "note"; text: string }
+  | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
+  | { kind: "question"; question: string; options?: string[]; answer?: string }
+  | { kind: "terminal"; command: string; output: string; exitCode?: number | null; status: TerminalStatus; reason?: string }
+  | { kind: "plan"; summary: string; steps: string[]; files: string[]; verification?: string; status: PlanCardStatus; feedback?: string }
+  | { kind: "draft"; draft: PlanDraft; finalized?: boolean };
+
+export type TerminalStatus = "pending" | "running" | "done" | "failed" | "rejected" | "auto";
+
+/** Task state shown in Task history. pending = waiting for you (plan decision, stopped, interrupted). */
+export type TaskStatus = "running" | "pending" | "failed" | "completed" | "open";
+export interface ChatSummary {
+  id: string; title: string; updatedAt: number; count: number;
+  status?: TaskStatus; requests?: number; files?: number; tokens?: number; cost?: number; lastRequest?: string;
+}
+
+/** Tokens of one request (all model calls it made). */
+export interface TurnUsage { prompt: number; completion: number; cacheRead: number; cacheWrite: number; requests: number; cost?: number; estimated?: boolean }
+
+/** Result of comparing what a request changed with the plan it followed. */
+export interface SelfCheckView {
+  planned: string[];
+  /** Planned files that were changed. */
+  changed: string[];
+  /** Planned files that were not changed. */
+  missing: string[];
+  /** Files changed during the request that were not in the plan (by commands or outside tools). */
+  unexpected: string[];
+  /** Files you edited while the request ran (never flagged for undo). */
+  yours: string[];
+  ok: boolean;
+}
+
+/** Rewind availability of one request (files can only be restored while history is not sealed). */
+export interface TurnView { id: string; n: number; files: number; canBefore: boolean; canAfter: boolean; finished: boolean; text?: string; usage?: TurnUsage }
+
+export type RewindMode = "both" | "chat" | "files";
+
+/** Change history grouped by request (Kairo) or editing session (you). */
+export interface ChangeGroupView {
+  key: string;
+  kind: "ai" | "human" | "external" | "restore";
+  title: string;
+  turnId?: string;
+  start: number;
+  end: number;
+  files: { path: string; added: number; removed: number; ids: string[]; created: boolean; deleted: boolean; reviewed: boolean }[];
+  /** Every change in the group was looked at (your own edits count as reviewed). */
+  reviewed: boolean;
+}
+
+export interface DiffRowView { left?: { n: number; text: string; removed?: boolean }; right?: { n: number; text: string; added?: boolean }; gap?: boolean }
+
+export interface ModelUsage { prompt: number; completion: number; requests: number; cost?: number }
+/** Token usage of a chat (saved with it). Cost is only set when the provider reported it or a price is configured. */
+export interface UsageTotals {
+  prompt: number; completion: number; total: number; requests: number; estimated: number;
+  cacheRead?: number; cacheWrite?: number; cost?: number; costCalls?: number;
+  /** Prompt size of the latest model call (= how full the context is) and that model's window. */
+  lastPrompt?: number; contextWindow?: number; lastModel?: string;
+  byModel?: Record<string, ModelUsage>;
+}
+
+/** Workspace map state for the welcome card (counts come from the saved map). */
+export interface MapSummaryView {
+  createdAt: number; updatedAt: number; files: number; folders: number; areas: number; entryPoints: number; firstEntry?: string;
+  routes: number; services: number; scripts: number; testCommand?: string; stack: string[]; aiWritten: boolean;
+}
+export interface MapStateView { status: "none" | "mapping" | "ready"; summary?: MapSummaryView }
+export interface LastUsage { prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string; cacheRead?: number; cacheWrite?: number; cost?: number }
+
+/* ------------------------------------------------------------------ */
+/* Host → webview                                                      */
+/* ------------------------------------------------------------------ */
+
+export type ApprovalKind = "read" | "edit" | "fetch";
+
+export type ToWebview =
+  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions }
+  | { type: "health"; ok: boolean }
+  | { type: "state"; mode: GatewayMode }
+  | { type: "model"; model: GatewayModel }
+  | { type: "permissions"; permissions: Permissions }
+  | { type: "branch"; branch?: string }
+  | { type: "toast"; text: string }
+  | { type: "busy"; busy: boolean }
+  | { type: "chatStart" }
+  | { type: "chatEnd"; error?: string; stopped?: boolean; resumable?: boolean }
+  | { type: "clear" }
+  | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
+  /** Which gateway model is answering (from the gateway's routing label). */
+  | { type: "modelInUse"; group?: string; label: string }
+  /** Token usage of one model response, when the provider reports it. */
+  | { type: "usage"; prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string; cacheRead?: number; cacheWrite?: number; cost?: number; costSource?: "reported" | "price" }
+  | { type: "chatUsage"; usage: UsageTotals }
+  | { type: "selfCheck"; check: SelfCheckView }
+  | { type: "assistantDelta"; text: string }
+  | { type: "assistantDone" }
+  | { type: "thinkingDelta"; text: string }
+  | { type: "thinkingDone" }
+  | { type: "toolStart"; callId: string; name: string; args: string }
+  | { type: "toolEnd"; callId: string; name: string; ok: boolean; summary: string }
+  | { type: "approvalRequest"; callId: string; kind: ApprovalKind; name: string; args: string; diff?: string }
+  | { type: "imageApprovalRequest"; callId: string; filename: string; provider: string; reason: string; question: string }
+  | { type: "questionRequest"; callId: string; question: string; options?: string[] }
+  /** Terminal card: status "pending" waits for Run once / Reject; "auto" runs straight away. */
+  | { type: "terminalRequest"; callId: string; command: string; cwd: string; status: "pending" | "auto"; reason?: string }
+  | { type: "terminalOutput"; callId: string; chunk: string }
+  | { type: "terminalEnd"; callId: string; exitCode: number | null; ok: boolean }
+  | { type: "planProposal"; callId: string; summary: string; steps: string[]; files: string[]; verification?: string; kind: "read" | "edit"; status: "read" | "auto" | "pending" }
+  | { type: "draftPlan"; draft: PlanDraft }
+  | { type: "planFinalizing" }
+  | { type: "planReady"; plan: StagePlan; paused?: boolean; resumeNotBefore?: number }
+  | { type: "planCleared" }
+  | { type: "stageProgress"; stage: number; total: number; phase: StagePhase; detail?: string }
+  | { type: "discussPlanResult"; ok: boolean; message: string }
+  | { type: "planFinished" }
+  | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
+  | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; usage?: UsageTotals; askTaskComplete?: boolean }
+  | { type: "turns"; turns: TurnView[] }
+  | { type: "turnEnd"; turnId: string; files: number; failed: boolean; askComplete: boolean; usage?: TurnUsage }
+  | { type: "resumeStart"; turnId: string; text: string }
+  | { type: "restored"; text: string; undoCp?: string }
+  | { type: "composerFill"; text: string }
+  | { type: "changes"; scope: "chat" | "workspace"; groups: ChangeGroupView[]; stats: { records: number; checkpoints: number; oldestRestorable: number | null } }
+  | { type: "diff"; path: string; title: string; ids: string[]; rows: DiffRowView[]; binary?: boolean; tooLarge?: boolean; missing?: boolean; added: number; removed: number }
+  | ({ type: "mapState"; background?: boolean; error?: string } & MapStateView)
+  | { type: "mapProgress"; phase: number; total: number; label: string }
+  | { type: "chatList"; chats: ChatSummary[]; activeId: string };
+
+/* ------------------------------------------------------------------ */
+/* Webview → host                                                      */
+/* ------------------------------------------------------------------ */
+
+export type FromWebview =
+  | { type: "ready" }
+  | { type: "send"; text: string; attachments: Attachment[]; model: GatewayModel }
+  | { type: "stop" }
+  | { type: "newChat" }
+  | { type: "setModel"; model: GatewayModel }
+  | { type: "setMode"; mode: GatewayMode }
+  | { type: "setPermission"; key: PermissionKey; value: boolean }
+  | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session" }
+  | { type: "answer"; callId: string; answer: string }
+  | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }
+  | { type: "attachActiveFile" }
+  | { type: "attachDropped"; path: string }
+  | { type: "attachImage" }
+  | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
+  | { type: "listChats" }
+  | { type: "openChat"; id: string }
+  | { type: "deleteChat"; id: string }
+  | { type: "discussPlan"; keepChanges?: boolean }
+  | { type: "finalizePlan"; model: GatewayModel }
+  | { type: "executePlan"; model: GatewayModel; stageModels?: GatewayModel[] }
+  | { type: "openFile"; path: string; line?: number }
+  | { type: "openSettingsJson" }
+  | { type: "rewind"; turnId: string; point: "before" | "after"; mode: RewindMode }
+  | { type: "restoreCheckpoint"; cpId: string }
+  | { type: "listChanges"; scope: "chat" | "workspace" }
+  | { type: "getDiff"; ids: string[]; path: string; title: string }
+  | { type: "openNativeDiff"; ids: string[]; path: string }
+  | { type: "revertChanges"; ids: string[]; label: string }
+  | { type: "clearUndoHistory" }
+  | { type: "taskComplete"; turnId?: string }
+  | { type: "resumeTurn" }
+  | { type: "markReviewed"; ids: string[]; scope?: "chat" | "workspace" }
+  | { type: "mapAnalyze" }
+  | { type: "mapExport" }
+  | { type: "mapOpen" };

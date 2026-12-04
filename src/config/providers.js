@@ -83,6 +83,7 @@ export const BUILTIN_PROVIDERS = {
     prefixes: ['cfut_'],
     autoDetected: true,
     requiresAccountId: true,
+    accountIdLabel: 'Cloudflare Account ID',
     adapter: 'openai',
     docsUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai'
   },
@@ -127,6 +128,63 @@ export const BUILTIN_PROVIDERS = {
     adapter: 'openai',
     docsUrl: 'https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started/'
   },
+  gonkarouter: {
+    id: 'gonkarouter',
+    name: 'GonkaRouter',
+    baseUrl: 'https://api.gonkarouter.io/v1/chat/completions',
+    defaultModelId: 'zai-org/GLM-5.3-Flash',
+    // Keys are plain "sk-…", which would clash with other OpenAI-style keys: choose it manually.
+    prefixes: [],
+    autoDetected: false,
+    adapter: 'openai',
+    docsUrl: 'https://gonkarouter.io/docs'
+  },
+  gonkabroker: {
+    id: 'gonkabroker',
+    name: 'Gonka Broker',
+    baseUrl: 'https://proxy.gonkabroker.com/v1/chat/completions',
+    defaultModelId: 'zai-org/GLM-5.3-Flash',
+    prefixes: ['gnk-prx-', 'gnk-prx_'],
+    autoDetected: true,
+    adapter: 'openai',
+    docsUrl: 'https://docs.gonkabroker.com/'
+  },
+  ollama: {
+    id: 'ollama',
+    name: 'Ollama Cloud',
+    baseUrl: 'https://ollama.com/v1/chat/completions',
+    defaultModelId: 'deepseek-v4.1-flash',
+    prefixes: [],
+    autoDetected: false,
+    adapter: 'openai',
+    docsUrl: 'https://ollama.com/settings/keys'
+  },
+  alibaba: {
+    id: 'alibaba',
+    name: 'Alibaba Cloud Model Studio (Singapore)',
+    // Legacy international host: works with any Singapore key. With a Workspace ID the
+    // recommended workspace host is used instead (keys are bound to their region).
+    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
+    accountBaseUrl: 'https://{accountId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions',
+    accountIdLabel: 'Workspace ID (optional)',
+    accountIdPattern: '^[A-Za-z0-9-]{1,63}$',
+    defaultModelId: 'qwen3.8-flash',
+    // Keys are plain "sk-…": choose the provider manually.
+    prefixes: [],
+    autoDetected: false,
+    adapter: 'openai',
+    docsUrl: 'https://modelstudio.console.alibabacloud.com/'
+  },
+  vercel: {
+    id: 'vercel',
+    name: 'Vercel AI Gateway',
+    baseUrl: 'https://ai-gateway.vercel.sh/v1/chat/completions',
+    defaultModelId: 'nvidia/nemotron-3.5-lightning-free',
+    prefixes: ['vck_'],
+    autoDetected: true,
+    adapter: 'openai',
+    docsUrl: 'https://vercel.com/docs/ai-gateway'
+  },
   kilo: {
     id: 'kilo',
     name: 'Kilo Code',
@@ -157,7 +215,19 @@ export const DEFAULT_GROUPS = {
     { id: 'opus-kilo-main', providerId: 'kilo', modelId: 'particle-ai/particle-1:free', displayName: 'Kilo main: Particle-1 (free)', enabled: true },
     { id: 'opus-kilo-backup', providerId: 'kilo', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free', displayName: 'Kilo backup: Nemotron 3 Ultra (free)', enabled: true },
     { id: 'opus-cohere-main', providerId: 'cohere', modelId: 'command-a-plus-05-2026', displayName: 'Cohere main: Command A+', enabled: true },
-    { id: 'opus-cohere-backup', providerId: 'cohere', modelId: 'command-a-reasoning-08-2025', displayName: 'Cohere backup: Command A Reasoning', enabled: true }
+    { id: 'opus-cohere-backup', providerId: 'cohere', modelId: 'command-a-reasoning-08-2025', displayName: 'Cohere backup: Command A Reasoning', enabled: true },
+    { id: 'opus-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3-ultra-550b-a55b', displayName: 'NVIDIA main: Nemotron 3 Ultra 550B', enabled: true },
+    { id: 'opus-nvidia-backup', providerId: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro', displayName: 'NVIDIA backup: Kimi K3.1 Pro', enabled: true },
+    { id: 'opus-gonkarouter-main', providerId: 'gonkarouter', modelId: 'MiniMaxAI/MiniMax-M2.7', displayName: 'GonkaRouter main: MiniMax M2.7', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'opus-gonkarouter-backup', providerId: 'gonkarouter', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'GonkaRouter backup: DeepSeek V4 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'opus-gonkabroker-main', providerId: 'gonkabroker', modelId: 'MiniMaxAI/MiniMax-M2.7', displayName: 'Gonka Broker main: MiniMax M2.7', enabled: true, contextWindow: 204800, maxOutputTokens: 16384 },
+    { id: 'opus-gonkabroker-backup', providerId: 'gonkabroker', modelId: 'zai-org/GLM-5.3-Flash', displayName: 'Gonka Broker backup: GLM-5.3 Flash', enabled: true, contextWindow: 400000, maxOutputTokens: 16384 },
+    { id: 'opus-ollama-main', providerId: 'ollama', modelId: 'glm-5.4', displayName: 'Ollama main: GLM-5.4', enabled: true },
+    { id: 'opus-ollama-backup', providerId: 'ollama', modelId: 'deepseek-v4-pro:0813', displayName: 'Ollama backup: DeepSeek V4 Pro', enabled: true },
+    { id: 'opus-alibaba-main', providerId: 'alibaba', modelId: 'qwen4-max', displayName: 'Alibaba main: Qwen4-Max', enabled: true },
+    { id: 'opus-alibaba-backup', providerId: 'alibaba', modelId: 'qwen3.8-max', displayName: 'Alibaba backup: Qwen3.8-Max', enabled: true },
+    { id: 'opus-vercel-main', providerId: 'vercel', modelId: 'reflection/beam-contributor', displayName: 'Vercel main: Beam Contributor (free)', enabled: true },
+    { id: 'opus-vercel-backup', providerId: 'vercel', modelId: 'moonshotai/kimi-k2.7-code', displayName: 'Vercel backup: Kimi K2.7 Code', enabled: true }
   ],
   SONNET: [
     { id: 'sonnet-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
@@ -172,7 +242,18 @@ export const DEFAULT_GROUPS = {
     { id: 'sonnet-kilo-main', providerId: 'kilo', modelId: 'baidu/ernie-5.5-flash-preview:free', displayName: 'Kilo main: ERNIE 5.5 Flash (free)', enabled: true },
     { id: 'sonnet-kilo-backup', providerId: 'kilo', modelId: 'nvidia/nemotron-3.5-super-vl:free', displayName: 'Kilo backup: Nemotron Super VL (free)', enabled: true },
     { id: 'sonnet-cohere-main', providerId: 'cohere', modelId: 'command-a-03-2025', displayName: 'Cohere main: Command A', enabled: true },
-    { id: 'sonnet-cohere-backup', providerId: 'cohere', modelId: 'command-r-plus-08-2024', displayName: 'Cohere backup: Command R+', enabled: true }
+    { id: 'sonnet-cohere-backup', providerId: 'cohere', modelId: 'command-r-plus-08-2024', displayName: 'Cohere backup: Command R+', enabled: true },
+    { id: 'sonnet-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b', displayName: 'NVIDIA main: Nemotron 3.5 Super VL 120B', enabled: true },
+    { id: 'sonnet-nvidia-backup', providerId: 'nvidia', modelId: 'z-ai/glm-5.3-flash', displayName: 'NVIDIA backup: GLM-5.3 Flash', enabled: true },
+    { id: 'sonnet-gonkarouter-main', providerId: 'gonkarouter', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'GonkaRouter main: DeepSeek V4 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'sonnet-gonkarouter-backup', providerId: 'gonkarouter', modelId: 'MiniMaxAI/MiniMax-M2.7', displayName: 'GonkaRouter backup: MiniMax M2.7', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'sonnet-gonkabroker-main', providerId: 'gonkabroker', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'Gonka Broker main: DeepSeek V4 Flash', enabled: true, contextWindow: 400000, maxOutputTokens: 16384 },
+    { id: 'sonnet-ollama-main', providerId: 'ollama', modelId: 'kimi-k2.7-code', displayName: 'Ollama main: Kimi K2.7 Code', enabled: true },
+    { id: 'sonnet-ollama-backup', providerId: 'ollama', modelId: 'minimax-m3', displayName: 'Ollama backup: MiniMax M3', enabled: true },
+    { id: 'sonnet-alibaba-main', providerId: 'alibaba', modelId: 'qwen3.7-plus', displayName: 'Alibaba main: Qwen3.7-Plus', enabled: true },
+    { id: 'sonnet-alibaba-backup', providerId: 'alibaba', modelId: 'qwen3-coder-plus', displayName: 'Alibaba backup: Qwen3-Coder-Plus', enabled: true },
+    { id: 'sonnet-vercel-main', providerId: 'vercel', modelId: 'minimax/minimax-m3.1-flash', displayName: 'Vercel main: MiniMax M3.1 Flash', enabled: true },
+    { id: 'sonnet-vercel-backup', providerId: 'vercel', modelId: 'xiaomi/mimo-v2.6-flash', displayName: 'Vercel backup: MiMo V2.6 Flash', enabled: true }
   ],
   HAIKU: [
     { id: 'haiku-1', providerId: 'gemini', modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', enabled: true },
@@ -185,7 +266,17 @@ export const DEFAULT_GROUPS = {
     { id: 'haiku-kilo-main', providerId: 'kilo', modelId: 'nvidia/nemotron-3.5-lightning:free', displayName: 'Kilo main: Nemotron Lightning (free)', enabled: true },
     { id: 'haiku-kilo-backup', providerId: 'kilo', modelId: 'liquid/lfm-3-1.7b:free', displayName: 'Kilo backup: LFM3 1.7B (free)', enabled: true },
     { id: 'haiku-cohere-main', providerId: 'cohere', modelId: 'north-mini-code-1.0', displayName: 'Cohere main: North Mini Code', enabled: true },
-    { id: 'haiku-cohere-backup', providerId: 'cohere', modelId: 'command-r7b-12-2024', displayName: 'Cohere backup: Command R7B', enabled: true }
+    { id: 'haiku-cohere-backup', providerId: 'cohere', modelId: 'command-r7b-12-2024', displayName: 'Cohere backup: Command R7B', enabled: true },
+    { id: 'haiku-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', displayName: 'NVIDIA main: Nemotron 3.5 Lightning 30B', enabled: true },
+    { id: 'haiku-nvidia-backup', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-bolt-e4b', displayName: 'NVIDIA backup: Nemotron 3.5 Bolt E4B', enabled: true },
+    { id: 'haiku-gonkarouter-main', providerId: 'gonkarouter', modelId: 'zai-org/GLM-5.3-Flash', displayName: 'GonkaRouter main: GLM-5.3 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'haiku-gonkarouter-backup', providerId: 'gonkarouter', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'GonkaRouter backup: DeepSeek V4 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'haiku-ollama-main', providerId: 'ollama', modelId: 'deepseek-v4.1-flash', displayName: 'Ollama main: DeepSeek V4.1 Flash', enabled: true },
+    { id: 'haiku-ollama-backup', providerId: 'ollama', modelId: 'glm-5.3-flash', displayName: 'Ollama backup: GLM-5.3 Flash', enabled: true },
+    { id: 'haiku-alibaba-main', providerId: 'alibaba', modelId: 'qwen3.8-flash', displayName: 'Alibaba main: Qwen3.8-Flash', enabled: true },
+    { id: 'haiku-alibaba-backup', providerId: 'alibaba', modelId: 'qwen3-coder-flash', displayName: 'Alibaba backup: Qwen3-Coder-Flash', enabled: true },
+    { id: 'haiku-vercel-main', providerId: 'vercel', modelId: 'nvidia/nemotron-3.5-lightning-free', displayName: 'Vercel main: Nemotron 3.5 Lightning (free)', enabled: true },
+    { id: 'haiku-vercel-backup', providerId: 'vercel', modelId: 'alibaba/qwen3.7-flash', displayName: 'Vercel backup: Qwen3.7 Flash', enabled: true }
   ]
 };
 
@@ -194,6 +285,18 @@ export const GROUP_DESCRIPTIONS = {
   SONNET: 'Everyday React / Tailwind / Supabase',
   HAIKU: 'Fast Simple Tasks'
 };
+
+/**
+ * The chat/completions URL for a key. Providers with {accountId} in the URL need the key's
+ * account ID (Cloudflare); providers with accountBaseUrl use it only when one is given
+ * (Alibaba's workspace host). IDs that don't match accountIdPattern are ignored.
+ */
+export function resolveProviderUrl(provider, accountId = '') {
+  let id = String(accountId || '').trim();
+  if (id && provider.accountIdPattern && !new RegExp(provider.accountIdPattern).test(id)) id = '';
+  const template = id && provider.accountBaseUrl ? provider.accountBaseUrl : provider.baseUrl;
+  return template.includes('{accountId}') ? template.replace('{accountId}', encodeURIComponent(id)) : template;
+}
 
 /**
  * Smart prefix auto-detection for API keys.

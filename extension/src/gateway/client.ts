@@ -1,4 +1,37 @@
-import { GatewayMode, GatewayState } from "./types";
+import { GatewayMode, GatewayState } from "../shared/protocol";
+import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
+
+/** Where the gateway sent a request: model group plus a readable "Provider / model" label. */
+export interface GatewayRoute { group: string; label: string }
+/** Tokens of one response. Cache counts and cost only when the provider reports them. */
+export interface TokenUsage { prompt: number; completion: number; total: number; cacheRead?: number; cacheWrite?: number; cost?: number }
+
+/** "*[BUILD | SONNET -> Groq / qwen3]*" → { group: "SONNET", label: "Groq / qwen3" } */
+export function parseGatewayRoute(tag: string): GatewayRoute | undefined {
+  const m = /\[(?:PLAN|BUILD) \| ([A-Z]+) -> ([^\]]*)\]/.exec(tag);
+  return m ? { group: m[1], label: m[2].trim() } : undefined;
+}
+
+export function readUsage(u: any): TokenUsage | undefined {
+  if (!u || typeof u !== "object") return undefined;
+  const num = (...vals: unknown[]) => { for (const v of vals) { const n = Number(v); if (v !== undefined && v !== null && Number.isFinite(n)) return n; } return 0; };
+  // OpenAI/OpenRouter: prompt_tokens_details.cached_tokens; Anthropic: cache_read/creation_input_tokens; DeepSeek: prompt_cache_hit_tokens.
+  const cacheRead = num(u.prompt_tokens_details?.cached_tokens, u.cache_read_input_tokens, u.prompt_cache_hit_tokens, u.input_tokens_details?.cached_tokens);
+  const cacheWrite = num(u.cache_creation_input_tokens, u.prompt_tokens_details?.cache_write_tokens);
+  // `prompt` always counts every input token. Anthropic's input_tokens leaves the cached ones out.
+  const anthropicShape = u.prompt_tokens === undefined && u.input_tokens !== undefined && (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined);
+  const prompt = num(u.prompt_tokens, u.input_tokens) + (anthropicShape ? num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens) : 0);
+  const completion = num(u.completion_tokens, u.output_tokens);
+  const total = (anthropicShape ? 0 : num(u.total_tokens)) || prompt + completion;
+  if (!total) return undefined;
+  const out: TokenUsage = { prompt, completion, total };
+  if (cacheRead) out.cacheRead = cacheRead;
+  if (cacheWrite) out.cacheWrite = cacheWrite;
+  // OpenRouter reports the charged amount in USD (usage accounting).
+  const cost = typeof u.cost === "number" ? u.cost : typeof u.total_cost === "number" ? u.total_cost : undefined;
+  if (cost !== undefined && Number.isFinite(cost) && cost >= 0) out.cost = cost;
+  return out;
+}
 
 export class GatewayChatError extends Error {
   constructor(message: string, public readonly rateLimited: boolean) { super(message); }
@@ -80,8 +113,9 @@ export class GatewayClient {
   }
 
   /**
-   * Stream a chat completion. Invokes onDelta for content text chunks and
-   * returns the fully accumulated assistant message (content + tool_calls).
+   * Stream a chat completion. Invokes onDelta for visible content text, onReasoning for the
+   * model's thinking (native reasoning fields or inline <think> tags), and returns the fully
+   * accumulated assistant message (content + reasoning + tool_calls).
    */
   async chatStream(
     body: {
@@ -92,13 +126,27 @@ export class GatewayClient {
       stream: true;
       gateway_plan_stage?: boolean;
       gateway_turn_id?: string;
+      gateway_preserve_prompt?: boolean;
+      gateway_reasoning?: boolean;
     },
     onDelta: (text: string) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onReasoning?: (text: string) => void,
+    /** Which provider/model the gateway routed this request to (from its routing label). */
+    onRoute?: (route: GatewayRoute) => void
   ): Promise<{
     content: string;
-    tool_calls: { id: string; name: string; arguments: string }[];
+    reasoning: string;
+    /** True when the provider streamed reasoning through a native field (not <think> tags in the text). */
+    nativeReasoning: boolean;
+    tool_calls: { id: string; name: string; arguments: string; extra_content?: unknown }[];
     finish_reason: string | null;
+    route?: GatewayRoute;
+    usage?: TokenUsage;
+    /** Context window of the model that answered (X-Gateway-Context-Window). */
+    contextWindow?: number;
+    /** "Provider / modelId" of the model that answered (X-Gateway-Model). */
+    modelName?: string;
   }> {
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
@@ -116,13 +164,31 @@ export class GatewayClient {
       throw new GatewayChatError(`Gateway error ${res.status}: ${String(info?.message || errText).slice(0, 500)}`, rateLimited);
     }
 
+    const contextWindow = Number(res.headers.get("x-gateway-context-window")) || undefined;
+    const modelName = res.headers.get("x-gateway-model") || undefined;
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
+    const splitter = new ThinkTagSplitter();
     let buf = "";
     let content = "";
+    let reasoning = "";
+    let nativeReasoning = false;
     // Accumulate tool_calls by index — OpenAI splits `function.arguments` across chunks.
-    const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
+    const toolAcc = new Map<number, { id: string; name: string; arguments: string; extra_content?: unknown }>();
     let finish_reason: string | null = null;
+
+    // The gateway prefixes its routing label ("*[BUILD | SONNET -> Groq / qwen]*") to the first
+    // content chunk. Kairo shows it as a model chip, so it is taken out of the answer text.
+    let firstContent = true;
+    let route: GatewayRoute | undefined;
+    let usage: TokenUsage | undefined;
+    let leading = true;
+    const emit = (part: { text: string; thinking: string }) => {
+      if (part.thinking) { reasoning += part.thinking; onReasoning?.(part.thinking); }
+      let text = part.text;
+      if (leading) { text = text.replace(/^\s+/, ""); if (text) leading = false; }
+      if (text) { content += text; onDelta(text); }
+    };
 
     const handleLine = (rawLine: string) => {
       const line = rawLine.trim();
@@ -136,13 +202,21 @@ export class GatewayClient {
         return;
       }
       if (json?.error) throw new Error(`Gateway stream error: ${String(json.error.message || json.error)}`);
+      if (json?.usage && typeof json.usage === "object") usage = readUsage(json.usage);
       const choice = json?.choices?.[0];
       if (!choice) return;
       if (choice.finish_reason) finish_reason = choice.finish_reason;
       const delta = choice.delta || {};
+      const think = reasoningFromDelta(delta);
+      if (think) { if (think.trim()) nativeReasoning = true; emit({ text: "", thinking: think }); }
       if (typeof delta.content === "string" && delta.content) {
-        content += delta.content;
-        onDelta(delta.content);
+        let piece = delta.content;
+        if (firstContent) {
+          firstContent = false;
+          const split = splitGatewayTag(piece);
+          if (split.tag) { route = parseGatewayRoute(split.tag); piece = split.rest; if (route) onRoute?.(route); }
+        }
+        if (piece) emit(splitter.push(piece));
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
@@ -157,6 +231,8 @@ export class GatewayClient {
           if (typeof tc.function?.arguments === "string") {
             entry.arguments += tc.function.arguments;
           }
+          // Provider metadata that must be replayed verbatim (e.g. Gemini 3 thought signatures).
+          if (tc.extra_content) entry.extra_content = tc.extra_content;
         }
       }
     };
@@ -170,6 +246,7 @@ export class GatewayClient {
       for (const part of parts) handleLine(part);
     }
     if (buf) handleLine(buf);
+    emit(splitter.flush());
 
     if (!finish_reason) throw new Error("Gateway stream ended without a completion reason; response may be incomplete.");
     const tool_calls = [...toolAcc.entries()]
@@ -178,10 +255,37 @@ export class GatewayClient {
         id: v.id || `call_${Math.random().toString(36).slice(2, 10)}`,
         name: v.name,
         arguments: v.arguments,
+        ...(v.extra_content ? { extra_content: v.extra_content } : {}),
       }))
       .filter((t) => t.name);
 
-    return { content, tool_calls, finish_reason };
+    return { content, reasoning, nativeReasoning, tool_calls, finish_reason, route, usage, contextWindow, modelName };
+  }
+
+  /**
+   * One short non-streaming completion for background jobs (e.g. the workspace map overview).
+   * Returns the text without the gateway's routing label and without <think> blocks.
+   */
+  async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage }> {
+    const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ model, messages, stream: false, max_tokens: opts.maxTokens ?? 1500, gateway_preserve_prompt: true }),
+      signal: opts.signal,
+    });
+    if (!res.ok) throw new GatewayChatError(`Gateway error ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`, res.status === 429);
+    const data: any = await res.json();
+    const raw = data?.choices?.[0]?.message?.content;
+    const content = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.map((p: any) => p?.text || "").join("") : "";
+    const tag = /^\s*\*\[([^\]]*)\]\*\s*/.exec(content);
+    const route = tag ? parseGatewayRoute(tag[0]) : undefined;
+    const text = content.slice(tag ? tag[0].length : 0).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    const u = data?.usage;
+    return {
+      text,
+      model: res.headers.get("x-gateway-model") || route?.label,
+      usage: readUsage(u),
+    };
   }
 
   async completeTurn(turnId: string): Promise<void> {

@@ -7,7 +7,7 @@ function load(entry) {
   const code=esbuild.buildSync({entryPoints:[path.resolve(entry)],bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
   const m=new Module(path.resolve('tests/history-bundle.cjs'),module); m.filename=path.resolve('tests/history-bundle.cjs'); m.paths=module.paths; m._compile(code,m.filename); return m.exports;
 }
-const { ChatStore }=load('src/chatStore.ts');
+const { ChatStore }=load('src/host/chatStore.ts');
 function memory() { const data={}; return { data, get: (k,f) => data[k] ?? f, update: async(k,v)=> { data[k]=JSON.parse(JSON.stringify(v)); } }; }
 test('conversations persist and restore separately per workspace; deleting is explicit', async () => {
   const ws1=memory(), ws2=memory(), s=new ChatStore(ws1), first=s.current();

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { resolveProviderUrl } from '../config/providers.js';
 
 const catalogCache = new Map();
 const CATALOG_TTL_MS = 15 * 60 * 1000;
@@ -73,9 +74,11 @@ export function parseProviderModelList(body) {
       record.max_completion_tokens,
       record.outputTokenLimit,
       record.max_output_tokens,
+      record.max_output_length,
       record.maxOutputTokens,
       record.top_provider?.max_completion_tokens,
       record.limits?.output,
+      record.max_tokens,
       params.max_output_token_k ? Number(params.max_output_token_k) * 1000 : null
     );
     const rawEndpoints = record.endpoints || record.supportedGenerationMethods;
@@ -84,7 +87,7 @@ export function parseProviderModelList(body) {
       : /llm|text generation/i.test(category) || capabilities.function_calling
         ? ['chat']
         : [];
-    const outputModalities = record.architecture?.output_modalities || record.output_modalities || capabilities.output_modality || [];
+    const outputModalities = record.architecture?.output_modalities || record.output_modalities || record.modalities?.output || capabilities.output_modality || [];
     const features = Array.isArray(record.features) ? record.features.map(String) : [];
     for (const [name, value] of Object.entries(capabilities)) if (value === true && !features.includes(name)) features.push(name);
     models.push({
@@ -114,8 +117,7 @@ function catalogUrl(provider, accountId) {
   if (provider.id === 'kilo') return 'https://ai-gateway.kilo.ai/api/v1/models';
   if (provider.id === 'cohere') return 'https://api.cohere.com/v1/models?endpoint=chat&page_size=1000';
   if (provider.id === 'ovhcloud') return 'https://catalog.endpoints.ai.ovh.net/rest/v1/models_v2';
-  const baseUrl = String(provider.baseUrl || '')
-    .replace('{accountId}', encodeURIComponent(String(accountId || '').trim()))
+  const baseUrl = resolveProviderUrl(provider, accountId)
     .replace(/\/chat\/completions\/?$/, '/models');
   return baseUrl.endsWith('/models') ? baseUrl : null;
 }

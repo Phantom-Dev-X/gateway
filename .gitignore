@@ -11,4 +11,7 @@ data/images/
 extension/out/
 extension/media/main.js
 extension/media/style.css
+extension/media/main.css
 extension/*.vsix
+data/usage.json
+data/usage-budgets.json

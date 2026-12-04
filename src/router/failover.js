@@ -1,4 +1,4 @@
-import { GROQ_PLAN_MODELS, resolveModelGroup } from '../config/providers.js';
+import { GROQ_PLAN_MODELS, resolveModelGroup, resolveProviderUrl } from '../config/providers.js';
 import {
   getActiveKeysForProvider,
   getGroups,
@@ -10,6 +10,7 @@ import { callGemini } from './adapters/gemini.js';
 import { tagOpenAICompletion } from './tagger.js';
 import { fitPayloadToContext } from '../utils/tokenSaver.js';
 import { getInputBudget, getModelLimits, isContextOverflowError } from './modelLimits.js';
+import { recordRateLimits } from '../utils/usageLedger.js';
 
 const TRANSIENT_COOLDOWN_MS = 60 * 1000;
 const CIRCUIT_WINDOW_MS = 60 * 1000;
@@ -142,11 +143,11 @@ export function classifyProviderFailure(status, error) {
   return { scope: 'request', kind: 'request' };
 }
 
-function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream }) {
+function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream, options = {} }) {
   if (provider.adapter === 'gemini') {
-    return callGemini({ provider, apiKey, modelId, payload, stream });
+    return callGemini({ provider, apiKey, modelId, payload, stream, options });
   }
-  return callOpenAICompat({ provider, apiKey, accountId, modelId, payload, stream });
+  return callOpenAICompat({ provider, apiKey, accountId, modelId, payload, stream, options });
 }
 
 const STAGE_FALLBACK_GROUPS = {
@@ -172,7 +173,7 @@ function buildStagePlanCandidates(group, groups) {
 
 /** Staged requests may cross tiers. Ordinary requests stay within their selected group
  * and do not enter the dedicated Groq planning route. */
-export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false, turnId }) {
+export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false, turnId, options = {} }) {
   const group = resolveModelGroup(requestedModel);
   const turnState = getTurnState(turnId);
   if (turnState && turnState.modelRequestCount >= MAX_TURN_MODEL_REQUESTS) {
@@ -283,7 +284,8 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         accountId: keyRecord.accountId,
         modelId: candidate.modelId,
         payload: modelPayload,
-        stream
+        stream,
+        options
       });
 
       if (result.ok) {
@@ -298,11 +300,15 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         }
         resetCircuit(candidate.providerId);
         resetCircuit(modelCooldownKey);
+        const responseHeaders = result.isStream ? result.response?.headers : result.headers;
+        if (responseHeaders) recordRateLimits(candidate.providerId, keyRecord.id, responseHeaders);
         return {
           ok: true,
           group,
           candidate,
           provider,
+          keyId: keyRecord.id,
+          limits,
           isStream: result.isStream,
           response: result.response,
           data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName, stagePlan ? 'build' : undefined),
@@ -352,6 +358,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         continue;
       }
       if (failure.kind === 'rate_limit') {
+        if (result.headers) recordRateLimits(candidate.providerId, keyRecord.id, result.headers);
         markKeyStatus(keyRecord.id, 'Rate-Limited', result.error, 60 * 1000);
         continue;
       }
@@ -457,9 +464,7 @@ export async function testProviderKey({ providerId, apiKey, modelId, accountId }
     return { ok: false, status: 400, error: 'Cloudflare Account ID is required to test this key.' };
   }
 
-  const resolvedBaseUrl = provider.baseUrl.includes('{accountId}')
-    ? provider.baseUrl.replace('{accountId}', encodeURIComponent(trimmedAccountId))
-    : provider.baseUrl;
+  const resolvedBaseUrl = resolveProviderUrl(provider, trimmedAccountId);
 
   // 1. Try provider's /models endpoint first
   try {

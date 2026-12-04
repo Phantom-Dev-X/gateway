@@ -34,6 +34,7 @@ document.querySelectorAll('.tab').forEach((btn) => {
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
     btn.classList.add('active');
     $(`#tab-${btn.dataset.tab}`).classList.add('active');
+    if (btn.dataset.tab === 'usage') loadUsage();
   });
 });
 
@@ -399,8 +400,15 @@ function renderGroups() {
 function toggleAccountIdField() {
   const providerId = $('#provider-select').value;
   const field = $('#account-id-field');
-  if (field) {
-    field.style.display = providerId === 'cloudflare' ? '' : 'none';
+  if (!field) return;
+  const provider = state.providers.find((p) => p.id === providerId);
+  const label = provider?.accountIdLabel;
+  field.style.display = label ? '' : 'none';
+  if (label) {
+    const labelEl = field.querySelector('label');
+    if (labelEl) labelEl.textContent = label;
+    const input = $('#account-id-input');
+    if (input) input.placeholder = provider.requiresAccountId ? '32-char Account ID' : 'Leave empty to use the default endpoint';
   }
 }
 
@@ -546,3 +554,33 @@ function escapeHtml(str) {
 
 loadState();
 loadClientConfigs();
+
+// Usage tab: tokens used today (no remaining-quota guesses).
+const fmtTokens = (n) => {
+  n = Number(n) || 0;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  return String(n);
+};
+function usageBar(value, max) {
+  const pct = max > 0 ? Math.max(2, Math.round((value / max) * 100)) : 0;
+  return `<div class="usage-bar"><i style="width:${pct}%"></i></div>`;
+}
+async function loadUsage() {
+  let u;
+  try { u = await api('/api/usage'); } catch (e) { $('#usage-totals').innerHTML = `<p class="muted">Could not load usage: ${escapeHtml(e.message)}</p>`; return; }
+  const t = u.totals || { prompt: 0, completion: 0, total: 0, requests: 0, estimated: 0 };
+  const est = t.total ? Math.round((t.estimated / t.total) * 100) : 0;
+  $('#usage-totals').innerHTML = [
+    ['Total', fmtTokens(t.total)], ['Input', fmtTokens(t.prompt)], ['Output', fmtTokens(t.completion)], ['Requests', String(t.requests)], ['Estimated', `${est}%`],
+  ].map(([k, v]) => `<div class="usage-stat"><span>${k}</span><strong>${v}</strong></div>`).join('') + `<small class="muted usage-date">${escapeHtml(u.date || '')} · updated ${new Date(u.updatedAt || Date.now()).toLocaleTimeString()}</small>`;
+  const tiers = (u.tiers || []).filter((x) => x.usedToday > 0 || x.providers.length);
+  const tierMax = Math.max(0, ...tiers.map((x) => x.usedToday));
+  $('#usage-tiers').innerHTML = tiers.length ? tiers.map((x) => `<div class="usage-line"><div><strong>${escapeHtml(x.group)}</strong><small class="muted">${x.providers.map(escapeHtml).join(', ') || 'no providers'}</small></div><span>${fmtTokens(x.usedToday)}</span></div>${usageBar(x.usedToday, tierMax)}`).join('') : '<p class="muted">No groups configured.</p>';
+  const models = u.models || [];
+  const modelMax = Math.max(0, ...models.map((m) => m.tokens));
+  $('#usage-models').innerHTML = models.length ? models.map((m) => `<div class="usage-line"><div><strong>${escapeHtml(m.modelId)}</strong><small class="muted">${escapeHtml(m.provider)}</small></div><span>${fmtTokens(m.tokens)}</span></div>${usageBar(m.tokens, modelMax)}`).join('') : '<p class="muted">Nothing used yet today.</p>';
+  const usedBy = u.usedBy || [];
+  $('#usage-providers').innerHTML = usedBy.length ? usedBy.map((p) => `<details class="usage-provider"><summary><strong>${escapeHtml(p.name)}</strong><span>${fmtTokens(p.total)} · ${p.requests} req</span></summary>${p.keys.map((k) => `<div class="usage-line sub"><div><strong>${escapeHtml(k.label || (k.keyId ? `key ${k.keyId.slice(0, 8)}` : 'default'))}${k.removed ? ' <em class="muted usage-removed">(removed)</em>' : ''}</strong><small class="muted">↑ ${fmtTokens(k.prompt)} · ↓ ${fmtTokens(k.completion)} · ${k.requests} req${k.estimated ? ` · ≈${fmtTokens(k.estimated)} estimated` : ''}</small></div><span>${fmtTokens(k.total)}</span></div>`).join('')}</details>`).join('') : '<p class="muted">No provider calls yet today.</p>';
+}
+$('#refresh-usage-btn')?.addEventListener('click', loadUsage);

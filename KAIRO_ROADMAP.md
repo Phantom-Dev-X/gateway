@@ -1,0 +1,256 @@
+# Kairo — staged roadmap
+
+The source of truth for the UI is `uploads/agent-workbench-chat.html` (Kairo concept). The full requirements are in the user's
+"KAIRO — Final UI & Agent Feature Requirements" brief. Each stage is shippable on its own, and its tests pass before the next stage starts.
+
+| # | Stage | Status |
+|---|-------|--------|
+| 1 | New extension architecture + Kairo UI | ✅ done (0.9.0) |
+| 2 | Workspace intelligence (consented map, export, reuse, background refresh) | ✅ done (0.11.0) |
+| 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | ✅ done (0.10.0) |
+| 4 | AI-accessible diffs + protection of human changes | ✅ done (0.10.0; unreviewed filter + plan self-check in 0.12.0) |
+| 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | ✅ done (0.12.0) |
+| 6 | Code indexing (file / block / symbol indexes, fast search) | ✅ done (0.13.0) |
+
+
+---
+
+## Stage 1: Architecture + Kairo UI — ✅ done (0.9.0)
+**Goal:** delete the old monolithic extension code and rebuild it as Kairo, with a clear folder structure. The UI matches the concept HTML, and every existing agent feature is kept.
+
+Structure (`extension/src`):
+```
+extension.ts                 activation only: wires host services together
+shared/                      code used by BOTH the extension host and the webview
+  protocol.ts                every host⇄webview message + chat/tool types (single source of truth)
+  models.ts                  model list (Optus, Sonnet, Haiku) → gateway groups
+host/                        VS Code side
+  config.ts                  typed settings + permission policy
+  paths.ts                   workspace path safety
+  chatStore.ts               saved conversations
+  KairoViewProvider.ts       webview lifecycle + message routing
+  webviewHtml.ts             HTML shell (layout of the concept)
+  attachments.ts             active file / dropped file / image attachments
+gateway/                     talking to the local gateway
+  client.ts, reasoning.ts
+agent/                       the agent
+  loop.ts                    conversation turns, tool execution, approvals
+  prompts.ts                 system prompt
+  plan.ts                    plan parsing (draft → stages)
+  stageCheckpoint.ts         per-stage undo
+tools/                       tools the AI can call
+  definitions.ts             schemas + argument repair
+  index.ts                   executor
+  shell.ts                   streaming terminal + risk detection
+webview/                     the Kairo UI (browser side)
+  main.ts                    bootstrap + message router
+  core/                      bridge, dom helpers, icons, markdown, state, toast
+  chat/                      transcript, messages, worklog/working notes, composer
+  cards/                     question, terminal, approval, plan proposal, plan draft, workspace map
+  views/                     router + stages, execution, settings, history, changes
+  styles/                    tokens, shell, chat, cards, views (bundled into media/main.css)
+```
+Deliverables:
+- Kairo branding:
+  - extension id `kairo`;
+  - settings `kairo.*`;
+  - commands `Kairo: …`.
+- Shell from the concept:
+  - title bar (history, settings, more);
+  - workspace bar (folder, git branch, "Files & diffs");
+  - Build | Plan switch;
+  - model picker in order **Optus, Sonnet, Haiku**;
+  - context line;
+  - "New session" button.
+- Conversation:
+  - every new chat starts with a friendly Kairo introduction;
+  - user messages on the right, Kairo on the left;
+  - animated thinking indicator;
+  - live worklog of activities (collapsible);
+  - "working notes" card for visible thinking;
+  - streaming markdown answers with the model in use shown on each reply.
+- Cards:
+  - question card: options plus a custom answer, and the question and answer are kept in history;
+  - terminal approval card: **Run once / Reject**, then the output **streamed live** with the exit code;
+  - read approval card;
+  - Build-mode plan proposal card.
+- Plan mode in the exact sequence:
+  1. Activities.
+  2. **Overview** of findings.
+  3. **Draft plan**.
+  4. **Finalize Plan**.
+  5. Stages view with a **per-stage model picker**.
+  6. **Approve Plan**.
+  7. Execution view: overall %, per-stage progress, current activity, completed tasks, errors, Stop and Resume.
+- Settings view with independent permissions:
+  - auto-approve **file reads** (default on);
+  - auto-approve **file edits** (default off);
+  - auto-approve **terminal commands** (default off);
+  - **always confirm destructive actions** (default on): risky commands such as `rm -rf`, `git reset --hard`, force push or `curl | sh` always ask, even with auto-approve on.
+- History view (saved conversations), toast notifications, Stop button.
+- All existing tests ported to the new paths, plus new tests for the permission policy and the terminal.
+
+## Stage 2: Workspace intelligence — ✅ done (0.11.0)
+- **Consent first.** A new chat's welcome card offers **Analyze workspace / Not now**. Nothing is scanned until the user presses Analyze (or runs *Kairo: Analyze Workspace*).
+- **Real progress.** Five phases reported by the host: folders → entry points → APIs and services → scripts and checks → writing the guide.
+- **Facts are local, the overview is optional** (`extension/src/workspace/`):
+  - `files.ts`: the shared workspace walker (skip dirs, `.gitignore`, binary filter). Stage 6 indexing reuses it.
+  - `scanner.ts`: folders and feature areas, packages/manifests, tech stack, entry points (manifest `main`/`bin`/VS Code `main`, server listen calls, framework conventions), HTTP routes (Express/Fastify/Koa/Flask/FastAPI/Next; comments stripped first), services, scripts, verify commands (test/compile/lint), conventions. A structural fingerprint ignores content-only edits.
+  - `mapWriter.ts`: an optional AI overview (Haiku, JSON-only, 60 s timeout). It is validated: folders that don't exist are dropped. Also renders the Markdown map, a compact (≤5,000 chars) prompt version and per-section lookup.
+- **Saved and reused** (`host/workspaceMap.ts`): `map.json` + `workspace-map.md` in VS Code workspace storage (`<storage>/kairo-map/`), never in the repo. Every chat gets the compact map in its system prompt; the `workspace_map` tool returns the full map or one section. Without a map, the tool tells the AI not to scan the whole workspace unless asked.
+- **Background refresh.** A file watcher (creates/deletes, manifest and code edits) waits for 30 s of quiet, refreshes at most every 2 min, and only reports when the structure actually changed ("Workspace map updated in the background"). The AI overview is rewritten in the background only on top-level changes, at most every 30 min. The setting is `kairo.workspaceMap.autoRefresh`.
+- **UI.** Card states: not mapped / mapping / ready (4 result tiles open the map) / saved ("I already have a saved map…"). Also **Export workspace map (.md)** (save dialog), **Update map**, More menu → *Workspace map*, and the commands *Analyze Workspace*, *Export Workspace Map*, *Forget Workspace Map*.
+- **Prompt.** Short replies (A, B, 2, yes, ok, thanks…) never start an analysis or a long tool run. Kairo says in one line what it is about to do before long operations.
+- **Tests.** `tests/workspace-map.test.cjs` (8 tests) covers the scanner, fingerprint, comment stripping, overview validation, rendering, the service lifecycle (save → reload → tool → forget), no-AI fallback and background-refresh semantics.
+
+## 0.10.0 — what shipped (stages 3–5 + the "turns" request)
+- **Store** (`extension/src/store/`), in VS Code workspace storage (`<storage>/kairo-history/`, not inside the repo):
+  - `blobStore`: content-addressed (sha256), gzip snapshots;
+  - `changeStore`: an append-only change log (AI / human / restore / external, with chat, request, task and time) and checkpoints;
+  - `searchIndex`: an in-memory BM25 index (identifier splitting, prefix matches) over change records, chat messages and archive segments;
+  - `archiveStore`: archived conversation segments (full text in blobs plus an extractive summary);
+  - `diff`: side-by-side rows and unified diffs (`diff@8`).
+- **Recording:**
+  - every Kairo write reports exact before/after bytes;
+  - editor saves are recorded (`kairo.history.recordHumanEdits`), and consecutive saves of a file merge into one record;
+  - files a terminal command touched are recorded through a watcher;
+  - untracked disk edits are detected as drift and recorded as "external" before a restore overwrites them.
+- **Requests (turns):** each request gets a "before" and an "after" checkpoint.
+  - Rewind to before/after any request: **chat and files**, **chat only** or **files only**.
+  - Files return to the exact bytes of that moment, including created and deleted files.
+  - Your later edits are listed and can be kept ("Keep my edits").
+  - Every restore can be undone.
+  - Rewound requests go to the archive and stay searchable.
+- **Retention:** checkpoints beyond `kairo.history.maxCheckpoints` / `maxDays` / `maxStorageMB` are *sealed*.
+  - Sealed checkpoints are no longer restorable, and their blobs are freed.
+  - Completed tasks become sealable an hour after "Task done".
+  - "Clear undo history" seals everything.
+- **AI tools:** `list_changes`, `get_diff` (per file, change ids, request, workspace, `human_since_ai`), `undo_changes` (approval-gated like edits) and `recall_history` (archive plus other chats).
+- **Protection:**
+  - `write_file` refuses to overwrite a file the model has not read, or one that changed since it read it;
+  - `edit_file` applies to the current content and tells the model the file changed;
+  - reverts skip files that were edited again later.
+- **Long chats:** before each request, when the conversation passes `kairo.archive.thresholdTokens` (default: half the model's context window), the oldest requests are archived (the last 3 are kept). The system prompt then lists the archive segments for `recall_history`.
+- **End of turn:** "Is this task done?" (`kairo.askTaskComplete`). "Yes" marks the chat complete and starts a new chat with a carried-over summary.
+- **Messages:** one-tap copy on user and Kairo messages, plus a rewind menu on each request.
+- **Tokens:** a per-response and per-chat usage label with context fill, and a Token usage view.
+  - Remaining tokens today come from the gateway, per provider (summed over keys) and per tier.
+  - Values are provider-reported where possible, or budgets set with `PUT /api/usage/budgets/:provider`.
+- **Gateway:**
+  - `src/utils/usageLedger.js` records usage per provider and key, with rate-limit headers;
+  - `GET /api/usage`;
+  - `X-Gateway-Context-Window` / `X-Gateway-Model` headers.
+- **Not yet:**
+  - an "unreviewed" filter;
+  - the post-task plan-vs-diff self-check;
+  - cost (the gateway's providers are free tiers);
+  - a usage panel in the gateway dashboard;
+  - symbol/semantic workspace indexes (stage 6 proper).
+
+## Stage 3: Workspace-wide change history
+- Persistent store in `.kairo/history/`:
+  - an index plus content-addressed snapshots, so original and modified versions are kept;
+  - survives restarts and new chats.
+- AI changes: every write is recorded with request id, chat id, task text, model and time, and **grouped by request**.
+- Human changes:
+  - `onDidSaveTextDocument` records saves in the background, without blocking the save;
+  - a `FileSystemWatcher` catches changes made by other tools (git, formatters, scripts), marked "external".
+- Grouping into editing sessions:
+  - consecutive saves by the same source merge into one session when they are close in time (idle gap of 10 minutes or less) and small (each save changes 40 lines or fewer);
+  - the diff compares the state before the session with the latest save;
+  - a session can span multiple files;
+  - human, AI and external changes are never merged with each other;
+  - two AI requests are never merged;
+  - large or unrelated changes start a new entry;
+  - checkpoints are kept, so earlier versions stay restorable.
+- **Changes view** (concept "Changed files"):
+  - AI requests grouped (click a request to see its files);
+  - human sessions;
+  - a filter for "unreviewed";
+  - date, time, path, source and task on each entry.
+- **Diff view**: side by side and unified, with additions, deletions, modified hunks and file path, plus "Open in VS Code diff".
+- **Restore checkpoint** for a file or a whole group, which itself is recorded as a change. A "Review changes since last checkpoint" action.
+
+## Stage 4: AI-accessible diffs + human change protection
+- New tools:
+  - `list_changes` (workspace-wide, filter by source, file, task or time);
+  - `get_file_diff` (file, from/to checkpoint);
+  - `get_task_changes` (request id);
+  - `changes_since_my_last_edit` (human/external edits since Kairo's last operation).
+- A "Kairo is reviewing changes" activity card whenever the AI requests diffs.
+- **Protection:**
+  - before any edit, Kairo compares the file to the version it last read (hash);
+  - if the user changed it, the edit is blocked;
+  - Kairo receives the human diff and must re-read and merge;
+  - on a real conflict it asks the user with a question card;
+  - human changes are never silently discarded.
+- Post-task self-check: Kairo compares its actual diff against the plan, flags unexpected modifications and suggests corrections.
+
+**0.12.0:**
+- **Unreviewed filter** in Changes: only Kairo's changes need review. Opening a diff or **Mark reviewed** (per request, or *Mark all reviewed*) marks them; a dot shows unreviewed files. Persisted in the change log (`rv` lines).
+- **Plan check** after a request that followed an approved editing plan: the recorded changes (change history since the request's checkpoint) are compared with the plan's files. Planned-but-unchanged files and changes outside the plan (e.g. by a command) are shown on a card; your own edits are listed but never flagged. If the check fails, Kairo gets one hidden follow-up to finish, explain or undo (`agent/selfCheck.ts`).
+
+## Stage 5: Reliability & insight — ✅ done (0.12.0)
+- Retry a failed operation; resume an interrupted task or plan.
+- Task history across conversations, with completed, running, failed and pending states.
+- Code references (`path:line`) become clickable chips that open the file. Selected files and attachments are shown in the conversation.
+- Token usage and estimated cost per reply and per chat, when the gateway reports usage.
+
+**Done in 0.12.0:**
+- **Continue (retry/resume).** A failed, stopped or interrupted request (VS Code closed mid-request) shows **Continue**. It starts a new request of kind `resume` (its own rewind point) that continues the same conversation: unanswered tool calls are closed, a short "the user pressed Continue" note is added, and the accepted plan's files stay editable. Paused plans keep their own Resume.
+- **Task history** with states: running, pending (plan decision, paused stage, stopped or interrupted), failed, done (marked complete), open. Filters by state; each task shows requests, files changed, tokens, cost and the last request.
+- **Tokens (Roo Code style).** Only what the chat used: a compact header above the conversation (↑ input, ↓ output, cache reads, context fill, cost) that expands to details; per-request totals under each reply; a Token usage view by request and by model. No provider "remaining" quota, because providers don't report it reliably.
+- **Cost** only when known: reported by the provider (OpenRouter `usage.cost`) or computed from `kairo.usage.prices` (USD per 1M tokens, matched against the model label). Otherwise no cost is shown.
+- **Gateway dashboard → Usage tab:** tokens used today (total, input, output, requests, estimated share), by intelligence group, top models and by provider/key, including keys removed since.
+
+## Stage 6: Code indexing — ✅ done (0.13.0)
+- File index, block/symbol index (functions, classes, components, routes), and per-file summary index, kept up to date incrementally.
+- Fast search tools:
+  - find a file by fuzzy name;
+  - find a symbol or block;
+  - semantic summary search;
+  - ranked results with exact line ranges.
+
+**Done in 0.13.0** (in the extension, where the files are; the gateway stays a router):
+- **One in-memory code index per workspace** (`src/codeindex/`, served by `host/codeIndex.ts`). It is built in the background at startup with the shared walker (skip dirs, `.gitignore`, binary/lockfile/minified filters), with a 128 MB text budget. Files over the budget are still indexed and are read from disk when searched. Updates are incremental: Kairo's own writes re-index the file at once, file-watcher events are applied in batches, and pending events are flushed before every search.
+- **Symbol index** (`symbols.ts`): functions, classes, methods with their container, interfaces/types/enums/structs/traits, Express and Python routes, and Markdown sections, each with an exact start–end line range and a joined multi-line signature. Covers JS/TS, Python, Go, Rust, Java/Kotlin/C#/Swift/Dart/Scala, C/C++, Ruby, PHP and Markdown. Body lines are skipped (locals and nested helpers don't flood results), but any line at or above the header's indentation is checked again, so one miscounted brace can't hide the rest of a file.
+- **Block index** (`chunks.ts` + `lexical.ts`): one chunk per top-level symbol, including its doc comment and decorators. Big classes are split per member, and code outside symbols goes into blank-line-aligned windows. BM25 runs over identifiers: whole names plus their camelCase/snake_case parts, so "rate limit" finds `rateLimit` and `rate_limit`. Path and symbol names get extra weight.
+- **Snippet matching** (`match.ts`): pasted multi-line code matches regardless of indentation and spacing. A changed snippet returns the closest block, scored by token similarity per line, with its current text.
+- **Tools:**
+  - `search_files` is answered from memory and labels each hit with its enclosing function. It falls back from exact → whitespace-insensitive → closest block → all-words. A miss suggests similar definitions and related code.
+  - `find_symbol` (new) finds definitions by name, prefix, camel initials, `Class.method`, route (`GET /api/x`, tolerating a mount prefix) or file name. For a clear match it returns the code.
+  - `search_code` (new) gives ranked blocks for descriptive words.
+  - `edit_file`, when the target is not found, shows the closest block, or the other file the text is in.
+  - `read_file` outlines long files from real symbol ranges.
+- **Summary index:** not built as a separate index. The saved workspace map (Stage 2) covers areas, entry points and APIs, and `search_code` covers "where is the code that does X" through identifiers, comments and strings. Embeddings were left out on purpose: they need a model call per chunk and a vector store, go stale on every edit, and are weaker than lexical search for exact identifiers.
+- Measured on a 4,650-file / 55 MB test tree: background build ≈ 5.7 s; exact / regex / whitespace search 35–55 ms; closest-block search ≈ 200 ms; symbol lookup 30–50 ms; ranked block search ≈ 20 ms; re-indexing a changed file ≈ 30 ms. On this repo (137 files): build ≈ 0.3 s, queries 1–15 ms.
+- Palette: **Kairo: Rebuild Code Index** (also reports files, symbols, chunks and memory).
+
+**0.14.0 — code in one call + ripgrep:**
+- `search_files` takes `before` / `after` (or `context`), and `expand: "function" | "class" | "file"`. Overlapping blocks in a file are merged, and each block names its function and the matched lines. `dir` can be a single file.
+- `read_file` takes `symbol` (name or `Class.method`, including its doc comment and decorators), `start_line` + `before`/`after`, `start_line` + `expand`, or `expand: "file"`. Output is budgeted at about 50k characters, and a cut gives the exact `start_line` to continue from (any interval can be requested).
+- Without the index (it is still building, or unavailable), search uses VS Code's bundled ripgrep (old and new package layouts, then PATH) with `--no-require-git`, so `.gitignore` applies even outside git, plus Kairo's skip folders, lockfiles and minified files. Regex features ripgrep lacks (look-around) fall back to the Node walk, which now also matches pasted multi-line snippets.
+- Measured: ripgrep is on par with the in-memory index for plain text (≈45 ms vs ≈50 ms on 4,650 files). The index stays the main path because only it does symbols, whitespace-insensitive/closest-block matching and ranked search.
+
+## 0.15.0 — prompting from agent research + project rules (+ gateway: direct NVIDIA Build models)
+- **System prompt rewritten** (`extension/src/agent/prompts.ts`) from published agent-prompting guidance (Anthropic's prompting best practices, "Effective context engineering for AI agents", the "think" tool study; OpenAI's GPT-5 / GPT-5.1 / Codex prompting guides):
+  - **Understanding the codebase** is now its own step: find the definition, every caller (before changing a function, type, export, route, config key or format), a neighbouring file whose conventions to match, and the check that covers the area. Claims must come from code that was read.
+  - **Context gathering** has an early-stop rule ("stop when you can name the exact files and lines and what depends on them") next to the existing reading budget, so the agent neither guesses nor browses forever.
+  - **Thinking** template asks for what "done" looks like and where each fact came from, and requires re-checking every tool result against the plan (the biggest gain in the "think" study), a cause list when debugging, and the impact of each edit. Still adaptive (native reasoning is not repeated) and uncapped.
+  - **Verification and self-review**: the narrowest runnable check, fix-and-rerun, never weaken tests, then a review of `get_diff "this_request"` against a short rubric.
+  - **Judgment**: persistence ("keep going until resolved"); cheap-to-fix ambiguity → assume, proceed, state it; costly → ask. Scope: do what was asked, mention extras.
+  - One canonical **example** of a good trajectory (and the bad one) instead of more rules; calmer wording except for the rules the extension depends on; per-turn data (project rules, environment, map) after the stable instructions.
+  - Size: about 3k tokens in Build mode (was about 2.1k).
+- **Project rules** (`agent/projectRules.ts`): `.kairo/rules.md`, `.kairo/rules/*.md`, `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursorrules`, `.clinerules`, `.roorules` and `.windsurfrules` at the workspace root are put in the prompt as `<project_rules>`. Identical copies are included once, the total is capped at 6,000 characters (a cut file says where to read the rest), and the result is cached by file mtime.
+- **Environment** now includes the git branch and uncommitted files (up to 15), so "the bug I just introduced" points somewhere.
+- **Gateway — NVIDIA Build:** NVIDIA keys were accepted but no group entry used `providerId: 'nvidia'` (the Nemotron entries ran through OpenRouter and Kilo), so the keys never served a request. Each group now has an NVIDIA main/backup pair with IDs from NVIDIA's live catalog (OPUS: Nemotron 3 Ultra 550B / Kimi K3.1 Pro; SONNET: Nemotron 3.5 Super VL 120B / GLM-5.3 Flash; HAIKU: Nemotron 3.5 Lightning 30B / Nemotron 3.5 Bolt E4B). Config schema 3 adds them once to existing configs, after the user's own entries, without duplicating a model already there.
+- **Gateway — Gonka (config schema 4):** two new built-in providers.
+  - **GonkaRouter** (`api.gonkarouter.io/v1`): keys are plain `sk-…`, so it is chosen manually, not auto-detected. Output is capped at 4,096 tokens upstream (the gateway asks for no more, so the context math stays right), prompts above ~200K are declined, and a saturated model may be answered by a fallback model, which GonkaRouter reports in the `X-Gonka-Fallback` header. Free credit is a one-time sign-up grant, not a monthly one. Groups (main / backup): OPUS MiniMax M2.7 / DeepSeek V4 Flash; SONNET DeepSeek V4 Flash / MiniMax M2.7; HAIKU GLM-5.3 Flash / DeepSeek V4 Flash.
+  - **Gonka Broker** (`proxy.gonkabroker.com/v1`, `gnk-prx-` keys auto-detected): the free tier is a monthly grant at 6 requests/minute (`GET /test-auth` shows `maxRpm`). Context and output limits come from its catalog (`max_output_length` is now parsed). Groups: OPUS MiniMax M2.7 / GLM-5.3 Flash; SONNET DeepSeek V4 Flash.
+  - Both stream usage (`stream_options.include_usage`). All 9 group entries were verified live through `executeGroupChat` with a tool call.
+- **Gateway — Ollama Cloud, Alibaba Model Studio, Vercel AI Gateway (config schema 5):** three new built-in providers, each with a main/backup pair in every group. Endpoints were checked live (401 without a key). Ollama and Vercel model IDs were checked against their live catalogs; Alibaba's come from its docs, since its catalog needs a key.
+  - **Ollama Cloud** (`ollama.com/v1`, manual): OPUS GLM-5.4 / DeepSeek V4 Pro; SONNET Kimi K2.7 Code / MiniMax M3; HAIKU DeepSeek V4.1 Flash / GLM-5.3 Flash. Billed per token, with no published free allowance; plans include monthly credits.
+  - **Alibaba Model Studio, Singapore** (`dashscope-intl…/compatible-mode/v1`, manual, since keys are `sk-…`): an optional **Workspace ID** switches to the recommended `{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com` host. The ID is validated, so it can't change the host to anything else. Each model has its own 1M-token free quota for 90 days, so all six models are different: OPUS Qwen4-Max / Qwen3.8-Max; SONNET Qwen3.7-Plus / Qwen3-Coder-Plus; HAIKU Qwen3.8-Flash / Qwen3-Coder-Flash.
+  - **Vercel AI Gateway** (`ai-gateway.vercel.sh/v1`, `vck_` keys auto-detected): $5/month free credit on Free-Tier models. OPUS Beam Contributor ($0; prompts may be used for training) / Kimi K2.7 Code; SONNET MiniMax M3.1 Flash / MiMo V2.6 Flash; HAIKU Nemotron 3.5 Lightning ($0) / Qwen3.7 Flash.
+  - `resolveProviderUrl()` (shared by the adapter, the key test and the model catalog) replaces three copies of the `{accountId}` substitution. The dashboard's account field is driven by `accountIdLabel` (Cloudflare required, Alibaba optional). The model catalog parser reads Vercel's `max_tokens` and `modalities.output`.
+

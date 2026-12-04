@@ -530,3 +530,21 @@ th {
   font-size: 0.88rem;
   z-index: 100;
 }
+
+/* Usage tab */
+.usage-totals { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.usage-stat { min-width: 92px; padding: 10px 12px; border: 1px solid var(--border, #2a2f3a); border-radius: 10px; }
+.usage-stat span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
+.usage-stat strong { font-size: 20px; }
+.usage-date { margin-left: auto; }
+.usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.usage-grid .card, #tab-usage > .card { margin-top: 16px; }
+.usage-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0 4px; }
+.usage-line small { display: block; }
+.usage-line span { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.usage-line.sub { padding-left: 12px; }
+.usage-bar { height: 4px; border-radius: 3px; background: rgba(127,127,127,.15); overflow: hidden; }
+.usage-bar i { display: block; height: 100%; background: linear-gradient(90deg, #7c6cff, #4fd1c5); }
+.usage-provider { border-top: 1px solid var(--border, #2a2f3a); padding: 6px 0; }
+.usage-provider summary { display: flex; justify-content: space-between; cursor: pointer; padding: 6px 0; }
+.usage-removed { font-style: normal; font-weight: 400; font-size: 12px; }

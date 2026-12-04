@@ -81,7 +81,7 @@ test('endpoint auth failure skips one key while the same model continues on a ba
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 5,
       keys: [
         { id: 'groq-1', providerId: 'groq', apiKey: 'mock-groq-1', enabled: true, status: 'Active' },
         { id: 'groq-2', providerId: 'groq', apiKey: 'mock-groq-2', enabled: true, status: 'Active' },
@@ -170,7 +170,7 @@ test('malformed requests stop without retrying every key and model', async () =>
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 5,
       keys: [
         { id: 'groq-invalid-1', providerId: 'groq', apiKey: 'mock-groq-1', enabled: true, status: 'Active' },
         { id: 'groq-invalid-2', providerId: 'groq', apiKey: 'mock-groq-2', enabled: true, status: 'Active' },
@@ -221,7 +221,7 @@ test('model-wide failure is skipped for the rest of a turn and last successful m
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 5,
       keys: [
         { id: 'groq-key-1', providerId: 'groq', apiKey: 'mock-groq-key-1', enabled: true, status: 'Active' },
         { id: 'groq-key-2', providerId: 'groq', apiKey: 'mock-groq-key-2', enabled: true, status: 'Active' },
@@ -315,7 +315,7 @@ test('provider circuit breaker opens only after repeated transient failures acro
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 5,
       keys: [
         { id: 'groq-circuit', providerId: 'groq', apiKey: 'mock-groq', enabled: true, status: 'Active' },
         { id: 'gemini-circuit', providerId: 'gemini', apiKey: 'mock-gemini', enabled: true, status: 'Active' }

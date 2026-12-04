@@ -1,13 +1,13 @@
 {
-  "name": "studio-index-coder",
-  "displayName": "Studio Index Coder",
-  "description": "Lightweight agentic coding sidebar for your local AI Gateway (localhost:4000)",
-  "version": "0.7.1",
+  "name": "kairo",
+  "displayName": "Kairo",
+  "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
+  "version": "0.15.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://example.com/local-gateway/studio-index-coder"
+    "url": "https://github.com/Phantom-dev-x/gateway"
   },
   "engines": {
     "vscode": "^1.85.0"
@@ -21,69 +21,125 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "studioIndexCoder",
-          "title": "Studio Index Coder",
+          "id": "kairo",
+          "title": "Kairo",
           "icon": "media/icon.svg"
         }
       ]
     },
     "views": {
-      "studioIndexCoder": [
+      "kairo": [
         {
           "type": "webview",
-          "id": "studioIndexCoder.sidebar",
-          "name": "Studio Index Coder"
+          "id": "kairo.chat",
+          "name": "Kairo"
         }
       ]
     },
     "commands": [
       {
-        "command": "studioIndexCoder.open",
-        "title": "Studio Index Coder: Open Sidebar"
+        "command": "kairo.open",
+        "title": "Kairo: Open"
       },
       {
-        "command": "studioIndexCoder.newChat",
-        "title": "Studio Index Coder: New Chat"
+        "command": "kairo.newChat",
+        "title": "Kairo: New Session"
       },
       {
-        "command": "studioIndexCoder.attachActiveFile",
-        "title": "Studio Index Coder: Attach Active File"
+        "command": "kairo.attachActiveFile",
+        "title": "Kairo: Attach Active File"
       },
       {
-        "command": "studioIndexCoder.stop",
-        "title": "Studio Index Coder: Stop Generation"
+        "command": "kairo.stop",
+        "title": "Kairo: Stop"
+      },
+      {
+        "command": "kairo.openSettings",
+        "title": "Kairo: Permissions & Settings"
+      },
+      {
+        "command": "kairo.analyzeWorkspace",
+        "title": "Kairo: Analyze Workspace (update map)"
+      },
+      {
+        "command": "kairo.exportWorkspaceMap",
+        "title": "Kairo: Export Workspace Map (.md)"
+      },
+      {
+        "command": "kairo.forgetWorkspaceMap",
+        "title": "Kairo: Forget Workspace Map"
+      },
+      {
+        "command": "kairo.rebuildCodeIndex",
+        "title": "Kairo: Rebuild Code Index"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "kairo.attachActiveFile",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
       }
     ],
     "configuration": {
-      "title": "Studio Index Coder",
+      "title": "Kairo",
       "properties": {
-        "studioIndexCoder.gatewayUrl": {
+        "kairo.gatewayUrl": {
           "type": "string",
           "default": "http://localhost:4000",
-          "description": "Base URL of the local AI Gateway"
+          "description": "Base URL of the local AI Gateway."
         },
-        "studioIndexCoder.model": {
+        "kairo.model": {
           "type": "string",
           "enum": [
-            "SONNET",
             "OPUS",
+            "SONNET",
             "HAIKU"
           ],
-          "default": "SONNET",
-          "description": "Default model for new chats"
+          "enumItemLabels": [
+            "Optus",
+            "Sonnet",
+            "Haiku"
+          ],
+          "enumDescriptions": [
+            "Optus — fast analysis & coordination (gateway group OPUS)",
+            "Sonnet — reasoning & implementation (gateway group SONNET)",
+            "Haiku — focused tasks & verification (gateway group HAIKU)"
+          ],
+          "default": "OPUS",
+          "description": "Default model for new requests."
         },
-        "studioIndexCoder.systemPrompt": {
+        "kairo.customInstructions": {
           "type": "string",
           "default": "",
-          "description": "Optional extra system prompt appended to the compact default"
+          "description": "Extra instructions appended to Kairo's system prompt (project conventions, preferences)."
         },
-        "studioIndexCoder.autoApproveShellCommands": {
+        "kairo.autoApprove.reads": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Read, search and inspect workspace files without asking."
+        },
+        "kairo.autoApprove.edits": {
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "description": "Automatically run AI-proposed shell commands in trusted workspaces during Build mode and approved plan stages without asking. WARNING: commands can execute arbitrary code, delete files, access secrets or the network, and bypass stage file-scope restrictions. Plan mode and final review stay read-only. Enable only if you accept these risks."
+          "description": "Plans that create or modify files start without waiting for your approval. Kairo always shows the plan first; read-only plans never wait."
         },
-        "studioIndexCoder.visionProvider": {
+        "kairo.autoApprove.terminal": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Run terminal commands without a Run once / Reject card. WARNING: commands can execute arbitrary code, delete files and access the network. Plan mode stays read-only."
+        },
+        "kairo.confirmDestructive": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Always ask before risky commands (recursive deletes, git reset --hard, force push, curl | sh, sudo, publishing…), even when terminal auto-approve is on."
+        },
+        "kairo.visionProvider": {
           "type": "string",
           "enum": [
             "groq",
@@ -93,6 +149,66 @@
           "default": "groq",
           "scope": "application",
           "description": "Vision provider for uploaded images. Images are sent to this provider for descriptions and optional re-inspection. Requires an active key configured in the gateway. OpenRouter uses openrouter/free. Cloudflare uses Workers AI Llama 3.2 11B Vision and requires an account ID."
+        },
+        "kairo.history.recordHumanEdits": {
+          "type": "boolean",
+          "default": true,
+          "description": "Record your own file saves in Kairo's change history (consecutive saves are grouped), so they can be reviewed, diffed and protected from being overwritten."
+        },
+        "kairo.history.maxCheckpoints": {
+          "type": "number",
+          "default": 200,
+          "minimum": 10,
+          "description": "How many restore points (two per request) stay restorable. Older history is sealed and can no longer be restored."
+        },
+        "kairo.history.maxDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "description": "Restore points older than this many days are sealed."
+        },
+        "kairo.history.maxStorageMB": {
+          "type": "number",
+          "default": 300,
+          "minimum": 20,
+          "description": "Disk budget for stored file versions. When exceeded, the oldest restore points are sealed first."
+        },
+        "kairo.usage.prices": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "input": { "type": "number", "description": "USD per 1M input (prompt) tokens" },
+              "output": { "type": "number", "description": "USD per 1M output tokens" },
+              "cacheRead": { "type": "number", "description": "USD per 1M cached input tokens (defaults to the input price)" },
+              "cacheWrite": { "type": "number", "description": "USD per 1M cache-write tokens (defaults to the input price)" }
+            },
+            "required": ["input", "output"]
+          },
+          "markdownDescription": "Optional prices for estimating cost when the provider doesn't report it. Keys are matched (case-insensitively) against the model label shown in chat, e.g. `{\"deepseek-chat\": {\"input\": 0.27, \"output\": 1.1}}`. Prices are USD per **1M tokens**. Providers that report cost (like OpenRouter) always win. Free models need no entry."
+        },
+        "kairo.archive.keepRequests": {
+          "type": "number",
+          "default": 7,
+          "minimum": 1,
+          "description": "How many of the latest requests stay in the conversation Kairo sends to the model. Older requests are archived: they stay in the chat transcript and Kairo can search and read them on demand (recall_history)."
+        },
+        "kairo.archive.thresholdTokens": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Safety limit: if even the kept requests exceed this many tokens, older ones among them are archived too (the newest request is always kept). 0 = automatic: 85% of the model's context window."
+        },
+        "kairo.workspaceMap.autoRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "After you have mapped the workspace, refresh the saved map quietly in the background when files are added or removed, or manifests and routes change."
+        },
+        "kairo.askTaskComplete": {
+          "type": "boolean",
+          "default": true,
+          "description": "After each answer, offer “Task done? Start a new chat”, which carries a summary of this task into the new chat."
         }
       }
     }
@@ -105,6 +221,7 @@
     "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {
+    "diff": "^8.0.4",
     "marked": "^15.0.7"
   },
   "devDependencies": {
