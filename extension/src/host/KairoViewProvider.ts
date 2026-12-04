@@ -739,7 +739,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         void this.loop.executePlan(this.model, Array.isArray(msg.stageModels) ? msg.stageModels.filter(isGatewayModel) : undefined);
         break;
       }
-      case "openFile": await this.openFile(msg.path, msg.line); break;
+      case "openFile": await this.openFile(msg.path, msg.line, msg.endLine); break;
       case "openSettingsJson": await vscode.commands.executeCommand("workbench.action.openSettings", "kairo"); break;
     }
   }
@@ -751,15 +751,34 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     else this.post(res);
   }
 
-  /** File references in chat (path or path:line) open in the editor. Workspace files only. */
-  private async openFile(rel: string, line?: number) {
+  /**
+   * File references in chat (path, path:line or path:start-end) open in the editor, with the
+   * line or range selected. Workspace files only. If the exact path doesn't exist (the model
+   * shortened it), a unique workspace file ending with that path is opened instead.
+   */
+  private async openFile(rel: string, line?: number, endLine?: number) {
+    const ref = String(rel || "").trim().replace(/^\.\/+/, "");
     try {
-      const abs = resolveWorkspacePath(String(rel || ""));
-      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
-      const ln = Math.max(0, Math.min(doc.lineCount - 1, (Number(line) || 1) - 1));
-      await vscode.window.showTextDocument(doc, { preview: true, selection: new vscode.Range(ln, 0, ln, 0) });
+      let uri: vscode.Uri | undefined;
+      try {
+        const abs = resolveWorkspacePath(ref);
+        await vscode.workspace.fs.stat(vscode.Uri.file(abs));
+        uri = vscode.Uri.file(abs);
+      } catch {
+        const found = ref && !ref.includes("..") ? await vscode.workspace.findFiles(`**/${ref}`, "**/{node_modules,.git}/**", 2) : [];
+        if (found.length === 1) uri = found[0];
+      }
+      if (!uri) throw new Error("not found");
+      const doc = await vscode.workspace.openTextDocument(uri);
+      const clamp = (n: number) => Math.max(0, Math.min(doc.lineCount - 1, n - 1));
+      const start = clamp(Number(line) || 1);
+      const end = endLine && Number(endLine) >= (Number(line) || 1) ? clamp(Number(endLine)) : start;
+      const range = new vscode.Range(start, 0, end, end > start ? doc.lineAt(end).text.length : 0);
+      const editor = await vscode.window.showTextDocument(doc, { preview: true, selection: range });
+      editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
     } catch {
-      this.post({ type: "toast", text: `Could not open ${String(rel).slice(0, 80)}` });
+      this.post({ type: "toast", text: `Could not find ${ref.slice(0, 80)} in this workspace` });
     }
   }
+
 }

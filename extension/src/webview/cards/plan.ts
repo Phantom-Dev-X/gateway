@@ -1,3 +1,4 @@
+import { linkText } from "../core/markdown";
 import { $, el, esc, pad2 } from "../core/dom";
 import { ICON } from "../core/icons";
 import { record, state } from "../core/state";
@@ -22,7 +23,7 @@ interface ProposalData { summary: string; steps: string[]; files: string[]; veri
 
 function proposalCard(p: ProposalData, status: PlanCardStatus) {
   const c = el("div", "interaction-card plan-proposal");
-  c.innerHTML = `<div class="interaction-head">${ICON.plan}<span>Kairo’s plan</span><span class="approval-state"></span></div><div class="interaction-body"><p class="interaction-desc"></p><ol class="plan-steps">${p.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>${p.files.length ? `<div class="plan-files">${p.files.map((f) => `<span class="fileref" data-file="${esc(f)}">${esc(f)}</span>`).join("")}</div>` : ""}${p.verification ? `<p class="interaction-desc" style="margin-top:6px"><strong>Verify:</strong> ${esc(p.verification)}</p>` : ""}<div class="approval-actions"></div></div>`;
+  c.innerHTML = `<div class="interaction-head">${ICON.plan}<span>Kairo’s plan</span><span class="approval-state"></span></div><div class="interaction-body"><p class="interaction-desc"></p><ol class="plan-steps">${p.steps.map((s) => `<li>${linkText(s)}</li>`).join("")}</ol>${p.files.length ? `<div class="plan-files">${p.files.map((f) => `<span class="fileref" data-file="${esc(f)}">${esc(f)}</span>`).join("")}</div>` : ""}${p.verification ? `<p class="interaction-desc" style="margin-top:6px"><strong>Verify:</strong> ${linkText(p.verification)}</p>` : ""}<div class="approval-actions"></div></div>`;
   ($("p.interaction-desc", c) as HTMLElement).textContent = p.summary;
   setStatus(c, status);
   return c;
@@ -100,16 +101,16 @@ export function closeOpenPlans() {
 
 function overviewBlock(d: PlanDraft) {
   const b = el("div", "result-block");
-  const risks = d.risks.map((r) => `<span class="riskpill">${esc(r)}</span>`).join("") + `<span class="riskpill good">Read-only review</span>`;
-  b.innerHTML = `<div class="result-title">${ICON.overview}Review overview</div><div class="overview-card"><p></p>${d.findings.length ? `<div class="finding-list">${d.findings.map((f) => `<div class="finding">${ICON.check}<span>${esc(f)}</span></div>`).join("")}</div>` : ""}<div class="riskline">${risks}</div></div>`;
-  ($(".overview-card p", b) as HTMLElement).textContent = d.overview || "Here is what I found.";
+  const risks = d.risks.map((r) => `<span class="riskpill">${linkText(r)}</span>`).join("") + `<span class="riskpill good">Read-only review</span>`;
+  b.innerHTML = `<div class="result-title">${ICON.overview}Review overview</div><div class="overview-card"><p></p>${d.findings.length ? `<div class="finding-list">${d.findings.map((f) => `<div class="finding">${ICON.check}<span>${linkText(f)}</span></div>`).join("")}</div>` : ""}<div class="riskline">${risks}</div></div>`;
+  ($(".overview-card p", b) as HTMLElement).innerHTML = linkText(d.overview || "Here is what I found.");
   return b;
 }
 
 function draftBlock(d: PlanDraft, finalized: boolean) {
   const b = el("div", "result-block");
   const steps = d.steps.length ? d.steps : [{ title: "Proposed approach", detail: d.overview }];
-  b.innerHTML = `<div class="result-title">${ICON.draft}Draft implementation plan</div><div class="draft-card"><div class="draft-top"><div class="draft-label">${ICON.star}<span></span></div><span class="draft-badge">${finalized ? "FINALIZED" : "DRAFT"}</span></div><div class="draft-intro">A proposed sequence of work. Model assignments are made only after you finalize this draft.</div><div class="draft-steps">${steps.map((s, i) => `<div class="draft-step"><span class="draft-num">${pad2(i + 1)}</span><div><strong>${esc(s.title)}</strong><small>${esc(s.detail)}</small></div></div>`).join("")}</div><div class="draft-footer"><small>${steps.length} proposed stage${steps.length === 1 ? "" : "s"} · read-only so far</small><span class="draft-actions"></span></div></div>`;
+  b.innerHTML = `<div class="result-title">${ICON.draft}Draft implementation plan</div><div class="draft-card"><div class="draft-top"><div class="draft-label">${ICON.star}<span></span></div><span class="draft-badge">${finalized ? "FINALIZED" : "DRAFT"}</span></div><div class="draft-intro">A proposed sequence of work. Model assignments are made only after you finalize this draft.</div><div class="draft-steps">${steps.map((s, i) => `<div class="draft-step"><span class="draft-num">${pad2(i + 1)}</span><div><strong>${linkText(s.title)}</strong><small>${linkText(s.detail)}</small></div></div>`).join("")}</div><div class="draft-footer"><small>${steps.length} proposed stage${steps.length === 1 ? "" : "s"} · read-only so far</small><span class="draft-actions"></span></div></div>`;
   ($(".draft-label span", b) as HTMLElement).textContent = d.title;
   return b;
 }

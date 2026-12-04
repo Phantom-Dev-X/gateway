@@ -176,3 +176,16 @@ test('ordinary text with < and & is not held back or swallowed', () => {
   assert.equal(s.push(' b').text, '< b');
   assert.deepEqual(reasoning.splitThinking('<\u200bthink>x</think>Answer'), { text: 'Answer', thinking: 'x' });
 });
+
+test('file references become tappable text: ranges, dotfiles, inline code; not URLs or library names', () => {
+  const { linkText, renderMarkdown } = load('src/webview/core/markdown.ts', 'md-links');
+  const html = linkText('.gitignore:1-18 ignores data/config.json; see src/utils/debugLog.js:12-35 and package.json:12');
+  assert.match(html, /data-file="\.gitignore" data-line="1" data-end="18"/);
+  assert.match(html, /data-file="data\/config\.json"/);
+  assert.match(html, /data-file="src\/utils\/debugLog\.js" data-line="12" data-end="35"/);
+  assert.match(html, /data-file="package\.json" data-line="12" title/);
+  assert.equal(linkText('Built on Node.js, see http://workspace-map.md, version 0.16.3').includes('fileref'), false);
+  assert.equal(linkText('<b>x.ts</b>').includes('<b>'), false, 'text is escaped');
+  const md = renderMarkdown('Run `git rm --cached data/mode.json`\n\n```\ncat data/mode.json\n```');
+  assert.equal((md.match(/class="fileref"/g) || []).length, 1, 'inline code links, code blocks do not');
+});

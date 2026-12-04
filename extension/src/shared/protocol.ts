@@ -273,7 +273,7 @@ export type FromWebview =
   | { type: "discussPlan"; keepChanges?: boolean }
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel; stageModels?: GatewayModel[] }
-  | { type: "openFile"; path: string; line?: number }
+  | { type: "openFile"; path: string; line?: number; endLine?: number }
   | { type: "openSettingsJson" }
   | { type: "rewind"; turnId: string; point: "before" | "after"; mode: RewindMode }
   | { type: "restoreCheckpoint"; cpId: string }

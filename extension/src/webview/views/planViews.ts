@@ -1,3 +1,4 @@
+import { linkText } from "../core/markdown";
 import { $, $$, el, esc, pad2, clockLabel } from "../core/dom";
 import { ICON } from "../core/icons";
 import { state } from "../core/state";
@@ -38,7 +39,7 @@ export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore
   $("#stageBody").innerHTML =
     `<div class="step-banner">${ICON.shield}<div><strong>${isPaused ? "Plan paused" : "Plan finalized for model assignment"}</strong><p>${isPaused ? "Resuming first undoes the tracked partial edits of the interrupted stage, then retries it from the beginning." : "The draft is now split into execution stages. Choose which model should handle each stage. Nothing has started yet."}</p></div></div>` +
     `<div class="stagehead"><strong>${esc(plan.title)}</strong><span>Run sequentially · ${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}</span></div>` +
-    plan.stages.map((s, i) => `<div class="assign-card"><div class="assign-top"><span class="assign-num">${pad2(i + 1)}</span><div class="assign-name"><strong>${esc(s.title)}</strong><small></small></div></div><p>${esc(s.summary || s.prompt.slice(0, 280))}</p><div class="assign-files">${s.files.map(esc).join(" · ")}</div><div class="assign-bottom"><label for="stageModel${i}">Assigned model</label><select class="stage-select" id="stageModel${i}">${opts(s.group)}</select></div></div>`).join("") +
+    plan.stages.map((s, i) => `<div class="assign-card"><div class="assign-top"><span class="assign-num">${pad2(i + 1)}</span><div class="assign-name"><strong>${esc(s.title)}</strong><small></small></div></div><p>${linkText(s.summary || s.prompt.slice(0, 280))}</p><div class="assign-files">${s.files.map(linkText).join(" · ")}</div><div class="assign-bottom"><label for="stageModel${i}">Assigned model</label><select class="stage-select" id="stageModel${i}">${opts(s.group)}</select></div></div>`).join("") +
     `<p class="model-note">Each stage can use a different model. Stage order is preserved, and later stages start only after the previous stage completes.</p>` +
     `<div class="welcome-actions"><button class="btn small quiet-btn" id="discussPlanBtn">${isPaused ? "Discuss instead (undo partial edits)" : "Not yet — keep discussing"}</button></div>`;
   $$<HTMLSelectElement>(".stage-select").forEach((s) => s.addEventListener("change", updateSummary));

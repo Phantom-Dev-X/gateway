@@ -10,15 +10,38 @@ marked.use({
   },
 });
 
-/** Workspace file references such as src/app.ts or src/app.ts:42 become clickable. */
-const FILE_REF = /(^|[\s(>"'`])((?:[\w.-]+\/)*[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|css|scss|html|py|rs|go|java|kt|cs|cpp|c|h|hpp|rb|php|sh|yml|yaml|toml|vue|svelte|sql|txt))(?::(\d+))?(?=$|[\s),.;:<"'`])/g;
+/**
+ * Workspace file references become tappable text that opens the file in the editor:
+ * src/app.ts, src/app.ts:42, src/app.ts:12-35 (selects the range), .gitignore, Dockerfile.
+ * Works on HTML-escaped text, so it is safe to run over esc() output.
+ */
+const EXTS = "ts|tsx|js|jsx|mjs|cjs|json|jsonc|md|mdx|css|scss|less|html|py|rs|go|java|kt|cs|cpp|c|h|hpp|rb|php|sh|ps1|bat|yml|yaml|toml|ini|cfg|conf|env|xml|svg|vue|svelte|sql|txt|log|csv|lock|gradle|swift|dart|lua";
+const NAMED = String.raw`\.gitignore|\.gitattributes|\.env(?:\.[\w-]+)?|\.npmrc|\.nvmrc|\.editorconfig|\.prettierrc|\.eslintrc|\.dockerignore|\.vscodeignore|Dockerfile|Makefile|LICENSE`;
+const FILE_REF = new RegExp(
+  String.raw`(^|[\s(>"'` + "`" + String.raw`\[;])((?:[\w.@-]+\/)*(?:${NAMED}|[\w.@-]*[\w@-]\.(?:${EXTS})))(?::(\d+)(?:-(\d+))?)?(?=$|[\s),.;:<"'` + "`" + String.raw`\]&])`,
+  "g",
+);
+/** Library names that look like files ("Node.js") are left alone. */
+const NOT_FILES = /^(?:node|next|vue|nuxt|express|three|chart|d3|react|angular|nest|ember|backbone|socket\.io)\.js$/i;
+
+export function linkify(escaped: string): string {
+  return escaped.replace(FILE_REF, (m, pre: string, file: string, line?: string, end?: string) => {
+    if (NOT_FILES.test(file)) return m;
+    const attrs = `data-file="${file}"${line ? ` data-line="${line}"` : ""}${end ? ` data-end="${end}"` : ""}`;
+    return `${pre}<span class="fileref" ${attrs} title="Open in editor">${file}${line ? `:${line}${end ? `-${end}` : ""}` : ""}</span>`;
+  });
+}
+
+/** Escape plain text and make its file references tappable. */
+export function linkText(text: string): string {
+  return linkify(esc(String(text ?? "")));
+}
 
 function linkFileRefs(html: string): string {
-  // Only touch text outside tags and outside <pre> blocks.
+  // Only touch text outside tags, outside <pre> blocks and outside existing links.
   return html
-    .split(/(<pre[\s\S]*?<\/pre>|<[^>]+>)/g)
-    .map((part) => (part.startsWith("<") ? part : part.replace(FILE_REF, (_m, pre, file, line) =>
-      `${pre}<span class="fileref" data-file="${esc(file)}"${line ? ` data-line="${line}"` : ""}>${esc(file)}${line ? `:${line}` : ""}</span>`)))
+    .split(/(<pre[\s\S]*?<\/pre>|<a\b[\s\S]*?<\/a>|<[^>]+>)/g)
+    .map((part) => (part.startsWith("<") ? part : linkify(part)))
     .join("");
 }
 

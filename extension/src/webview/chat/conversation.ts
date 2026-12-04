@@ -1,7 +1,7 @@
 import { $, el, esc, timeLabel } from "../core/dom";
 import type { UiHistEntry } from "../../shared/protocol";
 import { ICON } from "../core/icons";
-import { renderMarkdown } from "../core/markdown";
+import { renderMarkdown, linkText } from "../core/markdown";
 import { record, schedulePersist, state } from "../core/state";
 import { modelLabel } from "../../shared/models";
 import { describeTool } from "./toolLabels";
@@ -198,7 +198,8 @@ function renderNoteLines(card: HTMLElement, segments: string[], done: boolean) {
       node = fresh;
     }
     if (!w.sep) {
-      if (node.textContent !== w.text) node.textContent = w.text;
+      // Only the changed line is rewritten; the element stays, so nothing re-animates.
+      if (node.dataset.text !== w.text) { node.dataset.text = w.text; node.innerHTML = linkText(w.text); }
       node.classList.toggle("done", w.done);
     }
   });

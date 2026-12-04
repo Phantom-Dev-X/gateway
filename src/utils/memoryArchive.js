@@ -102,6 +102,7 @@ function saveArchive(data) {
   if (data.entries.length > MAX_ENTRIES) {
     data.entries = data.entries.slice(-MAX_ENTRIES);
   }
+  fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(ARCHIVE_PATH, JSON.stringify(data, null, 2), 'utf8');
   cachedArchive = data;
   cachedSignature = signature();

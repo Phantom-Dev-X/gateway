@@ -270,6 +270,11 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.4
+
+- File paths anywhere Kairo shows them are tappable text that opens the file in the editor: answers (including inline code), the review overview, draft and finalized plan steps, and working notes. `path:42` jumps to the line, `path:12-35` selects the range, and dotfiles like `.gitignore` are recognised. If the exact path doesn't exist but one workspace file ends with it, that file opens. URLs, code blocks and names like "Node.js" are left alone.
+- Gateway: the memory archive recreates the `data/` folder if it is missing (logs and mode already did).
+
 ## 0.16.3
 
 - Working notes stream smoothly: the card is updated in place (only the growing line changes, new lines are appended) instead of being rebuilt every frame, which replayed each line's entrance animation and made the card blink.

@@ -89,7 +89,7 @@ function init() {
   document.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
     const ref = t.closest<HTMLElement>(".fileref");
-    if (ref?.dataset.file) { send({ type: "openFile", path: ref.dataset.file, line: ref.dataset.line ? Number(ref.dataset.line) : undefined }); return; }
+    if (ref?.dataset.file) { send({ type: "openFile", path: ref.dataset.file, line: ref.dataset.line ? Number(ref.dataset.line) : undefined, endLine: ref.dataset.end ? Number(ref.dataset.end) : undefined }); return; }
     const copy = t.closest<HTMLElement>("[data-copy]");
     if (copy) {
       const code = copy.closest(".code-block")?.querySelector("code")?.textContent || "";
