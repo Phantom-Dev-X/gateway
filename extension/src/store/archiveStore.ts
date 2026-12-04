@@ -39,12 +39,16 @@ const msgText = (m: ChatMessage): string => {
   return [text, calls].filter(Boolean).join(" ");
 };
 
+/** Prefix of the note Kairo adds when a reply only announced work; it is not a user request. */
+export const AUTO_CONTINUE_PREFIX = "[Kairo auto-continue]";
+
 /** Extractive summary (no model call): what was asked, what was touched, how it ended. */
 export function summarizeTurns(messages: ChatMessage[]): { summary: string; files: string[]; tools: string[] } {
   const asks: string[] = []; const files = new Set<string>(); const tools = new Set<string>();
   let lastAnswer = "";
   for (const m of messages) {
     if (m.role === "user") {
+      if (typeof m.content === "string" && m.content.startsWith(AUTO_CONTINUE_PREFIX)) continue;
       const t = msgText(m).replace(/\[Image attachment[^\]]*\]/g, "[image]").replace(/\s+/g, " ").trim();
       if (t) asks.push(t.slice(0, 140));
     } else if (m.role === "assistant") {

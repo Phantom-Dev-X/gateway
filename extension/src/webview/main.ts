@@ -155,7 +155,7 @@ function onHost(msg: ToWebview) {
       renderBusy(msg.busy);
       if (!msg.busy) chat.hideThinking();
       break;
-    case "chatStart": chat.showThinking(); break;
+    case "chatStart": chat.notesEndTurn(); chat.showThinking(); break;
     case "userMessage":
       if (!state.planRunning) { hideTaskPrompt(); chat.addUser(msg.text, msg.attachments, true, msg.turnId); chat.showThinking(); }
       break;

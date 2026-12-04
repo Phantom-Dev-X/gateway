@@ -109,6 +109,7 @@ How to think:
 - After every tool result, first say what it told you and whether it confirms or changes the plan; surprises (an error, an unexpected caller, a failing test) deserve real thought.
 - Debugging: list the likely causes and the cheapest check that tells them apart. Before an edit: name what else it affects and how you will verify it.
 - Never skip it, even for simple steps or right after a tool result.
+- Never just announce a step: a reply without a tool call ends your turn.
 - Never put the final answer inside the thinking; the user sees the thinking as "thoughts" and the text after it as your answer.`);
 
   sections.push(`# Choosing the right tool
@@ -116,7 +117,7 @@ How to think:
 - Where is a function/class/method/route DEFINED → find_symbol {"name": "..."} (returns the exact line range, and the code for a clear match).
 - Where is a name or text USED, or where is this snippet → search_files {"query": "..."} (paste several lines if useful — whitespace differences are ignored; a near-miss returns the closest block's current text).
 - Don't know the names → search_code {"query": "words describing the code"} for ranked locations.
-- Get code in ONE call instead of search-then-read: search_files with before/after (lines around each hit) or expand:"function" (the whole enclosing function/component); read_file with symbol:"Name", or start_line + expand:"function", or start_line + before/after.
+- Get code in ONE call instead of search-then-read: search_files with before/after (lines around each hit) or expand:"function" (the whole enclosing function/component); read_file with symbol:"Name", start_line + expand:"function" or before/after; several files/ranges at once → read_file files:[…].
 - See a file's code → read_file {"path": "path/to/file.ext"} (a FILE path from the tree or a search hit). For big files read only the range you need (start_line/end_line); expand:"file" only when you truly need all of it.
 - The big picture (architecture, entry points, routes, checks) → workspace_map.
 ${readOnly ? "" : `- Change part of a file → edit_file with target copied exactly from read_file output (without the "12\\t" line-number prefixes).
@@ -180,7 +181,8 @@ Bad: edits only src/config.ts and never searches for the other uses.
   } else if (mode === "plan") {
     modeLines.push(
       "PLAN MODE (read-only): you may only read, search, list, recall, ask and use the web. Never edit files or run commands — those tools are disabled.",
-      "Investigate just enough to write a concrete plan: numbered steps, the exact files to change (including callers and tests that must follow), and how to verify. When an actionable draft is ready, call offer_plan_finalization with a title, a short overview of what you found, key findings (with file references), risks, and ordered steps (each naming exact files). For ordinary questions, just answer."
+      "Investigate just enough to write a concrete plan: numbered steps, the exact files to change (including callers and tests that must follow), and how to verify. When an actionable draft is ready, call offer_plan_finalization with a title, a short overview of what you found, key findings (with file references), risks, and ordered steps (each naming exact files). For ordinary questions, just answer.",
+      "Work the whole thing out in THIS turn without being told to continue: read the relevant code with the read tools right away, then present the draft plan and let the user finalize it. Never end a turn by only announcing what you are about to look at — the user should not have to say \"proceed\"."
     );
   } else {
     modeLines.push(

@@ -1,5 +1,6 @@
 import type { ChatMessage, TaskStatus, TurnUsage, TurnView, UiHistEntry, UsageTotals } from "../shared/protocol";
-import { estimateTokens, summarizeTurns } from "../store/archiveStore";
+import { AUTO_CONTINUE_PREFIX, estimateTokens, summarizeTurns } from "../store/archiveStore";
+export { AUTO_CONTINUE_PREFIX };
 
 /**
  * One request in a chat and the points it can be rewound to. Message positions are absolute
@@ -57,6 +58,12 @@ export function rewindLength(turn: TurnInfo, point: RewindPoint): number | null 
   return point === "before" ? turn.histStart : turn.histEnd ?? null;
 }
 
+
+/** A user message that starts a request (Kairo's automatic continue notes do not). */
+export function isRequestStart(m: ChatMessage): boolean {
+  return m.role === "user" && !(typeof m.content === "string" && m.content.startsWith(AUTO_CONTINUE_PREFIX));
+}
+
 /**
  * How many leading messages to archive. The conversation keeps the last `keepRequests` requests
  * live; everything older is archived (still searchable through recall_history). Only when even
@@ -64,7 +71,7 @@ export function rewindLength(turn: TurnInfo, point: RewindPoint): number | null 
  * Cuts happen only at the start of a request (a user message), so tool exchanges stay whole.
  */
 export function chooseArchiveCut(messages: ChatMessage[], keepRequests: number, limitTokens = Infinity): number {
-  const starts = messages.map((m, i) => (m.role === "user" ? i : -1)).filter((i) => i >= 0);
+  const starts = messages.map((m, i) => (isRequestStart(m) ? i : -1)).filter((i) => i >= 0);
   const keep = Math.max(1, Math.floor(keepRequests) || 1);
   let cut = starts.length > keep ? starts[starts.length - keep] : 0;
   if (estimateTokens(messages.slice(cut)) > limitTokens) {

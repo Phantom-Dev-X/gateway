@@ -143,6 +143,81 @@ export function classifyProviderFailure(status, error) {
   return { scope: 'request', kind: 'request' };
 }
 
+/** Bytes of an upstream stream read while looking for its first event, at most. */
+const STREAM_PEEK_MAX_BYTES = 256 * 1024;
+
+/**
+ * Read the start of an upstream SSE stream until its first data event. Some providers answer
+ * HTTP 200 and then send only an error event (e.g. Kilo's "all generated tool calls were
+ * hallucinated"); seen here, that is a normal failure and the next model can be tried.
+ * Returns the error text (or null) and a response whose body replays what was read.
+ */
+export async function peekStreamStart(response) {
+  if (!response?.body?.getReader) return { error: null, response };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  const seen = [];
+  let size = 0;
+  let text = '';
+  let error = null;
+  let decided = false;
+  while (!decided && size < STREAM_PEEK_MAX_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    seen.push(value);
+    size += value.byteLength;
+    text += decoder.decode(value, { stream: true });
+    const lines = text.split(/\r?\n/);
+    text = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (!data) continue;
+      decided = true;
+      if (data !== '[DONE]') {
+        try {
+          const json = JSON.parse(data);
+          if (json?.error) error = String(json.error.message || json.error.code || JSON.stringify(json.error));
+        } catch { /* not JSON: let the route pass it through */ }
+      }
+      break;
+    }
+  }
+  if (error) {
+    reader.cancel().catch(() => {});
+    return { error, response };
+  }
+  let i = 0;
+  const body = new ReadableStream({
+    async pull(controller) {
+      if (i < seen.length) { controller.enqueue(seen[i++]); return; }
+      try {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (err) { controller.error(err); }
+    },
+    cancel(reason) { return reader.cancel(reason); }
+  });
+  return { error: null, response: { ok: response.ok, status: response.status, headers: response.headers, body } };
+}
+
+/**
+ * A stream that already reached the client failed mid-way (an upstream error event). Mark the
+ * model as failed for this turn so the client's retry goes to the next model (the backup).
+ */
+export function markStreamFailure(turnId, providerId, modelId, message = '') {
+  if (!providerId || !modelId) return;
+  const identity = modelIdentity({ providerId, modelId });
+  recordCircuitFailure(`${providerId}:${modelId}`);
+  const state = getTurnState(turnId);
+  if (!state) return;
+  state.unavailableModels.add(identity);
+  if (state.lastSuccessfulModel?.identity === identity) state.lastSuccessfulModel = null;
+  state.lastTouched = Date.now();
+  console.error(`[FAILOVER] stream error from ${providerId} / ${modelId}: ${String(message).slice(0, 300)}`);
+}
+
 function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream, options = {} }) {
   if (provider.adapter === 'gemini') {
     return callGemini({ provider, apiKey, modelId, payload, stream, options });
@@ -288,6 +363,19 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         options
       });
 
+      if (result.ok && result.isStream) {
+        // HTTP 200 can still carry nothing but an error event: check before committing to it.
+        const peek = await peekStreamStart(result.response);
+        if (peek.error) {
+          result.ok = false;
+          result.status = 502;
+          result.error = `Stream error: ${peek.error}`;
+          result.streamError = true;
+        } else {
+          result.response = peek.response;
+        }
+      }
+
       if (result.ok) {
         if (turnState) {
           turnState.lastSuccessfulModel = {
@@ -316,7 +404,10 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         };
       }
 
-      const failure = classifyProviderFailure(result.status, result.error);
+      // A stream that opened and then failed (bad tool calls, model fault): try the next model.
+      const failure = result.streamError
+        ? { scope: 'model', kind: 'stream_error' }
+        : classifyProviderFailure(result.status, result.error);
       const attempt = {
         model: candidate.displayName,
         provider: provider.name,

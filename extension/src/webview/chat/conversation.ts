@@ -1,7 +1,8 @@
 import { $, el, esc, timeLabel } from "../core/dom";
+import type { UiHistEntry } from "../../shared/protocol";
 import { ICON } from "../core/icons";
 import { renderMarkdown } from "../core/markdown";
-import { record, state } from "../core/state";
+import { record, schedulePersist, state } from "../core/state";
 import { modelLabel } from "../../shared/models";
 import { describeTool } from "./toolLabels";
 import { copyButton, rewindButton } from "./messageActions";
@@ -45,7 +46,7 @@ export function dateDivider(text: string) {
 export function addUser(text: string, attachments: { name: string; selection?: boolean }[] = [], doRecord = true, turnId?: string) {
   const row = el("div", "msg user");
   const atts = attachments.length ? `<div class="msg-attachments">${attachments.map((a) => `<span>${a.selection ? "✂ " : "📎 "}${esc(a.name)}</span>`).join("")}</div>` : "";
-  row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="msgactions"></span><span class="sender">You</span><span class="time">${timeLabel()}</span></div><div class="userbubble"></div>${atts}</div><div class="avatar">${ICON.user}</div>`;
+  row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="sender">You</span></div><div class="userbubble"></div>${atts}<div class="msgfoot"><span class="msgactions"></span><span class="time">${timeLabel()}</span></div></div><div class="avatar">${ICON.user}</div>`;
   ($(".userbubble", row) as HTMLElement).textContent = text;
   const actions = $(".msgactions", row);
   actions.appendChild(copyButton(() => text));
@@ -57,7 +58,7 @@ export function addUser(text: string, attachments: { name: string; selection?: b
 
 function assistantShell(chip: string) {
   const row = el("div", "msg assistant");
-  row.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span><span class="time">${timeLabel()}</span>${chip ? `<span class="modechip">${esc(chip)}</span>` : ""}<span class="msgactions"></span></div><div class="bubble"></div></div>`;
+  row.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span>${chip ? `<span class="modechip">${esc(chip)}</span>` : ""}</div><div class="bubble"></div><div class="msgfoot"><span class="time">${timeLabel()}</span><span class="msgactions"></span></div></div>`;
   $(".msgactions", row).appendChild(copyButton(() => rawText.get(row) ?? (live?.row === row ? live.text : ""), "Copy answer"));
   return row;
 }
@@ -116,7 +117,12 @@ export function finishAssistant() {
 
 let thinkingRow: HTMLElement | null = null;
 export function showThinking(caption = "Thinking") {
-  if (thinkingRow) { ($(".thinking-caption", thinkingRow) as HTMLElement).textContent = caption; return; }
+  if (thinkingRow) {
+    ($(".thinking-caption", thinkingRow) as HTMLElement).textContent = caption;
+    // Always below the newest row (e.g. the user's message that arrived after chatStart).
+    if (conv().lastElementChild !== thinkingRow) append(thinkingRow);
+    return;
+  }
   thinkingRow = el("div", "thinking-row");
   thinkingRow.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span><span class="time">${timeLabel()}</span></div><div class="thinking-bubble"><span class="thinking-mark"><i></i><i></i><i></i></span><span class="thinking-caption">${esc(caption)}</span></div></div>`;
   append(thinkingRow);
@@ -134,60 +140,124 @@ export function bumpThinking(caption?: string) {
 
 /* ---------------- Kairo's working notes (reasoning summaries) ---------------- */
 
-let notes: { card: HTMLElement; text: string; started: number; raf: number | null } | null = null;
+/**
+ * ONE notes card per turn. The model's reasoning arrives in segments (one before each tool round);
+ * each new segment is appended to the same card, which moves to the bottom while it streams and
+ * collapses when the segment ends. The elapsed time is the total over all segments, empty segments
+ * are dropped, and the turn is recorded as a single "thinking" entry that grows with the card.
+ */
+type NotesEntry = Extract<UiHistEntry, { kind: "thinking" }>;
+type NotesState = {
+  card: HTMLElement;
+  segments: string[];
+  seconds: number;
+  started: number | null;
+  raf: number | null;
+  entry: NotesEntry | null;
+  /** The user's own expand/collapse choice; null = automatic. */
+  pinned: "open" | "closed" | null;
+};
+let notes: NotesState | null = null;
 
-function notesCard(): HTMLElement {
+function notesCard(onToggle?: (collapsed: boolean) => void): HTMLElement {
   const card = el("section", "approach-card");
   card.innerHTML = `<button class="approach-head" type="button"><span class="approach-spark">${ICON.spark}</span><span class="approach-title">Kairo’s working notes</span><span class="approach-state">Thinking…</span><span aria-hidden="true">⌄</span></button><div class="approach-body"></div>`;
-  $(".approach-head", card).addEventListener("click", () => card.classList.toggle("collapsed"));
+  $(".approach-head", card).addEventListener("click", () => { const collapsed = card.classList.toggle("collapsed"); onToggle?.(collapsed); });
   return card;
 }
 
-function renderNoteLines(card: HTMLElement, text: string, done: boolean) {
+/** Render segments as bullet lines, with a thin divider between segments. */
+function renderNoteLines(card: HTMLElement, segments: string[], done: boolean) {
   const body = $(".approach-body", card);
-  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
-  body.innerHTML = lines.map((l, i) => `<div class="approach-line${done || i < lines.length - 1 ? " done" : ""}">${esc(l)}</div>`).join("");
+  const parts: string[] = [];
+  const filled = segments.map((seg) => seg.split(/\n+/).map((l) => l.trim()).filter(Boolean)).filter((lines) => lines.length);
+  filled.forEach((lines, si) => {
+    if (si) parts.push(`<div class="approach-sep"></div>`);
+    const lastSeg = si === filled.length - 1;
+    lines.forEach((l, i) => parts.push(`<div class="approach-line${done || !lastSeg || i < lines.length - 1 ? " done" : ""}">${esc(l)}</div>`));
+  });
+  body.innerHTML = parts.join("");
   body.scrollTop = body.scrollHeight;
 }
 
+function joinSegments(segments: string[]) {
+  return segments.map((s) => s.trim()).filter(Boolean).join("\n\n");
+}
+
+function setCollapsed(card: HTMLElement, collapsed: boolean) {
+  card.classList.toggle("collapsed", collapsed);
+}
+
 export function notesDelta(text: string) {
+  if (!notes && !text.trim()) return; // never open a card for whitespace
   hideThinking();
   if (!notes) {
-    const card = notesCard();
-    notes = { card, text: "", started: Date.now(), raf: null };
-    append(card);
+    const n: NotesState = { card: notesCard((collapsed) => { n.pinned = collapsed ? "closed" : "open"; }), segments: [], seconds: 0, started: null, raf: null, entry: null, pinned: null };
+    notes = n;
+    append(n.card);
   }
-  notes.text += text;
+  if (notes.started == null) {
+    // A new reasoning segment of the same turn: reuse the card and bring it to the bottom.
+    notes.started = Date.now();
+    notes.segments.push("");
+    notes.card.classList.remove("done");
+    ($(".approach-state", notes.card) as HTMLElement).textContent = "Thinking…";
+    setCollapsed(notes.card, notes.pinned === "closed");
+    if (conv().lastElementChild !== notes.card) append(notes.card);
+  }
+  notes.segments[notes.segments.length - 1] += text;
   if (notes.raf == null) {
     notes.raf = requestAnimationFrame(() => {
       if (!notes) return;
       notes.raf = null;
-      renderNoteLines(notes.card, notes.text, false);
+      renderNoteLines(notes.card, notes.segments, false);
       scrollDown();
     });
   }
 }
 
+/** End of one reasoning segment (a tool call or the answer started). The card stays for the turn. */
 export function notesDone() {
-  if (!notes) return;
-  if (notes.raf != null) cancelAnimationFrame(notes.raf);
-  const { card, text, started } = notes;
-  notes = null;
-  const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
-  if (!text.trim()) { card.remove(); return; }
-  renderNoteLines(card, text, true);
-  card.classList.add("done", "collapsed");
-  ($(".approach-state", card) as HTMLElement).textContent = `Thought for ${seconds}s`;
-  record({ kind: "thinking", text, seconds });
+  if (!notes || notes.started == null) return;
+  if (notes.raf != null) { cancelAnimationFrame(notes.raf); notes.raf = null; }
+  notes.seconds += (Date.now() - notes.started) / 1000;
+  notes.started = null;
+  if (!notes.segments[notes.segments.length - 1]?.trim()) notes.segments.pop();
+  const text = joinSegments(notes.segments);
+  if (!text) { notes.card.remove(); notes = null; return; }
+  const seconds = Math.max(1, Math.round(notes.seconds));
+  renderNoteLines(notes.card, notes.segments, true);
+  notes.card.classList.add("done");
+  setCollapsed(notes.card, notes.pinned !== "open");
+  ($(".approach-state", notes.card) as HTMLElement).textContent = `Thought for ${seconds}s`;
+  if (!notes.entry) { notes.entry = { kind: "thinking", text, seconds }; record(notes.entry); }
+  else { notes.entry.text = text; notes.entry.seconds = seconds; schedulePersist(); }
 }
 
-export function addNotesStatic(text: string, seconds?: number) {
-  const card = notesCard();
-  renderNoteLines(card, text, true);
-  card.classList.add("done", "collapsed");
-  ($(".approach-state", card) as HTMLElement).textContent = seconds ? `Thought for ${seconds}s` : "Notes";
-  append(card);
+/** The turn is over: the next reasoning starts a new card. */
+export function notesEndTurn() {
+  notesDone();
+  notes = null;
 }
+
+/**
+ * Saved notes. Pass the card returned for an earlier entry of the same turn to merge into it
+ * (older chats saved one entry per reasoning segment).
+ */
+export function addNotesStatic(text: string, seconds?: number, mergeInto?: HTMLElement | null): HTMLElement | null {
+  if (!String(text || "").trim()) return mergeInto ?? null;
+  const card = mergeInto ?? notesCard();
+  const prev = staticNotes.get(card) || { segments: [] as string[], seconds: 0 };
+  prev.segments.push(text);
+  prev.seconds += seconds || 0;
+  staticNotes.set(card, prev);
+  renderNoteLines(card, prev.segments, true);
+  card.classList.add("done", "collapsed");
+  ($(".approach-state", card) as HTMLElement).textContent = prev.seconds ? `Thought for ${Math.max(1, Math.round(prev.seconds))}s` : "Notes";
+  if (!mergeInto || conv().lastElementChild !== card) append(card);
+  return card;
+}
+const staticNotes = new WeakMap<HTMLElement, { segments: string[]; seconds: number }>();
 
 /* ---------------- work log (tool activity) ---------------- */
 
@@ -318,7 +388,7 @@ export function addResume(text: string, turnId?: string, doRecord = true) {
 /** End of a turn: close everything that was streaming. */
 export function endTurn() {
   hideThinking();
-  notesDone();
+  notesEndTurn();
   finishAssistant();
   closeWorklog(true);
 }

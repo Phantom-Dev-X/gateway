@@ -1,5 +1,5 @@
 import express from 'express';
-import { executeGroupChat } from '../router/failover.js';
+import { executeGroupChat, markStreamFailure } from '../router/failover.js';
 import { createOpenAIStreamTagger } from '../router/tagger.js';
 import { GROUP_DESCRIPTIONS } from '../config/providers.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
@@ -112,10 +112,15 @@ router.post('/chat/completions', async (req, res) => {
   // Usage: the provider's usage chunk when it sends one, otherwise an estimate from the streamed text.
   let reportedUsage = null;
   let streamedChars = 0;
+  let streamFailed = false;
   const transformPayload = (payloadStr) => {
     if (payloadStr !== '[DONE]') {
       try {
         const chunk = JSON.parse(payloadStr);
+        if (chunk?.error && !streamFailed) {
+          streamFailed = true;
+          markStreamFailure(turnId, result.candidate?.providerId, result.candidate?.modelId, chunk.error.message || chunk.error);
+        }
         recordExtras(chunk);
         if (chunk?.usage && (chunk.usage.prompt_tokens || chunk.usage.completion_tokens)) reportedUsage = chunk.usage;
         const d = chunk?.choices?.[0]?.delta;
@@ -164,6 +169,7 @@ router.post('/chat/completions', async (req, res) => {
       }
     }
   } catch (err) {
+    if (!streamFailed) markStreamFailure(turnId, result.candidate?.providerId, result.candidate?.modelId, err?.message || 'Stream interrupted');
     res.write(`data: ${JSON.stringify({ error: { message: err?.message || 'Stream interrupted' } })}\n\n`);
   } finally {
     res.end();

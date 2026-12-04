@@ -14,6 +14,7 @@ import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } fr
 import { executeTool, forgetSeen, isMutating, prepareToolCall, TOOLS } from "../tools";
 import { buildSystemPrompt, collectEnvironment } from "./prompts";
 import { loadProjectRules } from "./projectRules";
+import { autoContinueNote, looksLikeAnnouncement } from "./announce";
 import { stripGatewayTag } from "../gateway/reasoning";
 export { buildSystemPrompt } from "./prompts";
 import { Attachment, ChatMessage, GatewayMode, GatewayModel, PlanDraft, PlanProposal, Permissions, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
@@ -524,6 +525,7 @@ export class AgentLoop {
     this.resumePlanFiles = null;
     /** The post-task plan check runs once per request. */
     let selfChecked = false;
+    let autoContinues = 0;
     const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
     const planGate = (rawArgs: string): string | null => {
       if (!acceptedPlanFiles) return "Blocked: no accepted plan yet. Finish researching, then call propose_plan with a summary, the steps and the exact files you will change. Edit only after the plan is accepted.";
@@ -577,6 +579,8 @@ export class AgentLoop {
         this.history.push(userMessage);
       }
 
+      let streamRetries = 0;
+      let retryHint = "";
       while (true) {
         if (signal.aborted) break;
 
@@ -595,10 +599,14 @@ export class AgentLoop {
           if (!opts?.quiet) this.post({ type: "thinkingDelta", text: t });
         };
 
-        const result = await this.gateway.chatStream(
+        const outgoing = withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "");
+        if (retryHint) outgoing.push({ role: "user", content: retryHint });
+        let result: Awaited<ReturnType<GatewayClient["chatStream"]>>;
+        try {
+        result = await this.gateway.chatStream(
           {
             model,
-            messages: withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : ""),
+            messages: outgoing,
             ...(opts?.quiet ? {} : { tools: toolsForTurn as unknown as unknown[], tool_choice: "auto" }),
             stream: true,
             gateway_plan_stage: !!opts?.stage,
@@ -613,6 +621,22 @@ export class AgentLoop {
           onReasoning,
           (route) => { if (!opts?.quiet) this.post({ type: "modelInUse", group: route.group, label: route.label }); }
         );
+        } catch (e: any) {
+          closeThinking();
+          // The provider broke off its reply (e.g. "all generated tool calls were hallucinated").
+          // The gateway has marked that model as failed for this turn, so retrying the same round
+          // goes to the backup model. Only when no answer text was shown yet, to avoid duplicates.
+          const reason = String(e?.message || e);
+          const retryable = !signal.aborted && !(e instanceof GatewayChatError) && streamRetries < 2 && !assistantText.trim()
+            && /Gateway stream error|stream ended without a completion reason/i.test(reason);
+          if (!retryable) throw e;
+          streamRetries++;
+          retryHint = streamRetryHint(reason, toolsForTurn);
+          if (!opts?.quiet) this.post({ type: "toast", text: `The model's reply failed (${reason.replace(/^Gateway stream error:\s*/i, "").slice(0, 120)}). Retrying with the next model…` });
+          continue;
+        }
+        streamRetries = 0;
+        retryHint = "";
         closeThinking();
         // Token usage of this response (estimated from text when the provider reports nothing).
         {
@@ -649,6 +673,15 @@ export class AgentLoop {
           if (finalContent) {
             messages.push({ role: "assistant", content: finalContent });
             this.history.push({ role: "assistant", content: finalContent });
+            // "I'll dig into the code…" with no tool call would end the turn: nudge once to act now.
+            if (!this.capturingPlan && !opts?.quiet && autoContinues < 2 && !signal.aborted && looksLikeAnnouncement(finalContent)) {
+              autoContinues++;
+              const note: ChatMessage = { role: "user", content: autoContinueNote(readOnlyTools) };
+              messages.push(note);
+              this.history.push(note);
+              this.post({ type: "assistantDone" });
+              continue;
+            }
             if (this.capturingPlan) {
               this.capturingPlan = false;
               try {
@@ -1054,4 +1087,14 @@ export class AgentLoop {
 
 function safeRules(): string {
   try { return loadProjectRules(); } catch { return ""; }
+}
+
+/**
+ * A one-off reminder for the retry after a failed reply: when the provider rejected made-up tool
+ * calls, list the real tool names so the next attempt picks one of them.
+ */
+export function streamRetryHint(reason: string, tools: ReadonlyArray<{ function?: { name?: string } }> | undefined): string {
+  if (!/hallucinat|tool call|tool_call|function call/i.test(reason)) return "";
+  const names = (tools || []).map((t) => t?.function?.name).filter(Boolean).join(", ");
+  return `Your previous reply was rejected because it called tools that do not exist. Call only these tools, with their exact names and JSON arguments: ${names || "(none — answer in plain text)"}. If no tool is needed, answer in plain text.`;
 }

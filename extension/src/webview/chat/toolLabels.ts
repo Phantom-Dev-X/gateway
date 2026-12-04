@@ -4,6 +4,11 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
   try { a = JSON.parse(rawArgs || "{}"); } catch { /* show the name only */ }
   const path = typeof a.path === "string" ? a.path : "";
   const short = (s: unknown, n = 70) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+  const batch = name === "read_file" ? (Array.isArray(a.files) ? a.files : Array.isArray(a.paths) ? a.paths : Array.isArray(a.path) && a.path.length > 1 ? a.path : null) : null;
+  if (batch) {
+    const names = batch.map((f: any) => String(typeof f === "string" ? f : f?.path ?? "").split("/").pop()).filter(Boolean);
+    return { label: `Reading ${batch.length} file${batch.length === 1 ? "" : "s"}`, detail: short(names.join(", "), 80) };
+  }
   switch (name) {
     case "read_file": return { label: `Reading ${path || "a file"}`, detail: a.symbol ? short(String(a.symbol)) : a.expand ? `whole ${a.expand}${a.start_line ? ` at line ${a.start_line}` : ""}` : a.start_line && (a.before || a.after) ? `around line ${a.start_line}` : a.start_line ? `lines ${a.start_line}–${a.end_line ?? "end"}` : "" };
     case "list_files": return { label: `Looking through ${path || "the workspace"}`, detail: a.recursive ? "including subfolders" : "" };

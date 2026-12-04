@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { peekStreamStart } from '../src/router/failover.js';
+
+const enc = new TextEncoder();
+const sse = (events) => new Response(new ReadableStream({
+  start(controller) {
+    for (const e of events) controller.enqueue(enc.encode(typeof e === 'string' ? e : `data: ${JSON.stringify(e)}\n\n`));
+    controller.close();
+  }
+}), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+const chunk = (content, finish = null) => ({ choices: [{ index: 0, delta: content ? { content } : {}, finish_reason: finish }] });
+const HALLUCINATED = { error: { message: 'all generated tool calls were hallucinated. Try updating tool definitions or use `strict_tools` if it is compatible with this model' } };
+
+test('peekStreamStart finds an error-only stream and replays a healthy one byte-for-byte', async () => {
+  const bad = await peekStreamStart(sse([': keep-alive\n\n', HALLUCINATED]));
+  assert.match(bad.error, /hallucinated/);
+
+  const good = await peekStreamStart(sse([': PROCESSING\n\n', chunk('Hel'), chunk('lo'), chunk('', 'stop'), 'data: [DONE]\n\n']));
+  assert.equal(good.error, null);
+  const text = await new Response(good.response.body).text();
+  assert.equal(text, `: PROCESSING\n\ndata: ${JSON.stringify(chunk('Hel'))}\n\ndata: ${JSON.stringify(chunk('lo'))}\n\ndata: ${JSON.stringify(chunk('', 'stop'))}\n\ndata: [DONE]\n\n`);
+  assert.equal(good.response.status, 200);
+  assert.equal(good.response.headers.get('content-type'), 'text/event-stream');
+});
+
+async function withGateway(fn) {
+  const temp = fs.mkdtempSync(path.resolve('.test-stream-failover-'));
+  const originalFetch = globalThis.fetch;
+  try {
+    fs.cpSync(path.resolve('src'), path.join(temp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+    fs.mkdirSync(path.join(temp, 'data'));
+    fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      keys: [
+        { id: 'kilo-test', providerId: 'kilo', apiKey: 'mock-kilo', enabled: true, status: 'Active' },
+        { id: 'or-test', providerId: 'openrouter', apiKey: 'mock-or', enabled: true, status: 'Active' }
+      ],
+      groups: {
+        OPUS: [
+          { id: 'main', providerId: 'kilo', modelId: 'particle-1:free', displayName: 'Particle', enabled: true },
+          { id: 'backup', providerId: 'openrouter', modelId: 'backup-model', displayName: 'Backup', enabled: true }
+        ],
+        SONNET: [], HAIKU: []
+      },
+      customProviders: []
+    }));
+    const calls = [];
+    const behaviour = { particle: 'hallucinate' };
+    globalThis.fetch = async (url, options = {}) => {
+      const address = String(url);
+      if (!/chat\/completions/.test(address)) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      const body = JSON.parse(options.body);
+      calls.push(body.model);
+      if (body.model === 'particle-1:free') {
+        return behaviour.particle === 'hallucinate' ? sse([HALLUCINATED]) : sse([chunk('from particle'), chunk('', 'stop')]);
+      }
+      return sse([chunk('from backup'), chunk('', 'stop'), 'data: [DONE]\n\n']);
+    };
+    const mod = await import(pathToFileURL(path.join(temp, 'src/router/failover.js')).href);
+    await fn({ ...mod, calls, behaviour });
+  } finally {
+    globalThis.fetch = originalFetch;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+test('an upstream stream that opens with an error fails over to the backup model', async () => {
+  await withGateway(async ({ executeGroupChat, calls }) => {
+    const result = await executeGroupChat({
+      requestedModel: 'OPUS', stream: true, turnId: '22222222-2222-4222-8222-222222222222',
+      payload: { messages: [{ role: 'user', content: 'Plan the fix.' }], stream: true }
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.provider.id, 'openrouter');
+    assert.deepEqual(calls, ['particle-1:free', 'backup-model']);
+    assert.match(result.attempts[0].reason, /Stream error: all generated tool calls were hallucinated/);
+    assert.equal(result.attempts[0].failureKind, 'stream_error');
+    const text = await new Response(result.response.body).text();
+    assert.match(text, /from backup/);
+  });
+});
+
+test('a stream that failed mid-way sends the retry of the same turn to the next model', async () => {
+  await withGateway(async ({ executeGroupChat, markStreamFailure, calls, behaviour }) => {
+    behaviour.particle = 'ok';
+    const turnId = '33333333-3333-4333-8333-333333333333';
+    const payload = { messages: [{ role: 'user', content: 'Plan the fix.' }], stream: true };
+    const first = await executeGroupChat({ requestedModel: 'OPUS', stream: true, turnId, payload });
+    assert.equal(first.provider.id, 'kilo');
+    await new Response(first.response.body).text();
+    // The route saw an error event after the stream had started.
+    markStreamFailure(turnId, 'kilo', 'particle-1:free', 'all generated tool calls were hallucinated');
+    const retry = await executeGroupChat({ requestedModel: 'OPUS', stream: true, turnId, payload });
+    assert.equal(retry.provider.id, 'openrouter');
+    assert.deepEqual(calls, ['particle-1:free', 'backup-model']);
+    // Another turn is unaffected by this turn's failure list (only the short circuit-breaker count).
+    const other = await executeGroupChat({ requestedModel: 'OPUS', stream: true, turnId: '44444444-4444-4444-8444-444444444444', payload });
+    assert.equal(other.provider.id, 'kilo');
+  });
+});

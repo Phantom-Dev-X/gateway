@@ -13,7 +13,10 @@ export function replay(entries: UiHistEntry[], title = "EARLIER") {
   let lastStart = -1;
   entries.forEach((e, i) => { if (e.kind === "user" || e.kind === "resume") lastStart = i; });
   const lastResumable = entries.reduce((acc, e, i) => (e.kind === "error" && e.resumable ? i : acc), -1);
+  // One notes card per request: older chats saved one "thinking" entry per reasoning segment.
+  let turnNotes: HTMLElement | null = null;
   entries.forEach((e, i) => {
+    if (e.kind === "user" || e.kind === "resume" || e.kind === "turnEnd") turnNotes = null;
     switch (e.kind) {
       case "user": addUser(e.text, e.attachments || [], false, e.turnId); break;
       case "turnEnd": addTurnFooter(e.turnId, e.files, false, e.usage); break;
@@ -22,7 +25,7 @@ export function replay(entries: UiHistEntry[], title = "EARLIER") {
       case "restore": addRestoreNote(e.text, e.undoCp, false); break;
       case "carryover": addCarryover(e.title, e.summary); break;
       case "assistant": addAssistantStatic(e.text, e.model || "", false); break;
-      case "thinking": addNotesStatic(e.text, e.seconds); break;
+      case "thinking": turnNotes = addNotesStatic(e.text, e.seconds, turnNotes); break;
       case "tool": addToolStatic(e.name, e.ok, e.args); break;
       case "note": addNote(e.text, false); break;
       case "error": addError(e.text, false, !!e.resumable, { stopped: e.stopped, active: i === lastResumable && i > lastStart }); break;

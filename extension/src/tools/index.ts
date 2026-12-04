@@ -126,7 +126,41 @@ function outline(lines: string[], from: number, max = 60): string {
   return out.join("\n");
 }
 
+/** Most files one read_file call may batch, and the shared output budget of a batch. */
+export const READ_BATCH_MAX = 10;
+const READ_BATCH_BUDGET = 60000;
+
+/**
+ * read_file with `files`: several files, ranges, symbols or functions in ONE call. Each item takes
+ * the same fields as a single read (a bare string is a path). The outputs share one budget, so a
+ * long file is cut with the exact call that reads the rest.
+ */
 async function read_file(args: any): Promise<ToolResult> {
+  const items = Array.isArray(args.files) ? args.files : Array.isArray(args.paths) ? args.paths : Array.isArray(args.path) ? args.path : null;
+  if (!items) return read_one(args);
+  const list = items.slice(0, READ_BATCH_MAX).map((item: any) => normalizeToolArgs("read_file", typeof item === "string" ? { path: item } : item).args);
+  if (!list.length) return { ok: false, output: `read_file "files" is empty. Example: {"files":[{"path":"src/a.ts"},{"path":"src/b.ts","symbol":"Foo"}]}` };
+  const share = Math.max(4000, Math.floor(READ_BATCH_BUDGET / list.length));
+  const parts: string[] = [];
+  let okCount = 0;
+  for (const item of list) {
+    let res: ToolResult;
+    try { res = await read_one(item); } catch (e: any) { res = { ok: false, output: String(e?.message || e) }; }
+    if (res.ok) okCount++;
+    let text = res.output;
+    if (text.length > share) {
+      const shown = text.slice(0, share);
+      const lastLine = [...shown.matchAll(/^(\d+)\t/gm)].pop()?.[1];
+      text = shown.replace(/\n[^\n]*$/, "") + `\n… (cut to share the batch budget${lastLine ? ` — continue with {"path":"${item.path}","start_line":${Number(lastLine) + 1}}` : ""})`;
+    }
+    const label = [item.path, item.symbol ? `symbol ${item.symbol}` : "", item.start_line ? `from line ${item.start_line}` : ""].filter(Boolean).join(" · ");
+    parts.push(`===== ${label || "(no path)"}${res.ok ? "" : " — FAILED"} =====\n${text}`);
+  }
+  const skipped = items.length > READ_BATCH_MAX ? `\n(${items.length - READ_BATCH_MAX} more files were not read: at most ${READ_BATCH_MAX} per call.)` : "";
+  return { ok: okCount > 0, output: parts.join("\n\n") + skipped };
+}
+
+async function read_one(args: any): Promise<ToolResult> {
   if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: `read_file needs "path" (a workspace-relative FILE path). Example: ${TOOL_EXAMPLES.read_file}` };
   const abs = resolveWorkspacePath(args.path);
   const stat = await fs.stat(abs).catch(() => null);

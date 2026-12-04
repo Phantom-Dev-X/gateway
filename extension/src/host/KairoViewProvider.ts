@@ -5,7 +5,7 @@ import { execFile } from "child_process";
 import { HistoryService } from "./history";
 import { CodeIndexService } from "./codeIndex";
 import { WorkspaceMapService } from "./workspaceMap";
-import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, markInterrupted, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
+import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, isRequestStart, markInterrupted, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
 import { addToChat, addToTurn, emptyTurnUsage, priceUsage } from "./usage";
 import type { ChatMessage, ChatSummary, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
@@ -297,7 +297,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     if (!cut) return;
     const part = messages.slice(0, cut);
     const from = (chat.archivedTurns || 0) + 1;
-    const to = (chat.archivedTurns || 0) + Math.max(1, part.filter((m) => m.role === "user").length);
+    const to = (chat.archivedTurns || 0) + Math.max(1, part.filter(isRequestStart).length);
     await this.history.archive.archive(chat.id, part, from, to, { fromMsg: chat.archivedCount || 0 });
     this.loop.dropOldest(cut);
     chat.archivedCount = (chat.archivedCount || 0) + cut;

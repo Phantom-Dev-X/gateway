@@ -1,0 +1,135 @@
+// 0.16.0: batch reads, "announce without acting" auto-continue, stream-error retry hint, history math.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Module = require('node:module');
+const esbuild = require('esbuild');
+
+let root;
+const vscode = {
+  Uri: { file: (p) => ({ fsPath: p }) },
+  workspace: { isTrusted: true, get workspaceFolders() { return [{ uri: { fsPath: root } }]; }, textDocuments: [] },
+};
+const old = Module._load; Module._load = function (r, p, i) { return r === 'vscode' ? vscode : old.call(this, r, p, i); };
+function load(entry, name) {
+  const code = esbuild.buildSync({ entryPoints: [path.resolve(entry)], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;
+  const m = new Module(path.resolve(`tests/${name}.cjs`), module); m.filename = path.resolve(`tests/${name}.cjs`); m.paths = module.paths; m._compile(code, m.filename);
+  return m.exports;
+}
+const tools = load('src/tools/index.ts', 'cont-tools-bundle');
+const announce = load('src/agent/announce.ts', 'cont-announce-bundle');
+const loopMod = load('src/agent/loop.ts', 'cont-loop-bundle');
+const turns = load('src/host/turns.ts', 'cont-turns-bundle');
+const labels = load('src/webview/chat/toolLabels.ts', 'cont-labels-bundle');
+const defs = load('src/tools/definitions.ts', 'cont-defs-bundle');
+const run = (name, args) => tools.executeTool(name, JSON.stringify(args), async () => '', 'http://localhost:4000');
+
+function setup() {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-cont-'));
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src', 'a.js'), 'const a = 1;\nfunction alpha() {\n  return a;\n}\n');
+  fs.writeFileSync(path.join(root, 'src', 'b.ts'), 'export class Beta {\n  run() { return 2; }\n}\nexport function gamma() {\n  return 3;\n}\n');
+  const long = []; for (let i = 1; i <= 900; i++) long.push(`// filler line ${i} ${'x'.repeat(60)}`);
+  fs.writeFileSync(path.join(root, 'src', 'long.ts'), long.join('\n'));
+}
+
+/* ---------------- batch reads ---------------- */
+
+test('read_file reads several files, ranges and symbols in one call', async () => {
+  setup();
+  const r = await run('read_file', { files: [{ path: 'src/a.js' }, { path: 'src/b.ts', symbol: 'gamma' }, { path: 'src/long.ts', start_line: 10, end_line: 12 }] });
+  assert.equal(r.ok, true);
+  assert.match(r.output, /===== src\/a\.js =====/);
+  assert.match(r.output, /function alpha/);
+  assert.match(r.output, /===== src\/b\.ts · symbol gamma =====/);
+  assert.match(r.output, /return 3/);
+  assert.match(r.output, /===== src\/long\.ts · from line 10 =====/);
+  assert.match(r.output, /filler line 11/);
+  assert.doesNotMatch(r.output, /filler line 13 /);
+});
+
+test('batch reads accept bare paths, report failures per file, and cap the batch', async () => {
+  setup();
+  const r = await run('read_file', { files: ['src/a.js', 'src/missing.js'] });
+  assert.equal(r.ok, true, 'one success is enough');
+  assert.match(r.output, /===== src\/missing\.js — FAILED =====/);
+  const all = await run('read_file', { files: ['src/nope1.js', 'src/nope2.js'] });
+  assert.equal(all.ok, false);
+  const many = await run('read_file', { files: Array.from({ length: 12 }, () => 'src/a.js') });
+  assert.match(many.output, /2 more files were not read: at most 10 per call/);
+  // A `path` array (common model habit) works the same way.
+  const arr = await run('read_file', { path: ['src/a.js', 'src/b.ts'] });
+  assert.match(arr.output, /===== src\/b\.ts =====/);
+});
+
+test('a long file in a batch is cut with the exact call that continues it', async () => {
+  setup();
+  const r = await run('read_file', { files: Array.from({ length: 10 }, () => ({ path: 'src/long.ts', expand: 'file' })) });
+  assert.match(r.output, /cut to share the batch budget — continue with \{"path":"src\/long\.ts","start_line":\d+\}/);
+  assert.ok(r.output.length < 80000);
+});
+
+test('read_file schema advertises `files` and single reads still work', async () => {
+  setup();
+  const def = defs.TOOL_DEFS.find((t) => t.function.name === 'read_file');
+  assert.equal(def.function.parameters.properties.files.type, 'array');
+  assert.match(def.function.description, /SEVERAL files/);
+  const single = await run('read_file', { path: 'src/a.js' });
+  assert.equal(single.ok, true);
+  assert.doesNotMatch(single.output, /=====/);
+  assert.equal(labels.describeTool('read_file', JSON.stringify({ files: [{ path: 'src/a.js' }, 'src/b.ts'] })).label, 'Reading 2 files');
+  assert.equal(labels.describeTool('read_file', JSON.stringify({ path: 'src/a.js' })).label, 'Reading src/a.js');
+});
+
+/* ---------------- announce without acting ---------------- */
+
+test('replies that only announce work are detected', () => {
+  for (const t of [
+    "I'll dig into the webview code to see how the working notes are rendered.",
+    'Let me check the gateway adapter first.',
+    'Okay, now I need to look at main.ts and conversation.ts.',
+    'Got it. I’m going to inspect the tool definitions next:',
+    'First, let me read the loop…',
+    'Understood — the issue is in the UI.\n\nNext I will investigate how notesDelta creates cards.',
+  ]) assert.equal(announce.looksLikeAnnouncement(t), true, t);
+});
+
+test('answers, plans, questions and long replies are not announcements', () => {
+  for (const t of [
+    'The bug is in notesDelta: it creates a new card each time notes is null.',
+    'Should I also move the copy button to the bottom?',
+    "Let me know if you'd like me to change anything else.",
+    'Let me know if you want me to check the tests too.',
+    'If you like, I can also look at the CSS next.',
+    "I'll leave the styling as it is.",
+    '1. Read main.ts\n2. Fix notesDelta\n3. Add tests\n4. Build',
+    '```ts\nconst x = 1;\n```\nI will check this next.',
+    'I will look into it. ' + 'Detail. '.repeat(120),
+    '',
+  ]) assert.equal(announce.looksLikeAnnouncement(t), false, t);
+  assert.match(announce.autoContinueNote(true), /^\[Kairo auto-continue\].*draft plan/);
+  assert.match(announce.autoContinueNote(false), /continue the task/);
+});
+
+test('auto-continue notes are not counted as user requests in history math', () => {
+  const note = { role: 'user', content: announce.autoContinueNote(true) };
+  assert.equal(turns.isRequestStart({ role: 'user', content: 'fix the bug' }), true);
+  assert.equal(turns.isRequestStart(note), false);
+  const msgs = [];
+  for (let i = 0; i < 8; i++) msgs.push({ role: 'user', content: `request ${i}` }, { role: 'assistant', content: "I'll check." }, note, { role: 'assistant', content: 'done' });
+  // 8 real requests, keep 7: the cut is at the start of request 1, not at a note.
+  const cut = turns.chooseArchiveCut(msgs, 7);
+  assert.equal(msgs[cut].content, 'request 1');
+});
+
+/* ---------------- stream-error retry ---------------- */
+
+test('a hallucinated-tool-call failure gets a hint listing the real tools; other errors do not', () => {
+  const toolsList = [{ function: { name: 'read_file' } }, { function: { name: 'search_files' } }];
+  const hint = loopMod.streamRetryHint('Gateway stream error: all generated tool calls were hallucinated. Try updating tool definitions', toolsList);
+  assert.match(hint, /do not exist/);
+  assert.match(hint, /read_file, search_files/);
+  assert.equal(loopMod.streamRetryHint('Gateway stream error: upstream timeout', toolsList), '');
+});

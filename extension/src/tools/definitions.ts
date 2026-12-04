@@ -24,7 +24,7 @@ export const TOOL_DEFS: ToolDef[] = [
       "any interval (start_line/end_line), N lines around a line (start_line + before/after), the whole function/class around a line (start_line + expand:\"function\" or \"class\"), a definition by name (symbol), or the whole file (expand:\"file\"). " +
       "Use when you need to see code you will change or must understand. " +
       "Do NOT use on a directory (use list_files) or to find where something is (use search_files first). " +
-      "Do NOT re-read a file you already read unless it changed. Read several files at once by making multiple read_file calls in the same response. " +
+      "Do NOT re-read a file you already read unless it changed. Read SEVERAL files, ranges or symbols in ONE call with `files` (up to 10): {\"files\":[{\"path\":\"src/a.ts\"},{\"path\":\"src/b.ts\",\"symbol\":\"Foo\"},{\"path\":\"src/c.ts\",\"start_line\":120,\"end_line\":180}]}. " +
       "Output lines look like \"12\\tcode\"; the number and tab are NOT part of the file. " +
       "Example: {\"path\":\"src/server.js\"}, {\"path\":\"src/big.ts\",\"start_line\":300,\"end_line\":420}, {\"path\":\"src/big.ts\",\"start_line\":812,\"before\":40,\"after\":80}, {\"path\":\"src/big.ts\",\"start_line\":812,\"expand\":\"function\"} or {\"path\":\"src/App.tsx\",\"symbol\":\"LoginForm\"}",
     {
@@ -35,8 +35,19 @@ export const TOOL_DEFS: ToolDef[] = [
       after: { type: "integer", description: "Lines to include after end_line/start_line (or after the symbol)." },
       expand: { type: "string", enum: ["function", "class", "file"], description: "Return the whole enclosing function/component/method (\"function\") or class (\"class\") around start_line, or the whole file (\"file\")." },
       symbol: { type: "string", description: "Name of a function, class, method (\"Class.method\"), component or Markdown section in this file — returns its whole definition." },
-    },
-    ["path"]
+      files: {
+        type: "array",
+        description: "Read several files/ranges/symbols in one call instead of `path` (max 10). Each item takes the same fields: path plus optional start_line, end_line, before, after, expand, symbol.",
+        items: {
+          type: "object",
+          properties: {
+            path: { type: "string" }, start_line: { type: "integer" }, end_line: { type: "integer" },
+            before: { type: "integer" }, after: { type: "integer" }, expand: { type: "string", enum: ["function", "class", "file"] }, symbol: { type: "string" },
+          },
+          required: ["path"],
+        },
+      },
+    }
   ),
   fn(
     "list_files",

@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { executeGroupChat } from '../router/failover.js';
+import { executeGroupChat, markStreamFailure } from '../router/failover.js';
 import { formatModelTag } from '../router/tagger.js';
 import { writeDebugLog } from '../utils/debugLog.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
@@ -347,6 +347,10 @@ router.post('/messages', async (req, res) => {
       return;
     }
 
+    if (parsed?.error) {
+      markStreamFailure(turnId, result.candidate?.providerId, result.candidate?.modelId, parsed.error.message || parsed.error);
+      return;
+    }
     if (parsed?.usage && (parsed.usage.prompt_tokens || parsed.usage.completion_tokens)) reportedUsage = parsed.usage;
     const choice = parsed?.choices?.[0];
     if (!choice) return;
