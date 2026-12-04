@@ -270,6 +270,14 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.8 — one approval card, plans never leak as JSON, discuss keeps the plan, task check in composer
+- `run_command` shows only the terminal card (Run once / Allow this session / Reject); the duplicate generic approval card is gone.
+- Plan JSON anywhere in a Plan-mode reply (whole reply, fenced block, or bare object among prose) becomes the stage card; prose is kept. Only text that passes `parsePlan` matches, so teaching JSON (API responses etc.) is untouched.
+- History never stores plan JSON: finalize and recovered replies keep a compact plan summary, so later replies don't imitate JSON.
+- Keep discussing (button or simply typing) gives the model the current plan + rules: revise and re-offer the complete draft, keep unmentioned parts, new plan only if the goal changed.
+- "Was this task successful?" sits inside the composer: Yes (new chat with summary) / No / Keep working; Esc and 1–3 keys.
+- Working-notes card text slightly larger.
+
 ## 0.16.7
 
 - Finalize failures are recoverable: if finalizing fails (gateway down, 503, all models failed, bad JSON, stopped), the hidden finalize request is removed from the chat history, the draft is restored, and the draft card shows the reason with "Try again" and "Keep discussing". Before, the draft vanished with no button, and the leftover finalize request made the next message answer it as raw JSON.

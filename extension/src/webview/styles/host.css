@@ -277,3 +277,23 @@ body.kairo .composercontrols #contextBtn { margin-right: 3px; }
 body.kairo .composer-wrap { padding-top: 8px; }
 /* A notes card moved to the bottom for a new reasoning segment does not replay its entrance. */
 .approach-card.settled { animation: none; }
+
+/* "Was this task successful?" inside the composer: replaces the text box until answered. */
+.composer.asking > textarea, .composer.asking > .composerbottom { display: none; }
+.task-ask { padding: 2px 2px 4px; }
+.task-ask-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 8px; font-size: 10px; color: #e8edf8; font-weight: 600; }
+.task-ask-close { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; color: #7f8ca2; cursor: pointer; padding: 2px; }
+.task-ask-close kbd { font: inherit; font-size: 8px; color: #6b788e; }
+.task-ask-close svg { width: 11px; height: 11px; }
+.task-ask-close:hover { color: #e8edf8; }
+.task-ask-list { border: 1px solid rgba(255,255,255,.08); border-radius: 9px; overflow: hidden; }
+.task-ask-list button { display: flex; width: 100%; align-items: center; gap: 9px; padding: 9px 11px; background: transparent; border: 0; border-top: 1px solid rgba(255,255,255,.07); color: #d7deea; font-size: 9.5px; text-align: left; cursor: pointer; }
+.task-ask-list button:first-child { border-top: 0; }
+.task-ask-list button:hover, .task-ask-list button:focus-visible { background: rgba(152,136,255,.08); outline: none; color: #fff; }
+.task-ask-list svg { width: 13px; height: 13px; flex: none; color: #aab5c8; }
+
+/* Working-notes card: slightly larger text. */
+.approach-title { font-size: 8.75px; }
+.approach-state { font-size: 7.5px; }
+.approach-line { font-size: 8.5px; line-height: 1.5; }
+.approach-foot { font-size: 7px; }

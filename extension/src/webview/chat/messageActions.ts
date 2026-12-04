@@ -100,21 +100,55 @@ export function addTurnFooter(turnId: string, files: number, doRecord = true, us
 }
 
 let taskPrompt: HTMLElement | null = null;
-export function hideTaskPrompt() { taskPrompt?.remove(); taskPrompt = null; }
+let taskKeys: ((e: KeyboardEvent) => void) | null = null;
+export function hideTaskPrompt() {
+  taskPrompt?.remove(); taskPrompt = null;
+  document.querySelector(".composer")?.classList.remove("asking");
+  if (taskKeys) { document.removeEventListener("keydown", taskKeys, true); taskKeys = null; }
+}
 
-/** "Task done?" — Yes starts a new chat that carries a summary of this one. Never recorded. */
+const TASK_ICONS = {
+  yes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.6L16 9.6"/></svg>`,
+  no: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>`,
+  keep: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h7M14.5 5.5l4 4L9 19H5v-4z"/></svg>`,
+};
+
+/**
+ * "Was this task successful?" inside the composer (it replaces the text box until answered):
+ * Yes starts a new chat that carries a summary; No and Keep working go back to the text box.
+ * Esc = Keep working. Keys 1–3 pick an option. Never recorded.
+ */
 export function showTaskPrompt() {
   hideTaskPrompt();
-  const row = el("div", "task-check");
-  row.innerHTML = `<span class="task-q">Is this task done?</span><button class="btn small primary" data-task="yes">Yes, start a new chat</button><button class="btn small" data-task="no">Not yet</button>`;
-  row.addEventListener("click", (e) => {
-    const v = (e.target as HTMLElement).closest<HTMLElement>("[data-task]")?.dataset.task;
-    if (!v) return;
+  const composer = document.querySelector<HTMLElement>(".composer");
+  if (!composer) return;
+  const panel = el("div", "task-ask");
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "Was this task successful?");
+  panel.innerHTML = `<div class="task-ask-head"><span>Was this task successful?</span><button type="button" class="task-ask-close" data-task="keep" title="Keep working (Esc)"><kbd>Esc</kbd><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m7 7 10 10M17 7 7 17"/></svg></button></div>` +
+    `<div class="task-ask-list"><button type="button" data-task="yes">${TASK_ICONS.yes}<span>Yes</span></button><button type="button" data-task="no">${TASK_ICONS.no}<span>No</span></button><button type="button" data-task="keep">${TASK_ICONS.keep}<span>Keep working</span></button></div>`;
+  const input = document.getElementById("promptInput") as HTMLTextAreaElement | null;
+  const pick = (v: string) => {
     hideTaskPrompt();
-    if (v === "yes") { flushPersist(); send({ type: "taskComplete" }); }
+    if (v === "yes") { flushPersist(); send({ type: "taskComplete" }); return; }
+    if (input) {
+      if (v === "no") input.placeholder = "What went wrong? Describe it and Kairo will keep going…";
+      input.focus();
+    }
+  };
+  panel.addEventListener("click", (e) => {
+    const v = (e.target as HTMLElement).closest<HTMLElement>("[data-task]")?.dataset.task;
+    if (v) pick(v);
   });
-  taskPrompt = row;
-  append(row);
+  taskKeys = (e: KeyboardEvent) => {
+    if (e.key === "Escape") { e.preventDefault(); pick("keep"); }
+    else if (e.key === "1" || e.key === "2" || e.key === "3") { e.preventDefault(); pick(["yes", "no", "keep"][Number(e.key) - 1]); }
+  };
+  document.addEventListener("keydown", taskKeys, true);
+  composer.classList.add("asking");
+  composer.prepend(panel);
+  taskPrompt = panel;
+  (panel.querySelector("[data-task=yes]") as HTMLElement | null)?.focus();
 }
 
 /** Files were restored/reverted; Undo puts them back. */

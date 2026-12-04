@@ -195,7 +195,7 @@ test('a stage-plan JSON written as a normal Plan-mode reply is shown as the stag
   const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'plan', getRootName: () => 'proj', getPermissions: () => P() });
   await agent.send('finalize plan', [], 'OPUS');
   assert.ok(events.some(e => e.type === 'planReady' && e.plan.title === 'Add reset page'));
-  assert.match(events.find(e => e.type === 'replaceAnswer').text, /Plan finalized: \*\*Add reset page\*\* \(1 stage\)/);
+  assert.match(events.find(e => e.type === 'replaceAnswer').text, /Staged plan: \*\*Add reset page\*\* \(1 stage\)/);
   assert.equal(agent.awaitingPlanDecision, true);
 });
 
@@ -203,4 +203,39 @@ test('typed finalize commands are recognised; other messages are not', () => {
   const { isFinalizeCommand } = load('src/agent/plan.ts', 'plan-words');
   for (const t of ['finalize', 'Finalize plan', 'finalize the plan', 'ok finalize it now', 'finalise plan pls', 'please finalize the draft!', 'yes, finalize']) assert.equal(isFinalizeCommand(t), true, t);
   for (const t of ['finalize the plan but change step 2 to use zod', 'why did finalize fail?', 'dont finalize', 'add a reset page']) assert.equal(isFinalizeCommand(t), false, t);
+});
+
+test('plan JSON inside prose becomes the stage card (prose kept); teaching JSON is left alone', async () => {
+  const events = [];
+  let reply = 'Got it, switching to npm. Here is the updated staged plan:\n\n```json\n' + STAGE_JSON + '\n```\n\nTell me if anything else should change.';
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream() { return { content: reply, tool_calls: [], finish_reason: 'stop' }; } };
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'plan', getRootName: () => 'proj', getPermissions: () => P() });
+  await agent.send('use npm', [], 'OPUS');
+  const replaced = events.find(e => e.type === 'replaceAnswer').text;
+  assert.match(replaced, /^Got it, switching to npm/); assert.match(replaced, /Tell me if anything else should change/); assert.doesNotMatch(replaced, /"stages"/);
+  assert.ok(events.some(e => e.type === 'planReady'));
+  assert.doesNotMatch(agent.history.at(-1).content, /"stages"/, 'history keeps a summary, not the JSON');
+
+  const events2 = [];
+  reply = 'Supabase returns JSON like this:\n```json\n{"data":{"session":null},"error":{"message":"Invalid login","stages":[1]}}\n```';
+  const agent2 = new AgentLoop({ gateway, post: m => events2.push(m), getMode: () => 'plan', getRootName: () => 'proj', getPermissions: () => P() });
+  await agent2.send('how does supabase respond?', [], 'OPUS');
+  assert.equal(events2.some(e => e.type === 'replaceAnswer' || e.type === 'planReady'), false);
+});
+
+test('keep discussing gives the model the current plan and how to revise it; finalize keeps a summary, not JSON', async () => {
+  const events = [];
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream() { return { content: STAGE_JSON, tool_calls: [], finish_reason: 'stop' }; } };
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'plan', getRootName: () => 'proj', getPermissions: () => P() });
+  agent.history.push({ role: 'user', content: 'add a reset page' }, { role: 'assistant', content: 'Draft ready.' });
+  agent.hasDraftPlan = true;
+  await agent.finalizePlan('OPUS');
+  assert.ok(!agent.history.some(m => /"stages"/.test(String(m.content))), 'no raw plan JSON in history');
+  assert.match(agent.history.at(-1).content, /Staged plan "Add reset page" \(1 stage\):\n1\. Page \[SONNET\] files: src\/pages\/ResetPassword\.tsx/);
+  assert.equal(agent.canDiscussByTyping, true);
+  await agent.discussPlan(true, true);
+  const note = agent.history.at(-1).content;
+  assert.match(note, /Current plan:\nStaged plan "Add reset page"/);
+  assert.match(note, /call offer_plan_finalization with the COMPLETE revised draft/);
+  assert.equal(agent.awaitingPlanDecision, false);
 });

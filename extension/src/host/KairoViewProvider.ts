@@ -633,7 +633,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
           void this.loop.finalizePlan(this.model);
           break;
         }
-        if (this.loop.awaitingPlanDecision) { this.post({ type: "chatEnd", error: "Please answer the plan question first (Finalize, Approve, or keep discussing)." }); return; }
+        if (this.loop.awaitingPlanDecision) {
+          // Typing instead of pressing a plan button means "keep discussing" — the plan stays in context.
+          // A paused plan with partial stage changes still needs an explicit choice (keep or undo them).
+          if (!this.loop.canDiscussByTyping || this.loop.isBusy) { this.post({ type: "chatEnd", error: "A paused plan has partial changes: choose Resume, or Keep discussing (keep or undo the changes) first." }); return; }
+          const r = await this.loop.discussPlan(true, true);
+          if (!r.ok) { this.post({ type: "chatEnd", error: r.message }); return; }
+          this.post({ type: "discussPlanResult", ok: true, message: "", implicit: true });
+        }
         if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "chatEnd", error: "Open a workspace folder first." }); return; }
         if (this.loop.isBusy || this.openTurn || this.starting) { this.post({ type: "toast", text: "Kairo is still working" }); return; }
         if (isGatewayModel(msg.model)) this.model = msg.model;

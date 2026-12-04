@@ -140,6 +140,11 @@ export function addDraft(d: PlanDraft) {
     toast("Finalizing the draft into stages");
   });
   activeDraft = {
+    discussed: () => {
+      if (entry.finalized) return;
+      actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Kept discussing: Kairo will revise this plan.</span>`;
+      state.awaitingPlan = false;
+    },
     finalizing: markFinalizing,
     failed: (error: string) => {
       ($(".draft-badge", block) as HTMLElement).textContent = "DRAFT";
@@ -162,7 +167,8 @@ export function addDraft(d: PlanDraft) {
 }
 
 /** The newest live draft card: switch it to "Finalizing", or back to its buttons after a failure. */
-let activeDraft: { finalizing: () => void; failed: (error: string) => void } | null = null;
+let activeDraft: { discussed: () => void; finalizing: () => void; failed: (error: string) => void } | null = null;
+export function draftDiscussed() { activeDraft?.discussed(); }
 export function draftFinalizing() { activeDraft?.finalizing(); }
 export function draftFinalizeFailed(error: string) { activeDraft?.failed(error); }
 

@@ -65,10 +65,33 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
 }
 
 /** Tools whose progress is shown by their own card instead of a tool row. */
-/** A reply that is just a stage-plan JSON object (optionally fenced), e.g. {"title":…,"stages":[…]}. */
-export function looksLikeStagePlan(text: string): boolean {
-  const t = String(text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-  return t.startsWith("{") && t.endsWith("}") && /"stages"\s*:\s*\[/.test(t) && /"prompt"\s*:/.test(t);
+/**
+ * A Kairo staged plan written as JSON inside a reply — the whole reply, a fenced block, or a bare
+ * object amid prose. Returns the plan and where its text is, or null. Only Kairo's own format
+ * passes (parsePlan: 1–20 stages, each with OPUS/SONNET/HAIKU, exact files and a prompt).
+ */
+export function findStagePlan(text: string): { plan: StagePlan; start: number; end: number } | null {
+  const src = String(text || "");
+  if (!/"stages"\s*:\s*\[/.test(src) || !/"prompt"\s*:/.test(src)) return null;
+  const candidates: { start: number; end: number; body: string }[] = [];
+  for (const m of src.matchAll(/```(?:json)?[^\n]*\n([\s\S]*?)```/g)) candidates.push({ start: m.index!, end: m.index! + m[0].length, body: m[1] });
+  const first = src.indexOf("{"), last = src.lastIndexOf("}");
+  if (first >= 0 && last > first) candidates.push({ start: first, end: last + 1, body: src.slice(first, last + 1) });
+  for (const c of candidates) {
+    if (!/"stages"\s*:\s*\[/.test(c.body)) continue;
+    try { return { plan: parsePlan(c.body), start: c.start, end: c.end }; } catch { /* not a valid plan */ }
+  }
+  return null;
+}
+
+/** A staged plan as short readable text (what the chat history keeps instead of the JSON). */
+export function stagePlanSummary(plan: StagePlan): string {
+  return [`Staged plan "${plan.title}" (${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}):`,
+    ...plan.stages.map((s, i) => `${i + 1}. ${s.title} [${s.group}] files: ${s.files.join(", ")}${s.summary ? ` — ${s.summary}` : ""}`)].join("\n");
+}
+
+function draftSummary(d: PlanDraft): string {
+  return [`Draft plan "${d.title}":`, ...d.steps.map((s, i) => `${i + 1}. ${s.title}${s.detail ? ` — ${s.detail}` : ""}`)].join("\n");
 }
 
 /** Plan mode: may this command run, must the user OK it, or is it refused? Reads package.json scripts. */
@@ -148,6 +171,8 @@ export class AgentLoop {
   private finalizedPlan: string | null = null;
   /** When true, the next final assistant text is captured as the plan. */
   private capturingPlan = false;
+  /** The newest draft plan shown to the user (used when they keep discussing it). */
+  private lastDraft: PlanDraft | null = null;
   private planRunning = false;
   private resumeNotBefore = 0;
   private currentStage = 0;
@@ -268,19 +293,34 @@ export class AgentLoop {
 
   get awaitingPlanDecision(): boolean { return this.hasDraftPlan || !!this.finalizedPlan; }
 
-  async discussPlan(keepChanges = false): Promise<{ ok: boolean; message: string }> {
+  async discussPlan(keepChanges = false, implicit = false): Promise<{ ok: boolean; message: string }> {
     if (this.busy) return { ok: false, message: "The agent is still working. Wait until it stops." };
     this.busy = true;
     try {
-      const outcome = keepChanges
+      const hadStages = !!this.stageCheckpoint;
+      const outcome = implicit
+        ? { ok: true, message: "" }
+        : keepChanges
         ? { ok: true, message: "Partial changes were kept at your request; review them before making a new plan." }
         : this.stageCheckpoint ? await this.stageCheckpoint.rollback() : { ok: true, message: "No paused-stage changes to undo." };
       if (!outcome.ok) return outcome;
+      // What the plan was, so the model keeps building on it instead of starting over.
+      let current = "";
+      try { current = this.finalizedPlan ? stagePlanSummary(parsePlan(this.finalizedPlan)) : this.lastDraft ? draftSummary(this.lastDraft) : ""; } catch { current = ""; }
       this.hasDraftPlan = false; this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear(); this.stageCheckpoint = null; this.resumeNotBefore = 0;
-      this.history.push({ role: "assistant", content: `${outcome.message} Earlier completed stages remain; inspect the current files and do not repeat completed work without reason.` });
+      const lines = [
+        "The user chose to keep discussing the plan, so it is open for changes.",
+        current ? `Current plan:\n${current}` : "",
+        "Apply what the user asks next to this plan: keep the parts they did not mention, change or add steps as asked, and start a new plan only if they want something different. When the revised plan is ready, call offer_plan_finalization with the COMPLETE revised draft (all steps, not just the changes). Never write the plan as JSON in your reply.",
+        outcome.message ? `${outcome.message}${hadStages ? " Earlier completed stages remain; inspect the current files and do not repeat completed work without reason." : ""}` : "",
+      ].filter(Boolean);
+      this.history.push({ role: "assistant", content: lines.join("\n\n") });
       return outcome;
     } finally { this.busy = false; }
   }
+
+  /** Typing while a plan waits for a decision continues the discussion — unless a paused stage left changes to decide on. */
+  get canDiscussByTyping(): boolean { return !this.planRunning && !this.stageCheckpoint && (this.hasDraftPlan || !!this.finalizedPlan); }
 
   /**
    * Ask the model (with full exploration history) for a standalone plan
@@ -297,7 +337,15 @@ export class AgentLoop {
     this.post({ type: "planFinalizing" });
     const mark = this.history.length;
     const res = await this.send(FINALIZE_PLAN_PROMPT, [], model, { quiet: true });
-    if (!this.finalizedPlan) {
+    if (this.finalizedPlan) {
+      // Keep the plan in the chat as a short readable summary, not the raw JSON exchange: models
+      // imitate what they see, and a JSON reply in history made later replies come out as JSON.
+      try {
+        const plan = parsePlan(this.finalizedPlan);
+        this.history.length = Math.min(this.history.length, mark);
+        this.history.push({ role: "user", content: "Finalize the draft into a staged plan." }, { role: "assistant", content: stagePlanSummary(plan) });
+      } catch { /* keep history as it is */ }
+    } else {
       // Failed (gateway down, all models failed, bad JSON, stopped): the hidden finalize request
       // must not stay in the chat — a later message would make the model answer it as raw JSON.
       // Put the draft back so the user can simply try again.
@@ -724,16 +772,21 @@ export class AgentLoop {
                 this.post({ type: "planReady", plan });
               } catch (e: any) { error = String(e.message || e); failed = true; }
             }
-            else if (mode === "plan" && !opts?.quiet && !opts?.stage && looksLikeStagePlan(finalContent)) {
-              // The model wrote the finalize JSON as a normal reply: show it as the stage plan, not raw JSON.
-              try {
-                const plan = parsePlan(finalContent);
-                this.finalizedPlan = JSON.stringify(plan, null, 2);
+            else if (mode === "plan" && !opts?.quiet && !opts?.stage) {
+              // The model wrote a staged plan as JSON in a normal reply: show the stage plan card instead.
+              // Only Kairo's exact plan format matches (stages with OPUS/SONNET/HAIKU, files and prompts),
+              // so JSON in an explanation is left alone; the user can always keep typing.
+              const found = findStagePlan(finalContent);
+              if (found) {
+                this.finalizedPlan = JSON.stringify(found.plan, null, 2);
                 this.activePlanId = null;
                 this.allTouched.clear();
-                this.post({ type: "replaceAnswer", text: `Plan finalized: **${plan.title}** (${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}). Review the stages and pick a model for each, then approve.` });
-                this.post({ type: "planReady", plan });
-              } catch { /* not a valid plan: leave the reply as it is */ }
+                const note = `*Staged plan: **${found.plan.title}** (${found.plan.stages.length} stage${found.plan.stages.length === 1 ? "" : "s"}) is shown in the card below. Review the stages, pick a model for each, then approve, or just type to keep discussing.*`;
+                const prose = (finalContent.slice(0, found.start) + finalContent.slice(found.end)).trim();
+                this.post({ type: "replaceAnswer", text: prose ? `${prose}\n\n${note}` : note });
+                this.history[this.history.length - 1] = { role: "assistant", content: `${prose ? prose + "\n\n" : ""}${stagePlanSummary(found.plan)}` };
+                this.post({ type: "planReady", plan: found.plan });
+              }
             }
           } else if (this.capturingPlan) {
             this.capturingPlan = false;
@@ -998,6 +1051,7 @@ export class AgentLoop {
         this.post({ type: "busy", busy: false });
         if (!error && !signal.aborted && offeredDraft && !opts?.quiet) {
           this.hasDraftPlan = true;
+          this.lastDraft = offeredDraft;
           this.post({ type: "draftPlan", draft: offeredDraft });
         }
       }
@@ -1081,7 +1135,8 @@ export class AgentLoop {
     return new Promise<boolean>((resolve) => {
       this.pendingApproval = { callId, resolve };
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
-      this.post({ type: "approvalRequest", callId, kind, name, args, diff });
+      // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
+      if (name !== "run_command") this.post({ type: "approvalRequest", callId, kind, name, args, diff });
     });
   }
 

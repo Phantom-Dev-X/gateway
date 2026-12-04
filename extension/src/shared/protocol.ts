@@ -239,7 +239,7 @@ export type ToWebview =
   | { type: "planReady"; plan: StagePlan; paused?: boolean; resumeNotBefore?: number }
   | { type: "planCleared" }
   | { type: "stageProgress"; stage: number; total: number; phase: StagePhase; detail?: string }
-  | { type: "discussPlanResult"; ok: boolean; message: string }
+  | { type: "discussPlanResult"; implicit?: boolean; ok: boolean; message: string }
   | { type: "planFinished" }
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
   | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; usage?: UsageTotals; askTaskComplete?: boolean }

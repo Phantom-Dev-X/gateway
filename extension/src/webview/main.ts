@@ -21,7 +21,7 @@ import { replay } from "./chat/replay";
 import { addQuestionCard, closeOpenQuestions } from "./cards/question";
 import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals } from "./cards/terminal";
 import { addApprovalCard, addImageApprovalCard, closeOpenApprovals } from "./cards/approval";
-import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed } from "./cards/plan";
+import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions } from "./views/settings";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting } from "./views/planViews";
@@ -219,7 +219,8 @@ function onHost(msg: ToWebview) {
       toast("Plan completed");
       break;
     case "discussPlanResult":
-      if (msg.ok) { state.awaitingPlan = false; clearStagePlan(); chat.addNote(`${msg.message} What would you like to change?`); $<HTMLTextAreaElement>("#promptInput").focus(); }
+      if (msg.ok && msg.implicit) { state.awaitingPlan = false; clearStagePlan(); draftDiscussed(); }
+      else if (msg.ok) { state.awaitingPlan = false; clearStagePlan(); draftDiscussed(); chat.addNote(`${msg.message} What would you like to change?`); $<HTMLTextAreaElement>("#promptInput").focus(); }
       else toast(msg.message);
       break;
     case "chatEnd":

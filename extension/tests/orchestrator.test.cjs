@@ -72,8 +72,8 @@ test('edits outside the approved stage file scope are blocked', async () => {
 test('shell command waits for explicit matching approval and rejection pauses the plan', async () => {
   const { agent, gateway, events } = setup('command');
   const running = agent.executePlan('SONNET');
-  for (let i = 0; i < 20 && !events.some(e => e.type === 'approvalRequest'); i++) await new Promise(r => setTimeout(r, 5));
-  assert.ok(events.some(e => e.type === 'approvalRequest'));
+  for (let i = 0; i < 20 && !events.some(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))); i++) await new Promise(r => setTimeout(r, 5));
+  assert.ok(events.some(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))));
   agent.approve('wrong-id', true);
   await new Promise(r => setTimeout(r, 10));
   assert.equal(gateway.calls.some(c => c.complete), false);
@@ -119,7 +119,7 @@ test('opt-in automatic shell commands run without a separate approval in an appr
   fs.writeFileSync(path.join(root, 'evil.js'), "require('fs').writeFileSync('auto-command-ran', 'yes')");
   await agent.executePlan('SONNET');
   assert.equal(fs.existsSync(path.join(root, 'auto-command-ran')), true);
-  assert.equal(events.some(e => e.type === 'approvalRequest'), false);
+  assert.equal(events.some(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))), false);
   // This command did not produce a tracked file edit; the stage must not advance.
   assert.equal(gateway.calls.some(c => c.complete), false);
 });
@@ -127,7 +127,7 @@ test('plan mode never runs arbitrary code without asking, even if auto commands 
   const { agent, events } = setup('command', true);
   fs.writeFileSync(path.join(root, 'evil.js'), "require('fs').writeFileSync('must-not-run', 'bad')");
   const pending = agent.send('plan only', [], 'SONNET');
-  for (let i = 0; i < 100 && !events.some(e => e.type === 'approvalRequest'); i++) await new Promise(r => setTimeout(r, 5));
+  for (let i = 0; i < 100 && !events.some(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))); i++) await new Promise(r => setTimeout(r, 5));
   const req = events.find(e => e.type === 'terminalRequest');
   assert.equal(req.status, 'pending', 'auto-approve does not apply to scripts in Plan mode');
   assert.match(req.reason, /Plan mode/);
@@ -312,8 +312,8 @@ test('conversation snapshot removes an incomplete tool call but retains complete
 test('stop during approval pauses the plan, leaves the command unrun, and offers a decision to resume', async () => {
   const { agent, gateway, events } = setup('command');
   const running = agent.executePlan('SONNET');
-  for (let i = 0; i < 50 && !events.some(e => e.type === 'approvalRequest'); i++) await new Promise(r => setTimeout(r, 5));
-  assert.ok(events.some(e => e.type === 'approvalRequest'));
+  for (let i = 0; i < 50 && !events.some(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))); i++) await new Promise(r => setTimeout(r, 5));
+  assert.ok(events.some(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))));
   assert.ok(events.some(e => e.type === 'stageProgress' && e.phase === 'waiting'));
   agent.stop(); await running;
   assert.equal(gateway.finished, false);
@@ -322,10 +322,10 @@ test('stop during approval pauses the plan, leaves the command unrun, and offers
   assert.ok(events.some(e => e.type === 'planReady'));
   assert.ok(agent.plan, 'plan remains available until the user decides');
   assert.ok(events.some(e => e.type === 'planReady' && e.paused));
-  const before = events.filter(e => e.type === 'approvalRequest').length;
+  const before = events.filter(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))).length;
   const retry = agent.executePlan('SONNET');
-  for (let i = 0; i < 50 && events.filter(e => e.type === 'approvalRequest').length === before; i++) await new Promise(r => setTimeout(r, 5));
-  assert.equal(events.filter(e => e.type === 'approvalRequest').length, before + 1, 'retry waits for approval again');
+  for (let i = 0; i < 50 && events.filter(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))).length === before; i++) await new Promise(r => setTimeout(r, 5));
+  assert.equal(events.filter(e => (e.type === 'approvalRequest' || (e.type === 'terminalRequest' && e.status === 'pending'))).length, before + 1, 'retry waits for approval again');
   agent.approve('call1', false); await retry;
   assert.equal(gateway.calls.some(c => c.complete), false);
 });
@@ -341,7 +341,7 @@ function setupPausedAfterWrite() {
   };
   return {...fixture,before};
 }
-async function waitApproval(events, n=1){for(let i=0;i<80 && events.filter(e=>e.type==='approvalRequest').length<n;i++)await new Promise(r=>setTimeout(r,5));assert.equal(events.filter(e=>e.type==='approvalRequest').length,n);}
+async function waitApproval(events, n=1){for(let i=0;i<80 && events.filter(e=>(e.type==='approvalRequest'||(e.type==='terminalRequest'&&e.status==='pending'))).length<n;i++)await new Promise(r=>setTimeout(r,5));assert.equal(events.filter(e=>(e.type==='approvalRequest'||(e.type==='terminalRequest'&&e.status==='pending'))).length,n);}
 test('discussing a stopped stage undoes its tracked file while retaining the plan until undo succeeds',async()=>{
   const {agent,events}=setupPausedAfterWrite();const running=agent.executePlan('SONNET');await waitApproval(events);
   assert.equal(fs.existsSync(path.join(root,'good.js')),true);agent.stop();await running;assert.ok(agent.plan);

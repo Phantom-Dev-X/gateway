@@ -20,7 +20,7 @@ export function initComposer(onSend: (text: string) => void) {
     const text = input.value.trim();
     if (!text && !state.attachments.length) return;
     if (state.busy) { toast("Kairo is still working — press Stop first"); return; }
-    if (state.awaitingPlan) { toast("Answer the plan above first (approve, finalize, or keep discussing)"); return; }
+    // Typing while a plan waits for a decision continues the discussion (the plan stays in context).
     onSend(text || "Please look at the attached file(s).");
     input.value = "";
     grow();
