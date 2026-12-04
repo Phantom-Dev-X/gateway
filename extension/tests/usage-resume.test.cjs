@@ -176,7 +176,7 @@ test('Stop mid-tools leaves a valid conversation; Continue resumes it without a 
   const assistant = sent.find((m) => m.role === 'assistant' && m.tool_calls);
   for (const tc of assistant.tool_calls) assert.ok(sent.some((m) => m.role === 'tool' && m.tool_call_id === tc.id), `tool call ${tc.id} is answered`);
   assert.match(sent.at(-1).content, /pressed Continue/);
-  assert.equal(sent.filter((m) => m.role === 'user' && m.content.startsWith('do the thing')).length, 1, 'the request is not duplicated');
+  assert.equal(sent.filter((m) => m.role === 'user' && m.content === 'do the thing').length, 1, 'the request is not duplicated');
   assert.ok(!events.slice(before).some((e) => e.type === 'userMessage'), 'Continue posts no new user bubble');
   assert.ok(!events.filter((e) => e.type === 'chatEnd').at(-1).resumable, 'a finished request offers no Continue');
 });

@@ -270,14 +270,6 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
-## 0.17.0 — Roo Code lessons: adaptive thinking, cache-friendly prompt
-Studied Roo Code's source (Apache-2.0, archived at 3.54.0): short role, no forced reasoning text, per-turn `environment_details` in the user message, direct style.
-- Thinking is adaptive: the prompt asks for it before planning/design, after surprising results, while debugging and before risky edits; routine steps go straight to tool calls. The think reminder is sent only at the start of a request and after a failed tool (models with built-in reasoning get none). Removes the per-step <think> output that slowed every iteration.
-- Stable system prompt: time, active file + cursor, open tabs and git status moved into an `<environment_details>` block on the user's message, so the system prompt is identical between turns and provider prompt caches stay valid. The system prompt keeps OS/shell/root/project tree.
-- Per-turn details list files the user edited since Kairo's last change (re-read before editing).
-- Direct style: no "Great/Sure/Certainly/Okay" openers; pasted file contents are not re-read.
-- Build prompt 11,977 → 11,470 characters. Archive summaries ignore the details block.
-
 ## 0.16.9 — precise plans for fast executors; plan choice is required
 - Finalize writes each stage as exact operations that say where and what: UPDATE path / FIND (verbatim current code) / REPLACE WITH, INSERT path / AFTER or BEFORE / ADD, DELETE path / FIND, CREATE path / CONTENT, DELETE FILE, RENAME old TO new, RUN command (expected result). Real code in every step, no invented FIND text; operations ordered so later FINDs still match.
 - Plan mode reads the exact code it will change, so the plan can quote it.

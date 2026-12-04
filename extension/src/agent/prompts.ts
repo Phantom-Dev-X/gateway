@@ -90,11 +90,28 @@ Learn before you ${readOnly ? "conclude" : "change"}, like a careful engineer ne
 - Ground everything in evidence: never claim how code behaves, that something exists, or what git tracks, unless you read or checked it. If you could not check something, say so.
 - Prefer the root cause over a patch on the symptom; if you only patch the symptom, say why.`);
 
-  sections.push(`# Thinking
-- Think when the step needs it: before planning or a design choice, after a surprising tool result (an error, an unexpected caller, a failing test), while debugging (likely causes, and the cheapest check that tells them apart), and before a risky edit. Think as long as the problem needs; never pad it.
-- Routine steps (an obvious read, a planned edit, a check) need no thinking text: go straight to the tool calls. This keeps you fast.
-- Use your built-in reasoning if you have one (never repeat it in a <think> block); otherwise write a short <think>…</think> block before the response (Goal / Known / Missing / Next).
-- Never put the final answer inside the thinking, and never just announce a step: a reply without a tool call ends your turn.`);
+  sections.push(`# Response format (MANDATORY for every response)
+EVERY response — including responses that only call tools — starts with your thinking, then the response.
+
+Where to think:
+- If you have a built-in reasoning/thinking channel, that IS your thinking: reason there first and do NOT repeat it in a <think> block.
+- Otherwise you MUST start the response with a <think> block, before any other text or tool call:
+
+<think>
+Goal: what the user actually wants, and what "done" looks like.
+Known: the facts I have, with where they came from (file:line, tool result, the user).
+Missing: what I still need, or "nothing" — and whether it is worth fetching.
+Next: the best next action and why (which tools + exact arguments — several at once if independent — or "answer now").
+</think>
+Then your reply to the user and/or your tool calls.
+
+How to think:
+- Think as much as the step needs — a few lines for a routine step, as long as necessary for planning, debugging, tricky logic or design decisions. Never pad it.
+- After every tool result, first say what it told you and whether it confirms or changes the plan; surprises (an error, an unexpected caller, a failing test) deserve real thought.
+- Debugging: list the likely causes and the cheapest check that tells them apart. Before an edit: name what else it affects and how you will verify it.
+- Never skip it, even for simple steps or right after a tool result.
+- Never just announce a step: a reply without a tool call ends your turn.
+- Never put the final answer inside the thinking; the user sees the thinking as "thoughts" and the text after it as your answer.`);
 
   sections.push(`# Choosing the right tool
 - See what is in a folder → list_files {"dir": "..."}. NEVER call read_file on a folder.
@@ -147,9 +164,7 @@ ${mode === "plan" && !opts.reviewOnly ? "- Check facts with a command (tests, ty
 - Before presenting a plan or steps, check them: complete (for a kind of thing — configs, callers, runtime files — find the whole set yourself, not just what the user named); safe in order (walk each step against the real state — files, git, scripts the user runs: does anything undo a step or lose data? is a commit, push, restart or rebuild needed?).`);
 
   sections.push(`# Communication
-- Be concise and direct; no filler or flattery, and never open with "Great", "Sure", "Certainly" or "Okay": start with the substance. Use Markdown. Reference code as path:line.
-- If the user pasted a file's contents, use them; don't read that file again.
-- Each user message ends with <environment_details> (auto-generated: time, active file, open tabs, git, files the user edited). Use it as context, not as part of the request.
+- Be concise and direct; no filler or flattery. Use Markdown. Reference code as path:line.
 - Be warm and natural, like a capable teammate. Before a longer operation (several reads, a command, a plan), say in one short line what you are about to do; don't narrate routine single steps.
 - Short replies ("A", "2", "yes", "ok", "go ahead", "thanks") answer or acknowledge your last message: act on them directly, never as a new task, and don't re-research. "ok"/"thanks" after a finished task needs only a brief reply, no tools.
 - Final reply: lead with the outcome (what you did or found), then files changed, how it was verified, and anything the user must do — usually 1-6 lines unless they asked for detail.
@@ -233,31 +248,13 @@ One or two short sentences on what you changed, then exactly one line: RECEIPT: 
   return sections.join("\n\n");
 }
 
-/** Stable environment for the system prompt (OS, shell, root, project tree); per-turn details go in collectTurnDetails. */
+/** Environment snapshot (like Roo Code's environment_details): saves many exploratory tool calls. */
 export async function collectEnvironment(rootName: string): Promise<string> {
   const lines: string[] = ["<environment>"];
   const shell = process.platform === "win32" ? "cmd.exe" : "/bin/bash";
   lines.push(`OS: ${os.type()} ${os.release()} (${process.platform}); shell for run_command: ${shell}`);
   lines.push(`Workspace root: ${rootName} (all paths are relative to it)`);
-  try {
-    const tree = await buildProjectTree(150, 2);
-    if (tree) lines.push(`Project tree (depth 2; dependency/build folders hidden):\n${tree}`);
-  } catch {
-    /* no workspace */
-  }
-  lines.push("</environment>");
-  return lines.join("\n");
-}
-
-/**
- * Per-turn details appended to the user's message (like Roo Code's environment_details), so the
- * system prompt stays identical between turns and providers can reuse their prompt cache.
- * Time, active file and cursor, open tabs, git branch/uncommitted files, files the user edited.
- */
-export async function collectTurnDetails(userEdited: string[] = []): Promise<string> {
-  const lines: string[] = ["<environment_details>"];
-  const now = new Date();
-  lines.push(`Time: ${now.toISOString().slice(0, 16).replace("T", " ")} UTC`);
+  lines.push(`Date: ${new Date().toISOString().slice(0, 10)}`);
   try {
     const win: any = (vscode as any).window;
     const active = win?.activeTextEditor;
@@ -279,9 +276,13 @@ export async function collectTurnDetails(userEdited: string[] = []): Promise<str
   }
   const git = await gitState();
   if (git) lines.push(git);
-  const edited = [...new Set(userEdited.filter(Boolean))];
-  if (edited.length) lines.push(`Files the user edited since your last change (re-read before editing them): ${edited.slice(0, 10).join(", ")}${edited.length > 10 ? ` +${edited.length - 10} more` : ""}`);
-  lines.push("</environment_details>");
+  try {
+    const tree = await buildProjectTree(150, 2);
+    if (tree) lines.push(`Project tree (depth 2; dependency/build folders hidden):\n${tree}`);
+  } catch {
+    /* no workspace */
+  }
+  lines.push("</environment>");
   return lines.join("\n");
 }
 
