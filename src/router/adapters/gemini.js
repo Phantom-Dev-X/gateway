@@ -8,7 +8,7 @@ const DEFAULT_TIMEOUT_MS = 45000;
  * Converts OpenAI chat/completions payload into Google Gemini REST generateContent payload.
  * Preserves system instructions, multi-turn messages, tools, tool_choice, and tool responses.
  */
-function openAIToGeminiRest(payload) {
+function openAIToGeminiRest(payload, options = {}) {
   const systemParts = [];
   const contents = [];
   const toolCallIdToName = new Map();
@@ -56,7 +56,7 @@ function openAIToGeminiRest(payload) {
               name: fnName,
               args: parsedArgs
             },
-            thoughtSignature: tc.thoughtSignature || 'skip_thought_signature_validator'
+            thoughtSignature: tc.extra_content?.google?.thought_signature || tc.thoughtSignature || 'skip_thought_signature_validator'
           });
         }
       }
@@ -103,6 +103,8 @@ function openAIToGeminiRest(payload) {
   }
   if (Array.isArray(payload.stop) && payload.stop.length > 0) generationConfig.stopSequences = payload.stop;
   else if (typeof payload.stop === 'string') generationConfig.stopSequences = [payload.stop];
+  // Ask for thought summaries so clients can stream the model's reasoning.
+  if (options.reasoning) generationConfig.thinkingConfig = { includeThoughts: true };
 
   if (Object.keys(generationConfig).length > 0) {
     body.generationConfig = generationConfig;
@@ -149,34 +151,41 @@ function mapGeminiFinishReason(reason) {
 function extractGeminiParts(candidate) {
   const parts = candidate?.content?.parts || [];
   let text = '';
+  let reasoning = '';
   const toolCalls = [];
 
   for (const part of parts) {
-    if (typeof part.text === 'string') {
-      text += part.text;
-    } else if (part.functionCall) {
-      toolCalls.push({
+    if (part.functionCall) {
+      const call = {
         id: `call_${crypto.randomBytes(4).toString('hex')}`,
         type: 'function',
         function: {
           name: part.functionCall.name,
           arguments: JSON.stringify(part.functionCall.args || {})
         }
-      });
+      };
+      // Keep the signature in the OpenAI-compatible location so it round-trips.
+      if (part.thoughtSignature) call.extra_content = { google: { thought_signature: part.thoughtSignature } };
+      toolCalls.push(call);
+    } else if (typeof part.text === 'string') {
+      // Thought summaries are reasoning, never part of the visible answer.
+      if (part.thought === true) reasoning += part.text;
+      else text += part.text;
     }
   }
 
-  return { text, toolCalls };
+  return { text, reasoning, toolCalls };
 }
 
 function geminiRestToOpenAI(geminiJson, modelId) {
   const candidate = geminiJson?.candidates?.[0] || {};
-  const { text, toolCalls } = extractGeminiParts(candidate);
+  const { text, reasoning, toolCalls } = extractGeminiParts(candidate);
 
   const message = {
     role: 'assistant',
     content: text || (toolCalls.length > 0 ? null : '')
   };
+  if (reasoning) message.reasoning_content = reasoning;
   if (toolCalls.length > 0) {
     message.tool_calls = toolCalls;
   }
@@ -238,15 +247,17 @@ function createGeminiToOpenAISSEStream(upstreamBody, modelId) {
             const candidate = parsed?.candidates?.[0];
             if (!candidate) continue;
 
-            const { text, toolCalls } = extractGeminiParts(candidate);
+            const { text, reasoning, toolCalls } = extractGeminiParts(candidate);
             const delta = {};
+            if (reasoning) delta.reasoning_content = reasoning;
             if (text) delta.content = text;
             if (toolCalls.length > 0) {
               delta.tool_calls = toolCalls.map((tc) => ({
                 index: toolIndex++,
                 id: tc.id,
                 type: 'function',
-                function: tc.function
+                function: tc.function,
+                ...(tc.extra_content ? { extra_content: tc.extra_content } : {})
               }));
             }
 
@@ -338,10 +349,10 @@ async function callGeminiRestEndpoint(url, body, stream, modelId, timeoutMs) {
  * - AIzaSy... -> Standard Google AI Studio OpenAI-compatible endpoint
  * - AQ....    -> Google Vertex AI Express Publisher REST endpoint (with generativelanguage REST fallback)
  */
-export async function callGemini({ provider, apiKey, modelId, payload, stream = false, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function callGemini({ provider, apiKey, modelId, payload, stream = false, timeoutMs = DEFAULT_TIMEOUT_MS, options = {} }) {
   if (String(apiKey).trim().startsWith('AQ.')) {
     let restBody;
-    try { restBody = openAIToGeminiRest(payload); }
+    try { restBody = openAIToGeminiRest(payload, options); }
     catch (err) { return { ok: false, status: 400, error: err.message }; }
     const encodedKey = encodeURIComponent(String(apiKey).trim());
     const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
@@ -375,6 +386,7 @@ export async function callGemini({ provider, apiKey, modelId, payload, stream = 
     modelId,
     payload: sanitizedPayload,
     stream,
-    timeoutMs
+    timeoutMs,
+    options
   });
 }

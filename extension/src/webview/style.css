@@ -338,6 +338,57 @@ button {
   border-color: var(--ok) !important;
 }
 
+/* ---------- Streamed reasoning ("thoughts") ---------- */
+.msg.reasoning {
+  align-self: stretch;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  padding: 2px 0 2px 10px;
+  margin: 2px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.msg.reasoning > summary {
+  cursor: pointer;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.msg.reasoning > summary::-webkit-details-marker { display: none; }
+.msg.reasoning > summary::after {
+  content: "▸";
+  font-size: 10px;
+  opacity: 0.7;
+  transition: transform 0.15s ease;
+}
+.msg.reasoning[open] > summary::after { transform: rotate(90deg); }
+.msg.reasoning:not(.done) .reasoning-label {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--fg) 50%, var(--muted) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: reasoning-shimmer 1.6s linear infinite;
+}
+.reasoning-icon { color: var(--accent); }
+.reasoning-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-top: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  line-height: 1.5;
+  font-style: italic;
+  opacity: 0.9;
+}
+@keyframes reasoning-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 /* ---------- Thinking ---------- */
 .msg.thinking {
   display: inline-flex;

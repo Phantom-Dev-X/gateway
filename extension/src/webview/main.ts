@@ -18,6 +18,7 @@ interface Attachment {
 type UiHistEntry =
   | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[] }
   | { kind: "assistant"; text: string }
+  | { kind: "thinking"; text: string; seconds?: number }
   | { kind: "error"; text: string }
   | { kind: "note"; text: string }
   | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
@@ -31,6 +32,8 @@ type ToWebview =
   | { type: "chatStart" }
   | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean }[] }
   | { type: "assistantDelta"; text: string }
+  | { type: "thinkingDelta"; text: string }
+  | { type: "thinkingDone" }
   | { type: "assistantDone" }
   | { type: "toolStart"; callId: string; name: string; args: string }
   | { type: "toolEnd"; callId: string; name: string; ok: boolean; summary: string }
@@ -127,6 +130,11 @@ let assistantEl: HTMLElement | null = null;
 let renderHandle: number | null = null;
 let emptyShown = false;
 let thinkingEl: HTMLElement | null = null;
+/** Live reasoning block (the model's streamed thoughts). */
+let reasoningEl: HTMLDetailsElement | null = null;
+let reasoningBuf = "";
+let reasoningStarted = 0;
+let reasoningRender: number | null = null;
 
 /** Transcript for persistence / restore */
 let history: UiHistEntry[] = [];
@@ -256,6 +264,8 @@ function renderHistory(entries: UiHistEntry[]) {
   assistantBuf = "";
   emptyShown = false;
   thinkingEl = null;
+  reasoningEl = null;
+  reasoningBuf = "";
   if (!entries.length) {
     showEmpty();
     return;
@@ -267,6 +277,9 @@ function renderHistory(entries: UiHistEntry[]) {
         break;
       case "assistant":
         appendAssistantFull(e.text, false);
+        break;
+      case "thinking":
+        appendReasoningDone(e.text, e.seconds);
         break;
       case "error":
         addError(e.text, false);
@@ -700,6 +713,76 @@ function appendToolDone(name: string, ok: boolean, summary: string, args: string
   chatEl.appendChild(det);
   scrollBottom();
   if (record) pushHist({ kind: "tool", name, ok, summary, args });
+}
+
+/* ------------------------------------------------------------------ */
+/* Streamed reasoning ("thoughts")                                     */
+/* ------------------------------------------------------------------ */
+
+function buildReasoningEl(open: boolean): HTMLDetailsElement {
+  const det = document.createElement("details");
+  det.className = "msg reasoning";
+  det.open = open;
+  const sum = document.createElement("summary");
+  sum.innerHTML = `<span class="reasoning-icon" aria-hidden="true">✦</span><span class="reasoning-label">Thinking…</span>`;
+  const body = document.createElement("div");
+  body.className = "reasoning-body";
+  det.appendChild(sum);
+  det.appendChild(body);
+  return det;
+}
+
+function appendReasoningDelta(text: string) {
+  clearEmpty();
+  hideThinking();
+  if (!reasoningEl) {
+    // Thoughts belong before the reply text of the same step.
+    if (assistantEl && !assistantBuf.trim()) { assistantEl.remove(); assistantEl = null; }
+    else if (assistantEl) finishAssistant();
+    finishReadGroup();
+    reasoningEl = buildReasoningEl(true);
+    reasoningBuf = "";
+    reasoningStarted = Date.now();
+    chatEl.appendChild(reasoningEl);
+  }
+  reasoningBuf += text;
+  if (reasoningRender != null) return;
+  reasoningRender = requestAnimationFrame(() => {
+    reasoningRender = null;
+    const body = reasoningEl?.querySelector(".reasoning-body") as HTMLElement | null;
+    if (body) { body.textContent = reasoningBuf.replace(/^\s+/, ""); body.scrollTop = body.scrollHeight; }
+    scrollBottom();
+  });
+}
+
+function finishReasoning() {
+  if (!reasoningEl) return;
+  if (reasoningRender != null) { cancelAnimationFrame(reasoningRender); reasoningRender = null; }
+  const text = reasoningBuf.trim();
+  const seconds = Math.max(1, Math.round((Date.now() - reasoningStarted) / 1000));
+  if (!text) { reasoningEl.remove(); }
+  else {
+    const body = reasoningEl.querySelector(".reasoning-body") as HTMLElement | null;
+    if (body) body.textContent = text;
+    const label = reasoningEl.querySelector(".reasoning-label");
+    if (label) label.textContent = `Thought for ${seconds}s`;
+    reasoningEl.open = false;
+    reasoningEl.classList.add("done");
+    pushHist({ kind: "thinking", text, seconds });
+  }
+  reasoningEl = null;
+  reasoningBuf = "";
+}
+
+function appendReasoningDone(text: string, seconds?: number) {
+  if (!text.trim()) return;
+  const det = buildReasoningEl(false);
+  det.classList.add("done");
+  const body = det.querySelector(".reasoning-body") as HTMLElement;
+  body.textContent = text;
+  const label = det.querySelector(".reasoning-label");
+  if (label) label.textContent = seconds ? `Thought for ${seconds}s` : "Thoughts";
+  chatEl.appendChild(det);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1373,8 +1456,16 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       break;
     }
 
+    case "thinkingDelta":
+      appendReasoningDelta(msg.text);
+      break;
+
+    case "thinkingDone":
+      finishReasoning();
+      break;
+
     case "assistantDelta":
-      if (msg.text.trim()) finishReadGroup();
+      if (msg.text.trim()) { finishReasoning(); finishReadGroup(); }
       hideThinking();
       // Keep reply-space until chatEnd so the reply fills the gap without jumping
       ensureAssistantEl();
@@ -1383,10 +1474,12 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       break;
 
     case "assistantDone":
+      finishReasoning();
       finishAssistant();
       break;
 
     case "toolStart":
+      finishReasoning();
       startGroupedTool(msg.callId, msg.name, msg.args);
       break;
 
@@ -1423,6 +1516,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
         });
       }
       hideThinking();
+      finishReasoning();
       finishAssistant();
       setBusy(false);
       if (msg.error) addError(msg.error);
@@ -1437,6 +1531,7 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       flushPersist();
       currentChatId = "";
       chatEl.innerHTML = "";
+      reasoningEl = null; reasoningBuf = "";
       assistantEl = null;
       assistantBuf = "";
       emptyShown = false;

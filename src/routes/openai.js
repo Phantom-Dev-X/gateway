@@ -4,6 +4,7 @@ import { createOpenAIStreamTagger } from '../router/tagger.js';
 import { GROUP_DESCRIPTIONS } from '../config/providers.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
 import { appendGatewayLog } from '../utils/debugLog.js';
+import { createStreamExtrasRecorder, rememberCompletionExtras, restoreToolCallExtras } from '../utils/toolCallExtras.js';
 
 const router = express.Router();
 
@@ -31,9 +32,16 @@ router.post('/chat/completions', async (req, res) => {
 
   const stagePlan = body.gateway_plan_stage === true;
   const turnId = body.gateway_turn_id || req.get('x-gateway-turn-id');
-  const { gateway_plan_stage, gateway_turn_id, ...providerBody } = body;
+  // Client hints (never forwarded upstream):
+  //  gateway_preserve_prompt: the client manages its own prompt/tools; do not truncate
+  //    tool descriptions, compact the system prompt, defer tools, or inject mode notes.
+  //  gateway_reasoning: ask providers to return reasoning/thinking so the client can stream it.
+  const preservePrompt = body.gateway_preserve_prompt === true;
+  const wantReasoning = body.gateway_reasoning === true;
+  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, ...providerBody } = body;
+  if (Array.isArray(providerBody.messages)) providerBody.messages = restoreToolCallExtras(providerBody.messages);
   let savedPayload;
-  try { savedPayload = applySmartTokenSaver(providerBody, stagePlan ? { modeOverride: 'build' } : {}); }
+  try { savedPayload = applySmartTokenSaver(providerBody, { ...(stagePlan ? { modeOverride: 'build' } : {}), preservePrompt }); }
   catch (err) { return res.status(400).json({ error: { message: err.message, type: 'invalid_request_error' } }); }
 
   const result = await executeGroupChat({
@@ -41,7 +49,8 @@ router.post('/chat/completions', async (req, res) => {
     payload: savedPayload,
     stream,
     stagePlan,
-    turnId
+    turnId,
+    options: { reasoning: wantReasoning, preservePrompt }
   });
 
   if (!result.ok) {
@@ -78,6 +87,7 @@ router.post('/chat/completions', async (req, res) => {
   });
 
   if (!result.isStream) {
+    rememberCompletionExtras(result.data);
     return res.json(result.data);
   }
 
@@ -88,7 +98,14 @@ router.post('/chat/completions', async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const transformPayload = createOpenAIStreamTagger(result.group, `${result.provider.name} / ${result.candidate.modelId}`, stagePlan ? 'build' : undefined);
+  const tagPayload = createOpenAIStreamTagger(result.group, `${result.provider.name} / ${result.candidate.modelId}`, stagePlan ? 'build' : undefined);
+  const recordExtras = createStreamExtrasRecorder();
+  const transformPayload = (payloadStr) => {
+    if (payloadStr !== '[DONE]') {
+      try { recordExtras(JSON.parse(payloadStr)); } catch { /* non-JSON keep-alive */ }
+    }
+    return tagPayload(payloadStr);
+  };
   const reader = result.response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';

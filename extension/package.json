@@ -2,7 +2,7 @@
   "name": "studio-index-coder",
   "displayName": "Studio Index Coder",
   "description": "Lightweight agentic coding sidebar for your local AI Gateway (localhost:4000)",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -75,7 +75,7 @@
         "studioIndexCoder.systemPrompt": {
           "type": "string",
           "default": "",
-          "description": "Optional extra system prompt appended to the compact default"
+          "description": "Optional extra instructions appended to the built-in agent system prompt (e.g. project conventions)."
         },
         "studioIndexCoder.autoApproveShellCommands": {
           "type": "boolean",

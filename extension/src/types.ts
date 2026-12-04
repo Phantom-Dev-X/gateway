@@ -15,6 +15,8 @@ export interface ToolCall {
     name: string;
     arguments: string;
   };
+  /** Provider metadata replayed verbatim (e.g. Gemini 3 thought signatures). */
+  extra_content?: unknown;
 }
 
 export interface ChatMessage {
@@ -50,6 +52,7 @@ export interface Attachment {
 export type UiHistEntry =
   | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[] }
   | { kind: "assistant"; text: string }
+  | { kind: "thinking"; text: string; seconds?: number }
   | { kind: "error"; text: string }
   | { kind: "note"; text: string }
   | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
@@ -63,6 +66,8 @@ export type ToWebview =
   | { type: "chatStart" }
   | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean }[] }
   | { type: "assistantDelta"; text: string }
+  | { type: "thinkingDelta"; text: string }
+  | { type: "thinkingDone" }
   | { type: "assistantDone" }
   | { type: "toolStart"; callId: string; name: string; args: string }
   | { type: "toolEnd"; callId: string; name: string; ok: boolean; summary: string }

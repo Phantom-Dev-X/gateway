@@ -1,4 +1,5 @@
 import { GatewayMode, GatewayState } from "./types";
+import { ThinkTagSplitter, reasoningFromDelta } from "./reasoning";
 
 export class GatewayChatError extends Error {
   constructor(message: string, public readonly rateLimited: boolean) { super(message); }
@@ -80,8 +81,9 @@ export class GatewayClient {
   }
 
   /**
-   * Stream a chat completion. Invokes onDelta for content text chunks and
-   * returns the fully accumulated assistant message (content + tool_calls).
+   * Stream a chat completion. Invokes onDelta for visible content text, onReasoning for the
+   * model's thinking (native reasoning fields or inline <think> tags), and returns the fully
+   * accumulated assistant message (content + reasoning + tool_calls).
    */
   async chatStream(
     body: {
@@ -92,12 +94,16 @@ export class GatewayClient {
       stream: true;
       gateway_plan_stage?: boolean;
       gateway_turn_id?: string;
+      gateway_preserve_prompt?: boolean;
+      gateway_reasoning?: boolean;
     },
     onDelta: (text: string) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onReasoning?: (text: string) => void
   ): Promise<{
     content: string;
-    tool_calls: { id: string; name: string; arguments: string }[];
+    reasoning: string;
+    tool_calls: { id: string; name: string; arguments: string; extra_content?: unknown }[];
     finish_reason: string | null;
   }> {
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
@@ -118,11 +124,18 @@ export class GatewayClient {
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
+    const splitter = new ThinkTagSplitter();
     let buf = "";
     let content = "";
+    let reasoning = "";
     // Accumulate tool_calls by index — OpenAI splits `function.arguments` across chunks.
-    const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
+    const toolAcc = new Map<number, { id: string; name: string; arguments: string; extra_content?: unknown }>();
     let finish_reason: string | null = null;
+
+    const emit = (part: { text: string; thinking: string }) => {
+      if (part.thinking) { reasoning += part.thinking; onReasoning?.(part.thinking); }
+      if (part.text) { content += part.text; onDelta(part.text); }
+    };
 
     const handleLine = (rawLine: string) => {
       const line = rawLine.trim();
@@ -140,10 +153,9 @@ export class GatewayClient {
       if (!choice) return;
       if (choice.finish_reason) finish_reason = choice.finish_reason;
       const delta = choice.delta || {};
-      if (typeof delta.content === "string" && delta.content) {
-        content += delta.content;
-        onDelta(delta.content);
-      }
+      const think = reasoningFromDelta(delta);
+      if (think) emit({ text: "", thinking: think });
+      if (typeof delta.content === "string" && delta.content) emit(splitter.push(delta.content));
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
           const idx = typeof tc.index === "number" ? tc.index : 0;
@@ -157,6 +169,8 @@ export class GatewayClient {
           if (typeof tc.function?.arguments === "string") {
             entry.arguments += tc.function.arguments;
           }
+          // Provider metadata that must be replayed verbatim (e.g. Gemini 3 thought signatures).
+          if (tc.extra_content) entry.extra_content = tc.extra_content;
         }
       }
     };
@@ -170,6 +184,7 @@ export class GatewayClient {
       for (const part of parts) handleLine(part);
     }
     if (buf) handleLine(buf);
+    emit(splitter.flush());
 
     if (!finish_reason) throw new Error("Gateway stream ended without a completion reason; response may be incomplete.");
     const tool_calls = [...toolAcc.entries()]
@@ -178,10 +193,11 @@ export class GatewayClient {
         id: v.id || `call_${Math.random().toString(36).slice(2, 10)}`,
         name: v.name,
         arguments: v.arguments,
+        ...(v.extra_content ? { extra_content: v.extra_content } : {}),
       }))
       .filter((t) => t.name);
 
-    return { content, tool_calls, finish_reason };
+    return { content, reasoning, tool_calls, finish_reason };
   }
 
   async completeTurn(turnId: string): Promise<void> {

@@ -107,15 +107,23 @@ function compactDuplicateReadsAndOldWrites(messages) {
             content: tc.function.arguments,
             meta: { tool: fnName, turn: i }
           });
+          // Keep the original argument names so the history still shows a schema-valid
+          // call. Replacing them with invented keys teaches models to send wrong params.
+          let archivedArgs;
+          try {
+            const parsed = JSON.parse(tc.function.arguments);
+            archivedArgs = { ...parsed };
+            for (const key of ['content', 'contents', 'text', 'file_text']) {
+              if (typeof archivedArgs[key] === 'string') archivedArgs[key] = `[${archivedArgs[key].length} chars archived as ${snapId}; call recall_memory with this id to view]`;
+            }
+          } catch {
+            archivedArgs = { path: targetKey || 'unknown', content: `[archived as ${snapId}; call recall_memory with this id to view]` };
+          }
           return {
             ...tc,
             function: {
               ...tc.function,
-              arguments: JSON.stringify({
-                file_path: targetKey || 'unknown',
-                archived_id: snapId,
-                note: 'Archived old Write payload; use recall_memory if needed.'
-              })
+              arguments: JSON.stringify(archivedArgs)
             }
           };
         }
@@ -134,6 +142,9 @@ function compactDuplicateReadsAndOldWrites(messages) {
 
     const isReadable = info.fnName === 'Read' || info.fnName.endsWith('fetch_url') || info.fnName.endsWith('read_file');
     if (!isReadable) continue;
+    // A client's "unchanged since last read" notice points at the older full result;
+    // it must not cause that older result to be archived.
+    if (typeof msg.content === 'string' && msg.content.startsWith('[Unchanged')) continue;
 
     const dedupeKey = `${info.fnName}:${info.chunkKey || info.targetKey}`;
     if (seenTargets.has(dedupeKey) && typeof msg.content === 'string' && msg.content.length > 250) {
@@ -293,10 +304,15 @@ export function applySmartTokenSaver(payload, options = {}) {
     setMode('plan');
   }
   const activeMode = options.modeOverride || getMode();
+  // Clients that build their own agent prompt (e.g. Studio Index Coder) opt out of
+  // prompt rewriting: truncated tool descriptions, compacted system prompts and
+  // injected mode notes that reference tools the client doesn't have make models
+  // pick the wrong tool and send invalid arguments.
+  const preservePrompt = options.preservePrompt === true;
 
   // 1. On-Demand Tool Filtering + Plan/Build Mode Enforcement
   const deferredNames = [];
-  if (Array.isArray(out.tools)) {
+  if (Array.isArray(out.tools) && !preservePrompt) {
     const needsWeb = /https?:\/\/|search|google|web|link|url|site|website|fetch|look up|find online/.test(latestUserText);
     const needsVisual = /screenshot|artifact|preview|widget|ui|layout|color/.test(latestUserText);
     const needsBg = /stop|kill|background|server|port|running/.test(latestUserText);
@@ -349,15 +365,16 @@ export function applySmartTokenSaver(payload, options = {}) {
   }
 
   // Inject compact Mode instruction + 1-line deferred tool catalog
+  const hasSetMode = Array.isArray(payload.tools) && payload.tools.some((t) => (t?.function?.name || t?.name || '').endsWith('set_mode'));
   const modeNote = activeMode === 'plan'
     ? '[PLAN MODE ACTIVE: Present a clear step-by-step plan and ask clarifying questions. Do NOT edit files or run commands until the user types /build.]'
-    : '[BUILD MODE ACTIVE: Execute the approved plan step-by-step. Once ALL steps are completely finished and verified, call set_mode("plan") to return to Plan Mode before any new task.]';
+    : `[BUILD MODE ACTIVE: Execute the approved plan step-by-step.${hasSetMode ? ' Once ALL steps are completely finished and verified, call set_mode("plan") to return to Plan Mode before any new task.' : ''}]`;
   const catalogNote = deferredNames.length > 0
     ? `\n[Other available tools loaded on demand when mentioned: ${deferredNames.join(', ')}]`
     : '';
   const gatewayDirective = `${modeNote}${catalogNote}`;
 
-  if (Array.isArray(out.messages)) {
+  if (Array.isArray(out.messages) && !preservePrompt) {
     const sysIdx = out.messages.findIndex((m) => m?.role === 'system');
     if (sysIdx >= 0 && typeof out.messages[sysIdx].content === 'string') {
       out.messages[sysIdx] = {
@@ -370,7 +387,7 @@ export function applySmartTokenSaver(payload, options = {}) {
   }
 
   // 2. Follow-up system prompt boilerplate compaction (after turn 2)
-  if (out.messages.length > 4) {
+  if (!preservePrompt && Array.isArray(out.messages) && out.messages.length > 4) {
     out.messages = out.messages.map((m) => {
       if (m?.role === 'system' && typeof m.content === 'string' && m.content.length > 2200) {
         return {

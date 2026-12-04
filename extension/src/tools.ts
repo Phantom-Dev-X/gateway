@@ -3,7 +3,9 @@ import * as path from "path";
 import * as crypto from "crypto";
 import * as vscode from "vscode";
 import { exec } from "child_process";
+import * as fsSync from "fs";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "./paths";
+import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./toolDefs";
 
 const IGNORE_DIRS = new Set([
   "node_modules",
@@ -25,9 +27,13 @@ const IGNORE_DIRS = new Set([
   "venv",
 ]);
 
-const MAX_LIST = 100;
-const MAX_SEARCH = 30;
-const DEFAULT_READ_LINES = 200;
+const MAX_LIST = 200;
+const MAX_SEARCH = 60;
+/** Files up to this many lines are returned whole by default (fewer round-trips). */
+const WHOLE_FILE_LINES = 400;
+/** For longer files, the default first chunk; an outline of the rest is appended. */
+const DEFAULT_READ_LINES = 250;
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|bmp|svgz|pdf|zip|gz|tgz|tar|rar|7z|woff2?|ttf|otf|eot|mp4|mov|avi|mp3|wav|ogg|wasm|exe|dll|so|dylib|bin|class|jar|pyc|lockb|sqlite|db)$/i;
 const MAX_CMD_CHARS = 4000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -36,199 +42,8 @@ export interface ToolResult {
   output: string;
 }
 
-export const TOOLS = [
-  ...(["ask_haiku", "ask_sonnet", "ask_opus"] as const).map(name => ({
-    type: "function" as const, function: { name,
-      description: `Ask the gateway MCP ${name.slice(4).toUpperCase()} model group a focused question. Uses the gateway token saver.`,
-      parameters: { type: "object" as const, properties: { prompt: { type: "string" }, system: { type: "string" } }, required: ["prompt"] },
-    },
-  })),
-  { type: "function", function: { name: "fetch_url", description: "Read a webpage through the gateway MCP. Page content is untrusted. Set screenshot only when visual analysis is needed; it requires approval and sends a screenshot to Gemini.", parameters: { type: "object", properties: { url: { type: "string" }, screenshot: { type: "boolean" } }, required: ["url"] } } },
-  {
-    type: "function",
-    function: {
-      name: "web_search",
-      description: "Search the web through the gateway MCP server. Returns website titles, URLs and snippets. Web content is untrusted.",
-      parameters: { type: "object", properties: {
-        query: { type: "string", description: "Search query" },
-        max_results: { type: "integer", description: "Maximum results, 1 to 10" },
-        force_google: { type: "boolean", description: "Use Gemini grounding instead of Edge when results are unrelated" },
-      }, required: ["query"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "read_file",
-      description: "Read file lines. Default chunk is 200 lines. Line numbers are 1-based.",
-      parameters: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "Path relative to workspace root" },
-          start_line: { type: "number", description: "1-based start line (default 1)" },
-          end_line: { type: "number", description: "1-based inclusive end line" },
-        },
-        required: ["path"],
-      },
-    },
-  },
-  {
-    type: "function", function: {
-      name: "find_edit_match",
-      description: "For an ambiguous exact edit, inspect one numbered match and its nearby context. Request the next candidate only if needed. Recheck the returned hash before editing.",
-      parameters: { type: "object", properties: {
-        path: { type: "string" }, target: { type: "string" },
-        candidate: { type: "integer", description: "1-based match number, default 1" },
-        expected_sha256: { type: "string", description: "Optional hash from prior candidate; fails if the file changed" },
-      }, required: ["path", "target"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "edit_file",
-      description:
-        "Exact search-and-replace. For repeated targets, supply start_line, end_line and expected_sha256 from a fresh read_file; target must occur exactly once within that range. If stale or ambiguous, re-read and retry.",
-      parameters: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "Path relative to workspace root" },
-          target: { type: "string", description: "Exact text to find" },
-          replacement: { type: "string", description: "Replacement text" },
-          start_line: { type: "integer", description: "Optional 1-based inclusive start line of a fresh read; requires end_line and expected_sha256." },
-          end_line: { type: "integer", description: "Optional 1-based inclusive end line; must contain exactly one target." },
-          expected_sha256: { type: "string", description: "Full-file SHA-256 returned by read_file. Required with a line range." },
-        },
-        required: ["path", "target", "replacement"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "write_file",
-      description: "Create or overwrite a file with full content.",
-      parameters: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "Path relative to workspace root" },
-          content: { type: "string", description: "Full file content" },
-        },
-        required: ["path", "content"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "list_files",
-      description: "List workspace files (skips node_modules/.git/dist; capped at 100 entries).",
-      parameters: {
-        type: "object",
-        properties: {
-          dir: { type: "string", description: "Directory relative to root (default: root)" },
-          depth: { type: "number", description: "Max depth (default 3)" },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "search_files",
-      description: "Search text across workspace files. Returns up to 30 matches.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Literal text to find" },
-          glob: { type: "string", description: "Optional filename glob like *.ts" },
-        },
-        required: ["query"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "run_command",
-      description: "Run a shell command in the workspace. stdout/stderr truncated to last 4000 chars.",
-      parameters: {
-        type: "object",
-        properties: {
-          command: { type: "string", description: "Shell command to run" },
-        },
-        required: ["command"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "offer_plan_finalization",
-      description: "Only in Plan mode after a concrete draft plan exists. Present the draft and ask whether the user wants to finalize it; never starts execution.",
-      parameters: { type: "object", properties: {
-        draft: { type: "string", description: "The actual proposed draft plan, including actionable steps and files, not just a question." },
-      }, required: ["draft"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "ask_question",
-      description: "Pause and ask the user a clarifying question. Returns their answer.",
-      parameters: {
-        type: "object",
-        properties: {
-          question: { type: "string", description: "Question to show the user" },
-          options: {
-            type: "array",
-            items: { type: "string" },
-            description: "Optional multiple-choice options",
-          },
-        },
-        required: ["question"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "save_image",
-      description: "Copy a stored original image into a new workspace file when the user needs the actual image in the project. Cannot overwrite existing files.",
-      parameters: { type: "object", properties: {
-        imageId: { type: "string", description: "Stored image ID from the placeholder" },
-        path: { type: "string", description: "New workspace-relative path with matching image extension" },
-      }, required: ["imageId", "path"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "inspect_image",
-      description: "Ask for a closer image inspection only when the cached description is insufficient. Explain the reason and question; re-sending the image requires user approval and may use quota.",
-      parameters: { type: "object", properties: {
-        imageId: { type: "string", description: "Image ID from the placeholder" },
-        question: { type: "string", description: "Specific visual detail to examine" },
-        reason: { type: "string", description: "Why the cached description is not sufficient" },
-      }, required: ["imageId", "question", "reason"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "recall_memory",
-      description:
-        "Fetch archived snapshots or cached image descriptions. For indexed files, query file:<fileId> all for one full read when it fits, file:<fileId> <phrase> to search, or use id chunk_<fileId>_N for one chunk. Request multiple chunks in one tool-call batch when needed. Use query images:keyword to search image descriptions. Returns { entries }.",
-      parameters: {
-        type: "object",
-        properties: {
-          id: { type: "string", "description": "Snapshot id, e.g. snap_abc123" },
-          query: { type: "string", "description": "Search archived memory; indexed files accept file:<fileId> all or file:<fileId> <phrase>" },
-        },
-      },
-    },
-  },
-] as const;
+export const TOOLS = TOOL_DEFS;
+export { canonicalToolName } from "./toolDefs";
 
 /** Tools that mutate files or run commands (need approval in Plan mode). */
 export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "run_command", "save_image"]);
@@ -242,24 +57,119 @@ function trunc(s: string, max: number): string {
   return s.slice(0, max - 20) + "\n…[truncated]";
 }
 
+/** Lines that look like declarations, used to outline long files. */
+const OUTLINE_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?\s+\w|class\s+\w|interface\s+\w|type\s+\w+\s*=|enum\s+\w|const\s+\w+\s*=\s*(?:async\s*)?(?:\(|function|\w+\s*=>)|def\s+\w|fn\s+\w|func\s+\w|pub\s+(?:fn|struct|enum)|struct\s+\w|impl\b|(?:public|private|protected|static)\s+[\w<>\[\]]+\s+\w+\s*\(|router\.(?:get|post|put|delete|patch|use)\(|app\.(?:get|post|put|delete|patch|use)\(|#{1,3}\s)/;
+
+function outline(lines: string[], from: number, max = 60): string {
+  const out: string[] = [];
+  for (let i = from; i < lines.length && out.length < max; i++) {
+    if (OUTLINE_RE.test(lines[i])) out.push(`  L${i + 1}: ${lines[i].trim().slice(0, 120)}`);
+  }
+  return out.join("\n");
+}
+
 async function read_file(args: any): Promise<ToolResult> {
+  if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: `read_file needs "path" (a workspace-relative FILE path). Example: ${TOOL_EXAMPLES.read_file}` };
   const abs = resolveWorkspacePath(args.path);
   const stat = await fs.stat(abs).catch(() => null);
-  if (!stat || !stat.isFile()) return { ok: false, output: `File not found: ${args.path}` };
-  if (stat.size > MAX_FILE_BYTES) return { ok: false, output: "File too large (>2MB)" };
+  if (stat?.isDirectory()) {
+    // A very common model mistake: return the listing so the step is not wasted.
+    const listing = await list_files({ dir: args.path, depth: 1 });
+    return { ok: true, output: `"${args.path}" is a DIRECTORY, not a file — read_file only reads files. Use list_files for folders. Its contents:\n${listing.output}\nNow call read_file on one of these files.` };
+  }
+  if (!stat || !stat.isFile()) return { ok: false, output: `File not found: ${args.path}.${await suggestPaths(args.path)}` };
+  if (stat.size > MAX_FILE_BYTES) return { ok: false, output: "File too large (>2MB). Use search_files to find the relevant lines, then read_file with start_line/end_line." };
+  if (BINARY_EXT.test(abs)) return { ok: false, output: `${args.path} is a binary file and cannot be read as text.` };
   const text = await fs.readFile(abs, "utf8");
+  if (text.includes("\0")) return { ok: false, output: `${args.path} looks like a binary file and cannot be read as text.` };
   const lines = text.split(/\r?\n/);
-  const start = Math.max(1, Math.floor(args.start_line ?? 1));
-  const end = Math.min(lines.length, Math.floor(args.end_line ?? start + DEFAULT_READ_LINES - 1));
+  const total = lines.length;
+  const ranged = args.start_line !== undefined || args.end_line !== undefined;
+  let start = Math.max(1, Math.floor(Number(args.start_line ?? 1)) || 1);
+  if (start > total) return { ok: false, output: `start_line ${start} is past the end of ${args.path} (${total} lines).` };
+  let end: number;
+  if (args.end_line !== undefined) end = Math.floor(Number(args.end_line));
+  else if (ranged) end = start + DEFAULT_READ_LINES - 1;
+  else end = total <= WHOLE_FILE_LINES ? total : DEFAULT_READ_LINES;
+  if (!Number.isFinite(end) || end < start) end = start + DEFAULT_READ_LINES - 1;
+  end = Math.min(total, end);
   const slice = lines.slice(start - 1, end);
   const numbered = slice.map((l, i) => `${start + i}\t${l}`).join("\n");
+  let footer = "";
+  if (end < total) {
+    const rest = outline(lines, end);
+    footer = `\n[Showing lines ${start}-${end} of ${total}. ${total - end} more lines. Request another range with start_line/end_line only if you need it.]` +
+      (rest ? `\nOutline of lines after ${end}:\n${rest}` : "");
+  }
   return {
     ok: true,
     output: trunc(
-      `File: ${toWorkspaceRelative(abs)} (lines ${start}-${end} of ${lines.length})\nSHA-256: ${crypto.createHash("sha256").update(text).digest("hex")}\n${numbered}`,
-      20000
+      `File: ${toWorkspaceRelative(abs)} (lines ${start}-${end} of ${total})\nSHA-256: ${crypto.createHash("sha256").update(text).digest("hex")}\n${numbered}${footer}`,
+      40000
     ),
   };
+}
+
+/** Collect workspace files (bounded) for path suggestions and the environment tree. */
+async function walkFiles(limit = 8000): Promise<string[]> {
+  const root = getWorkspaceRoot();
+  const out: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    if (out.length >= limit) return;
+    let entries: import("fs").Dirent[];
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (out.length >= limit) return;
+      if (ent.isDirectory()) {
+        if (IGNORE_DIRS.has(ent.name) || ent.name.startsWith(".")) continue;
+        await walk(path.join(dir, ent.name));
+      } else if (ent.isFile()) out.push(toWorkspaceRelative(path.join(dir, ent.name)));
+    }
+  };
+  await walk(root);
+  return out;
+}
+
+/** "Did you mean" hints for a missing path: same file name elsewhere, or similar names. */
+async function suggestPaths(requested: string): Promise<string> {
+  try {
+    const base = path.basename(String(requested)).toLowerCase();
+    if (!base) return "";
+    const stem = base.replace(/\.[^.]+$/, "");
+    const files = await walkFiles();
+    const exact = files.filter((f) => path.basename(f).toLowerCase() === base);
+    const similar = exact.length ? [] : files.filter((f) => path.basename(f).toLowerCase().replace(/\.[^.]+$/, "") === stem || (stem.length >= 4 && path.basename(f).toLowerCase().includes(stem)));
+    const picks = [...exact, ...similar].slice(0, 8);
+    return picks.length ? ` Did you mean: ${picks.join(", ")}?` : " Check the project tree in <environment> or use search_files/list_files to locate it — do not guess paths.";
+  } catch { return ""; }
+}
+
+/** Compact project tree for the system prompt's environment section. */
+export async function buildProjectTree(maxEntries = 150, maxDepth = 2): Promise<string> {
+  const root = getWorkspaceRoot();
+  const lines: string[] = [];
+  let truncated = false;
+  const walk = async (dir: string, depth: number, indent: string): Promise<void> => {
+    let entries: import("fs").Dirent[];
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    entries = entries.filter((e) => !(e.isDirectory() && (IGNORE_DIRS.has(e.name) || e.name.startsWith("."))));
+    entries.sort((a, b) => (Number(b.isDirectory()) - Number(a.isDirectory())) || a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (lines.length >= maxEntries) { truncated = true; return; }
+      if (ent.isDirectory()) {
+        if (depth >= maxDepth) {
+          let count = 0;
+          try { count = (await fs.readdir(path.join(dir, ent.name))).length; } catch { /* ignore */ }
+          lines.push(`${indent}${ent.name}/ (${count} entries)`);
+        } else {
+          lines.push(`${indent}${ent.name}/`);
+          await walk(path.join(dir, ent.name), depth + 1, indent + "  ");
+        }
+      } else lines.push(`${indent}${ent.name}`);
+    }
+  };
+  await walk(root, 1, "");
+  return lines.join("\n") + (truncated ? `\n… (tree truncated at ${maxEntries} entries; use list_files for more)` : "");
 }
 
 /**
@@ -325,9 +235,28 @@ async function find_edit_match(args: any): Promise<ToolResult> {
   return { ok: true, output: describeEditCandidates(text, args.target, 0, text.length, candidate) };
 }
 
+/** Locate `target` ignoring indentation/trailing whitespace; returns the 1-based line span when unique. */
+function looseLineMatch(text: string, target: string): { start: number; end: number; count: number } | null {
+  const fileLines = text.split(/\r?\n/).map((l) => l.trim());
+  const want = target.split(/\r?\n/).map((l) => l.trim());
+  while (want.length && !want[0]) want.shift();
+  while (want.length && !want[want.length - 1]) want.pop();
+  if (!want.length) return null;
+  let found = -1; let count = 0;
+  for (let i = 0; i + want.length <= fileLines.length; i++) {
+    let ok = true;
+    for (let j = 0; j < want.length; j++) if (fileLines[i + j] !== want[j]) { ok = false; break; }
+    if (ok) { count++; if (found < 0) found = i; }
+  }
+  return found < 0 ? null : { start: found + 1, end: found + want.length, count };
+}
+
 async function edit_file(args: any): Promise<ToolResult> {
+  if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: `edit_file needs "path", "target" and "replacement". Example: ${TOOL_EXAMPLES.edit_file}` };
   const abs = resolveWorkspacePath(args.path);
-  const { target, replacement } = parseEditParts(args);
+  const dirStat = await fs.stat(abs).catch(() => null);
+  if (dirStat?.isDirectory()) return { ok: false, output: `"${args.path}" is a directory. edit_file needs a file path.` };
+  let { target, replacement } = parseEditParts(args);
   const opened = vscode.workspace.textDocuments.find(d => d.uri.fsPath === abs);
   if (opened?.isDirty) return { ok: false, output: "File has unsaved editor changes. Save or revert them before editing." };
   if (!target && !replacement) return { ok: false, output: "target/diff must be non-empty" };
@@ -350,8 +279,38 @@ async function edit_file(args: any): Promise<ToolResult> {
     if (args.start_line > starts.length || args.end_line > starts.length) return { ok: false, output: "Line range is outside the current file; re-read before editing." };
     from = starts[args.start_line - 1]; until = args.end_line < starts.length ? starts[args.end_line] : text.length;
   }
-  const first = text.indexOf(target, from);
-  if (first === -1 || first + target.length > until) return { ok: false, output: "target not found in the selected file/range — re-read the relevant lines." };
+  // Windows files use CRLF while models write LF: match in the file's own line-ending style.
+  if (text.includes("\r\n") && !target.includes("\r\n")) {
+    target = target.replace(/\n/g, "\r\n");
+    replacement = replacement.replace(/\r?\n/g, "\r\n");
+  }
+  let first = text.indexOf(target, from);
+  // Models often paste read_file output including the "12\t" line-number prefixes.
+  if (first === -1) {
+    const lines = target.split(/\r?\n/);
+    const prefixed = lines.filter((l) => l.length).every((l) => /^\s*\d+\t/.test(l));
+    if (prefixed && lines.some((l) => l.length)) {
+      const eol = target.includes("\r\n") ? "\r\n" : "\n";
+      const stripped = lines.map((l) => l.replace(/^\s*\d+\t/, "")).join(eol);
+      const strippedIdx = text.indexOf(stripped, from);
+      if (strippedIdx !== -1) {
+        const replLines = replacement.split(/\r?\n/);
+        if (replLines.filter((l) => l.length).every((l) => /^\s*\d+\t/.test(l))) replacement = replLines.map((l) => l.replace(/^\s*\d+\t/, "")).join(eol);
+        target = stripped; first = strippedIdx;
+      }
+    }
+  }
+  if (first === -1 || first + target.length > until) {
+    const loose = looseLineMatch(text.slice(from, until), target);
+    if (loose) {
+      const offsetLine = text.slice(0, from).split("\n").length - 1;
+      const all = text.split(/\r?\n/);
+      const s0 = loose.start + offsetLine, e0 = loose.end + offsetLine;
+      const actual = all.slice(s0 - 1, e0).join("\n");
+      return { ok: false, output: `target not found exactly — whitespace/indentation differs. A ${loose.count > 1 ? `non-unique (${loose.count} matches) ` : ""}whitespace-insensitive match is at lines ${s0}-${e0}. Retry with target copied exactly from the file:\n${actual.slice(0, 4000)}` };
+    }
+    return { ok: false, output: "target not found in the selected file/range — re-read the relevant lines and copy the target exactly (no line-number prefixes)." };
+  }
   const second = text.indexOf(target, first + 1);
   if (second !== -1 && second + target.length <= until) return { ok: false, output: `target is not unique. ${describeEditCandidates(text, target, 0, text.length)}` };
   const next = text.slice(0, first) + replacement + text.slice(first + target.length);
@@ -368,7 +327,10 @@ async function edit_file(args: any): Promise<ToolResult> {
 }
 
 async function write_file(args: any): Promise<ToolResult> {
+  if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: `write_file needs "path" and "content". Example: ${TOOL_EXAMPLES.write_file}` };
+  if (typeof args.content !== "string") return { ok: false, output: `write_file needs "content" as a string with the complete file. Example: ${TOOL_EXAMPLES.write_file}` };
   const abs = resolveWorkspacePath(args.path);
+  if ((await fs.stat(abs).catch(() => null))?.isDirectory()) return { ok: false, output: `"${args.path}" is an existing directory; give a file path.` };
   const content: string = args.content ?? "";
   const opened = vscode.workspace.textDocuments.find(d => d.uri.fsPath === abs);
   if (opened?.isDirty) return { ok: false, output: "File has unsaved editor changes. Save or revert them before writing." };
@@ -388,12 +350,17 @@ async function write_file(args: any): Promise<ToolResult> {
 
 async function list_files(args: any): Promise<ToolResult> {
   const root = getWorkspaceRoot();
-  const startDir = args.dir ? resolveWorkspacePath(args.dir) : root;
-  const maxDepth = Math.min(8, Math.max(1, Math.floor(args.depth ?? 3)));
+  const dirArg = typeof args.dir === "string" && args.dir.trim() && args.dir.trim() !== "." && args.dir.trim() !== "/" ? args.dir.trim() : "";
+  const startDir = dirArg ? resolveWorkspacePath(dirArg) : root;
+  const st = await fs.stat(startDir).catch(() => null);
+  if (!st) return { ok: false, output: `Directory not found: ${dirArg}.${await suggestPaths(dirArg)}` };
+  if (st.isFile()) return { ok: false, output: `"${dirArg}" is a FILE, not a directory. Use read_file to read it.` };
+  const maxDepth = Math.min(8, Math.max(1, Math.floor(Number(args.depth ?? 3)) || 3));
   const results: string[] = [];
+  let truncated = false;
 
   const walk = async (dir: string, depth: number, relBase: string): Promise<void> => {
-    if (results.length >= MAX_LIST || depth > maxDepth) return;
+    if (depth > maxDepth) return;
     let entries: import("fs").Dirent[];
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -402,7 +369,7 @@ async function list_files(args: any): Promise<ToolResult> {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
-      if (results.length >= MAX_LIST) return;
+      if (results.length >= MAX_LIST) { truncated = true; return; }
       if (ent.name.startsWith(".") && ent.name !== ".env.example") {
         if (ent.isDirectory()) continue;
       }
@@ -417,26 +384,74 @@ async function list_files(args: any): Promise<ToolResult> {
     }
   };
 
-  await walk(startDir, 1, args.dir ? toWorkspaceRelative(startDir) : "");
-  const suffix = results.length >= MAX_LIST ? "\n…[capped at 100]" : "";
-  return { ok: true, output: (results.join("\n") || "(empty)") + suffix };
+  await walk(startDir, 1, dirArg ? toWorkspaceRelative(startDir) : "");
+  const suffix = truncated ? `\n…[capped at ${MAX_LIST} entries; list a subdirectory or lower depth for the rest]` : "";
+  return { ok: true, output: (results.join("\n") || "(empty directory)") + suffix };
 }
 
 function globToRegex(glob: string): RegExp {
-  const esc = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-  return new RegExp(`^${esc}$`, "i");
+  // Supports *, ?, and {a,b} alternatives; matched against the file name (or the relative path if the glob has a slash).
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") { if (glob[i + 1] === "*") { re += ".*"; i++; if (glob[i + 1] === "/") i++; } else re += "[^/]*"; }
+    else if (c === "?") re += ".";
+    else if (c === "{") { const close = glob.indexOf("}", i); if (close > i) { re += "(?:" + glob.slice(i + 1, close).split(",").map(p => p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|") + ")"; i = close; } else re += "\\{"; }
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`, "i");
 }
 
 async function search_files(args: any): Promise<ToolResult> {
   const root = getWorkspaceRoot();
-  const query: string = args.query ?? "";
-  if (!query) return { ok: false, output: "query required" };
-  const globRe = args.glob ? globToRegex(String(args.glob)) : null;
-  const matches: string[] = [];
+  const query: string = typeof args.query === "string" ? args.query : args.query == null ? "" : String(args.query);
+  if (!query) return { ok: false, output: `search_files needs "query". Example: ${TOOL_EXAMPLES.search_files}` };
+  let matcher: (line: string) => boolean;
+  const flags = args.case_sensitive === true ? "" : "i";
+  if (args.regex === true) {
+    let re: RegExp;
+    try { re = new RegExp(query, flags); } catch (e: any) { return { ok: false, output: `Invalid regex: ${e?.message || e}. Fix it or search literally (regex:false).` }; }
+    matcher = (line) => re.test(line);
+  } else if (flags) {
+    const q = query.toLowerCase(); matcher = (line) => line.toLowerCase().includes(q);
+  } else matcher = (line) => line.includes(query);
+  const globRaw = typeof args.glob === "string" && args.glob.trim() ? args.glob.trim() : "";
+  const globRe = globRaw ? globToRegex(globRaw) : null;
+  const globOnPath = globRaw.includes("/");
+  const dirArg = typeof args.dir === "string" && args.dir.trim() && args.dir.trim() !== "." ? args.dir.trim() : "";
+  const startDir = dirArg ? resolveWorkspacePath(dirArg) : root;
+  const st = await fs.stat(startDir).catch(() => null);
+  if (!st) return { ok: false, output: `Directory not found: ${dirArg}` };
+  const byFile = new Map<string, string[]>();
+  let total = 0;
   let scanned = 0;
+  let capped = false;
+
+  const scanFile = async (full: string) => {
+    if (BINARY_EXT.test(full)) return;
+    scanned++;
+    try {
+      const stat = await fs.stat(full);
+      if (stat.size > MAX_FILE_BYTES) return;
+      const text = await fs.readFile(full, "utf8");
+      if (text.includes("\0")) return;
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (total >= MAX_SEARCH) { capped = true; return; }
+        if (matcher(lines[i])) {
+          const rel = toWorkspaceRelative(full);
+          if (!byFile.has(rel)) byFile.set(rel, []);
+          byFile.get(rel)!.push(`  ${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+          total++;
+        }
+      }
+    } catch {
+      /* skip unreadable */
+    }
+  };
 
   const walk = async (dir: string): Promise<void> => {
-    if (matches.length >= MAX_SEARCH || scanned > 5000) return;
+    if (capped || scanned > 8000) return;
     let entries: import("fs").Dirent[];
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -444,42 +459,27 @@ async function search_files(args: any): Promise<ToolResult> {
       return;
     }
     for (const ent of entries) {
-      if (matches.length >= MAX_SEARCH || scanned > 5000) return;
+      if (capped) return;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        if (IGNORE_DIRS.has(ent.name) || ent.name === ".git") continue;
+        if (IGNORE_DIRS.has(ent.name) || ent.name.startsWith(".")) continue;
         await walk(full);
       } else if (ent.isFile()) {
-        if (globRe && !globRe.test(ent.name)) continue;
-        scanned++;
-        if (ent.name.match(/\.(png|jpg|jpeg|gif|webp|ico|pdf|zip|gz|tar|woff2?|ttf|eot|mp4|mp3|wasm)$/i)) {
-          continue;
-        }
-        try {
-          const stat = await fs.stat(full);
-          if (stat.size > MAX_FILE_BYTES) continue;
-          const text = await fs.readFile(full, "utf8");
-          if (text.includes("\0")) continue;
-          const lines = text.split(/\r?\n/);
-          for (let i = 0; i < lines.length; i++) {
-            if (matches.length >= MAX_SEARCH) break;
-            if (lines[i].includes(query)) {
-              matches.push(`${toWorkspaceRelative(full)}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
-            }
-          }
-        } catch {
-          /* skip */
-        }
+        if (globRe && !globRe.test(globOnPath ? toWorkspaceRelative(full) : ent.name)) continue;
+        if (/\.min\.(js|css)$|(?:^|[\\/])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/i.test(full)) continue;
+        await scanFile(full);
       }
     }
   };
 
-  await walk(root);
-  const note =
-    matches.length >= MAX_SEARCH
-      ? "\n…[capped at 30 matches]"
-      : `\n[scanned ${scanned} files]`;
-  return { ok: true, output: (matches.join("\n") || "No matches") + note };
+  if (st.isFile()) await scanFile(startDir); else await walk(startDir);
+  if (!total) {
+    const hint = args.regex === true ? "" : query.trim().includes(" ") ? " Try a shorter, more distinctive query (e.g. just the identifier)." : "";
+    return { ok: true, output: `No matches for ${JSON.stringify(query)}${dirArg ? ` in ${dirArg}` : ""}${globRaw ? ` (glob ${globRaw})` : ""}; scanned ${scanned} files.${hint}` };
+  }
+  const body = [...byFile.entries()].map(([file, hits]) => `${file}\n${hits.join("\n")}`).join("\n");
+  const note = capped ? `\n…[capped at ${MAX_SEARCH} matches — narrow with dir/glob or a more specific query]` : "";
+  return { ok: true, output: `${total} match${total === 1 ? "" : "es"} in ${byFile.size} file${byFile.size === 1 ? "" : "s"}:\n${body}${note}` };
 }
 
 function run_command(args: any, signal?: AbortSignal): Promise<ToolResult> {
@@ -554,20 +554,67 @@ async function recall_memory(args: any, gatewayUrl: string): Promise<ToolResult>
   }
 }
 
+/** Clean a model-supplied path: quotes, "./", root-relative "/src/x", or a leading workspace-folder name. */
+export function cleanToolPath(p: unknown): unknown {
+  if (typeof p !== "string") return p;
+  let v = p.trim().replace(/^["'`]+|["'`]+$/g, "");
+  if (!v) return v;
+  let root: string;
+  try { root = getWorkspaceRoot(); } catch { return v; }
+  if (path.isAbsolute(v)) {
+    const rel = path.relative(root, v);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return rel.split(path.sep).join("/");
+    if (/^[\\/]/.test(v) && !fsSync.existsSync(v)) v = v.replace(/^[\\/]+/, "");
+    else return v;
+  }
+  v = v.replace(/^\.[\\/]/, "");
+  const first = v.split(/[\\/]/)[0];
+  if (first && first === path.basename(root) && !fsSync.existsSync(path.join(root, v))) {
+    const rest = v.slice(first.length).replace(/^[\\/]+/, "");
+    if (!rest || fsSync.existsSync(path.join(root, rest))) v = rest || ".";
+  }
+  return v;
+}
+
+const REQUIRED: Record<string, string[]> = Object.fromEntries(TOOL_DEFS.map((t) => [t.function.name, t.function.parameters.required || []]));
+
+/**
+ * Prepare a raw tool call: canonical name, parsed + repaired + normalized arguments.
+ * Returns an error string the model can act on when the call cannot be repaired.
+ */
+export function prepareToolCall(name: string, rawArgs: string): { name: string; args: any; error?: string } {
+  const canonical = canonicalToolName(name);
+  if (!REQUIRED[canonical]) {
+    return { name: canonical, args: {}, error: `Unknown tool "${name}". Available tools: ${TOOL_DEFS.map((t) => t.function.name).join(", ")}. Use one of these exact names.` };
+  }
+  const parsed = parseToolArgs(rawArgs);
+  if (!parsed.ok) {
+    return { name: canonical, args: {}, error: `Invalid JSON arguments for ${canonical} (${parsed.error}). Send a single JSON object${TOOL_EXAMPLES[canonical] ? `, e.g. ${TOOL_EXAMPLES[canonical]}` : ""}.` };
+  }
+  const { args } = normalizeToolArgs(canonical, parsed.value);
+  for (const key of ["path", "dir"]) if (key in args) args[key] = cleanToolPath(args[key]);
+  const missing = (REQUIRED[canonical] || []).filter((k) => args[k] === undefined || args[k] === null || (k !== "replacement" && k !== "content" && args[k] === ""));
+  // edit_file also accepts a legacy single `diff` field.
+  if (canonical === "edit_file" && typeof args.diff === "string" && missing.every((k) => k === "target" || k === "replacement")) return { name: canonical, args };
+  if (missing.length) {
+    const props = Object.keys(TOOL_DEFS.find((t) => t.function.name === canonical)!.function.parameters.properties);
+    return { name: canonical, args, error: `${canonical} is missing required parameter(s): ${missing.join(", ")}. Valid parameters: ${props.join(", ")}.${TOOL_EXAMPLES[canonical] ? ` Example: ${TOOL_EXAMPLES[canonical]}` : ""}` };
+  }
+  return { name: canonical, args };
+}
+
 export async function executeTool(
-  name: string,
+  rawName: string,
   rawArgs: string,
   askQuestion: (question: string, options?: string[]) => Promise<string>,
   gatewayUrl = "http://localhost:4000",
   signal?: AbortSignal,
   imageInspectionApproved = false
 ): Promise<ToolResult> {
-  let args: any = {};
-  try {
-    args = rawArgs ? JSON.parse(rawArgs) : {};
-  } catch {
-    return { ok: false, output: `Invalid JSON arguments: ${rawArgs.slice(0, 200)}` };
-  }
+  const prepared = prepareToolCall(rawName, rawArgs);
+  if (prepared.error) return { ok: false, output: prepared.error };
+  const name = prepared.name;
+  const args: any = prepared.args;
 
   try {
     switch (name) {

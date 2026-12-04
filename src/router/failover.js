@@ -142,11 +142,11 @@ export function classifyProviderFailure(status, error) {
   return { scope: 'request', kind: 'request' };
 }
 
-function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream }) {
+function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream, options = {} }) {
   if (provider.adapter === 'gemini') {
-    return callGemini({ provider, apiKey, modelId, payload, stream });
+    return callGemini({ provider, apiKey, modelId, payload, stream, options });
   }
-  return callOpenAICompat({ provider, apiKey, accountId, modelId, payload, stream });
+  return callOpenAICompat({ provider, apiKey, accountId, modelId, payload, stream, options });
 }
 
 const STAGE_FALLBACK_GROUPS = {
@@ -172,7 +172,7 @@ function buildStagePlanCandidates(group, groups) {
 
 /** Staged requests may cross tiers. Ordinary requests stay within their selected group
  * and do not enter the dedicated Groq planning route. */
-export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false, turnId }) {
+export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false, turnId, options = {} }) {
   const group = resolveModelGroup(requestedModel);
   const turnState = getTurnState(turnId);
   if (turnState && turnState.modelRequestCount >= MAX_TURN_MODEL_REQUESTS) {
@@ -283,7 +283,8 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         accountId: keyRecord.accountId,
         modelId: candidate.modelId,
         payload: modelPayload,
-        stream
+        stream,
+        options
       });
 
       if (result.ok) {

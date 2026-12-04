@@ -145,7 +145,12 @@ test('image attachments become placeholders instead of raw image data in model c
   assert.match(sent.messages.find(m => m.role === "user").content, new RegExp(imageId));
   assert.ok(!JSON.stringify(sent.messages).includes(raw));
   assert.ok(sent.tools.some(t => t.function.name === 'inspect_image'));
-  assert.ok(sent.tools.some(t => t.function.name === 'save_image'));
+  // Plan mode is read-only, so file-writing tools are not offered at all (they would be blocked anyway).
+  assert.ok(!sent.tools.some(t => t.function.name === 'save_image'));
+  assert.ok(!sent.tools.some(t => ['write_file', 'edit_file', 'run_command'].includes(t.function.name)));
+  // The extension manages its own prompt and asks for streamed reasoning.
+  assert.equal(sent.gateway_preserve_prompt, true);
+  assert.equal(sent.gateway_reasoning, true);
 });
 test('failed image analysis stops the turn without sending a fake placeholder', async () => {
   const { agent, gateway } = setup('normal');
