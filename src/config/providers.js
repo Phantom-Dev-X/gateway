@@ -157,7 +157,9 @@ export const DEFAULT_GROUPS = {
     { id: 'opus-kilo-main', providerId: 'kilo', modelId: 'particle-ai/particle-1:free', displayName: 'Kilo main: Particle-1 (free)', enabled: true },
     { id: 'opus-kilo-backup', providerId: 'kilo', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free', displayName: 'Kilo backup: Nemotron 3 Ultra (free)', enabled: true },
     { id: 'opus-cohere-main', providerId: 'cohere', modelId: 'command-a-plus-05-2026', displayName: 'Cohere main: Command A+', enabled: true },
-    { id: 'opus-cohere-backup', providerId: 'cohere', modelId: 'command-a-reasoning-08-2025', displayName: 'Cohere backup: Command A Reasoning', enabled: true }
+    { id: 'opus-cohere-backup', providerId: 'cohere', modelId: 'command-a-reasoning-08-2025', displayName: 'Cohere backup: Command A Reasoning', enabled: true },
+    { id: 'opus-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3-ultra-550b-a55b', displayName: 'NVIDIA main: Nemotron 3 Ultra 550B', enabled: true },
+    { id: 'opus-nvidia-backup', providerId: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro', displayName: 'NVIDIA backup: Kimi K3.1 Pro', enabled: true }
   ],
   SONNET: [
     { id: 'sonnet-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
@@ -172,7 +174,9 @@ export const DEFAULT_GROUPS = {
     { id: 'sonnet-kilo-main', providerId: 'kilo', modelId: 'baidu/ernie-5.5-flash-preview:free', displayName: 'Kilo main: ERNIE 5.5 Flash (free)', enabled: true },
     { id: 'sonnet-kilo-backup', providerId: 'kilo', modelId: 'nvidia/nemotron-3.5-super-vl:free', displayName: 'Kilo backup: Nemotron Super VL (free)', enabled: true },
     { id: 'sonnet-cohere-main', providerId: 'cohere', modelId: 'command-a-03-2025', displayName: 'Cohere main: Command A', enabled: true },
-    { id: 'sonnet-cohere-backup', providerId: 'cohere', modelId: 'command-r-plus-08-2024', displayName: 'Cohere backup: Command R+', enabled: true }
+    { id: 'sonnet-cohere-backup', providerId: 'cohere', modelId: 'command-r-plus-08-2024', displayName: 'Cohere backup: Command R+', enabled: true },
+    { id: 'sonnet-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b', displayName: 'NVIDIA main: Nemotron 3.5 Super VL 120B', enabled: true },
+    { id: 'sonnet-nvidia-backup', providerId: 'nvidia', modelId: 'z-ai/glm-5.3-flash', displayName: 'NVIDIA backup: GLM-5.3 Flash', enabled: true }
   ],
   HAIKU: [
     { id: 'haiku-1', providerId: 'gemini', modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', enabled: true },
@@ -185,7 +189,9 @@ export const DEFAULT_GROUPS = {
     { id: 'haiku-kilo-main', providerId: 'kilo', modelId: 'nvidia/nemotron-3.5-lightning:free', displayName: 'Kilo main: Nemotron Lightning (free)', enabled: true },
     { id: 'haiku-kilo-backup', providerId: 'kilo', modelId: 'liquid/lfm-3-1.7b:free', displayName: 'Kilo backup: LFM3 1.7B (free)', enabled: true },
     { id: 'haiku-cohere-main', providerId: 'cohere', modelId: 'north-mini-code-1.0', displayName: 'Cohere main: North Mini Code', enabled: true },
-    { id: 'haiku-cohere-backup', providerId: 'cohere', modelId: 'command-r7b-12-2024', displayName: 'Cohere backup: Command R7B', enabled: true }
+    { id: 'haiku-cohere-backup', providerId: 'cohere', modelId: 'command-r7b-12-2024', displayName: 'Cohere backup: Command R7B', enabled: true },
+    { id: 'haiku-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', displayName: 'NVIDIA main: Nemotron 3.5 Lightning 30B', enabled: true },
+    { id: 'haiku-nvidia-backup', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-bolt-e4b', displayName: 'NVIDIA backup: Nemotron 3.5 Bolt E4B', enabled: true }
   ]
 };
 

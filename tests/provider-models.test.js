@@ -42,7 +42,7 @@ test('dashboard lists Cohere chat models and sends a direct model test with the 
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       keys: [{ id: 'cohere-test', providerId: 'cohere', apiKey: 'mock-cohere-key', enabled: true, status: 'Active' }],
       customProviders: [],
       groups: { OPUS: [], SONNET: [], HAIKU: [] }
@@ -129,7 +129,10 @@ test('existing groups replace the Kilo alias and add only the chosen main and ba
     }
     assert.equal(groups.OPUS.some((model) => model.modelId === 'kilo-code'), false);
     const saved = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8'));
-    assert.equal(saved.schemaVersion, 2);
+    assert.equal(saved.schemaVersion, 3);
+    for (const group of ['OPUS', 'SONNET', 'HAIKU']) {
+      assert.equal(groups[group].filter((model) => model.providerId === 'nvidia').length, 2);
+    }
     assert.equal(saved.keys[0].apiKey, 'mock-preserved-key');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -147,7 +150,7 @@ test('dashboard sends a Kilo model test to the Kilo OpenAI-compatible endpoint',
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 2,
+      schemaVersion: 3,
       keys: [{ id: 'kilo-test', providerId: 'kilo', apiKey: 'mock-kilo-key', enabled: true, status: 'Active' }],
       customProviders: [],
       groups: { OPUS: [], SONNET: [], HAIKU: [] }
@@ -189,6 +192,35 @@ test('dashboard sends a Kilo model test to the Kilo OpenAI-compatible endpoint',
   } finally {
     globalThis.fetch = originalFetch;
     if (server) await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('schema v2 configs gain the direct NVIDIA Build pairs once, keeping the user\'s own entries', async () => {
+  const temp = fs.mkdtempSync(path.resolve('.test-config-nvidia-'));
+  try {
+    fs.cpSync(path.resolve('src'), path.join(temp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+    fs.mkdirSync(path.join(temp, 'data'));
+    const mine = { id: 'mine', providerId: 'gemini', modelId: 'my-model', displayName: 'Mine', enabled: false };
+    const ownNvidia = { id: 'own-nv', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', displayName: 'My Lightning', enabled: true };
+    fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      schemaVersion: 2,
+      keys: [{ id: 'nv', providerId: 'nvidia', apiKey: 'nvapi-mock', enabled: true, status: 'Active' }],
+      customProviders: [],
+      groups: { OPUS: [mine], SONNET: [], HAIKU: [ownNvidia] }
+    }));
+    const { getGroups } = await import(pathToFileURL(path.join(temp, 'src/config/store.js')).href);
+    const groups = getGroups();
+    assert.deepEqual(groups.OPUS[0], mine, 'user entries are kept first and untouched');
+    assert.deepEqual(groups.OPUS.slice(1).map((m) => m.modelId), ['nvidia/nemotron-3-ultra-550b-a55b', 'moonshotai/kimi-k3.1-pro']);
+    assert.ok(groups.OPUS.every((m) => m.providerId !== 'kilo' && m.providerId !== 'cohere'), 'v2 configs are not re-backfilled with kilo/cohere');
+    assert.equal(groups.SONNET.filter((m) => m.providerId === 'nvidia').length, 2);
+    assert.deepEqual(groups.HAIKU.map((m) => m.id), ['own-nv', 'haiku-nvidia-backup'], 'an existing model is not duplicated');
+    const saved = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8'));
+    assert.equal(saved.schemaVersion, 3);
+    assert.equal(saved.keys[0].apiKey, 'nvapi-mock');
+  } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });

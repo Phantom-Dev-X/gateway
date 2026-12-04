@@ -13,6 +13,7 @@ import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
 import { executeTool, forgetSeen, isMutating, prepareToolCall, TOOLS } from "../tools";
 import { buildSystemPrompt, collectEnvironment } from "./prompts";
+import { loadProjectRules } from "./projectRules";
 import { stripGatewayTag } from "../gateway/reasoning";
 export { buildSystemPrompt } from "./prompts";
 import { Attachment, ChatMessage, GatewayMode, GatewayModel, PlanDraft, PlanProposal, Permissions, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
@@ -511,6 +512,7 @@ export class AgentLoop {
         environment,
         autoPlans: this.getAutoApprovePlans(),
         contextNotes: this.getContextNotes(),
+        projectRules: safeRules(),
       }),
     };
     // Only offer tools that can actually be used in this mode, so the model can't pick a blocked one.
@@ -1048,4 +1050,8 @@ export class AgentLoop {
       this.post({ type: "questionRequest", callId, question, options });
     });
   }
+}
+
+function safeRules(): string {
+  try { return loadProjectRules(); } catch { return ""; }
 }

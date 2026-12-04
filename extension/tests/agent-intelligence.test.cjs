@@ -209,8 +209,45 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
   assert.match(plan, /PLAN MODE \(read-only\)/);
   assert.ok(!plan.includes('# Editing standards'));
   assert.ok(!plan.includes('inspect_image'), 'image guidance only when images are attached');
-  // Kept compact for small-TPM free tiers (rough 4 chars/token).
-  assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 9000);
+  // Kept compact for small-TPM free tiers (rough 4 chars/token: ~3k tokens).
+  assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 12000);
+});
+
+test('prompt makes the agent codebase-aware: callers, conventions, checks, evidence, early stop, self-review', () => {
+  const build = prompts.buildSystemPrompt('proj', 'build', '', {});
+  for (const needle of ['# Understanding the codebase', 'find every caller', 'match its conventions', 'Ground everything in evidence', '# Context gathering', 'Stop when you can name the exact', '# Verification and self-review', 'never weaken or delete tests', '# Judgment', 'state the assumption', '<example>', 'Keep going until the task is fully resolved']) {
+    assert.ok(build.includes(needle), `missing: ${needle}`);
+  }
+  const plan = prompts.buildSystemPrompt('proj', 'plan', '', {});
+  assert.ok(plan.includes('# Understanding the codebase') && plan.includes('Trace the real call path'));
+  assert.ok(!plan.includes('# Verification and self-review'), 'read-only modes get no edit/verify rules');
+  assert.ok(!plan.includes('propose_plan'), 'the example adapts to plan mode');
+  // Per-turn data comes after the stable instructions, project rules before the environment.
+  const withData = prompts.buildSystemPrompt('proj', 'build', 'Use tabs.', { projectRules: '<project_rules>\nR\n</project_rules>', environment: '<environment>\nE\n</environment>' });
+  assert.ok(withData.indexOf('# Gateway memory') < withData.indexOf('<project_rules>'));
+  assert.ok(withData.indexOf('<project_rules>') < withData.indexOf('<environment>\nE'));
+  assert.ok(withData.indexOf('<environment>\nE') < withData.indexOf('Use tabs.'));
+});
+
+test('project rules: AGENTS.md / CLAUDE.md / .kairo/rules are loaded, deduplicated, capped and cached', () => {
+  const rules = load('src/agent/projectRules.ts', 'intel-rules-bundle');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-rules-'));
+  try {
+    assert.equal(rules.loadProjectRules(dir), '');
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Rules\nRun npm test before finishing.\n');
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# Rules\nRun npm test before finishing.\n'); // duplicate copy
+    fs.mkdirSync(path.join(dir, '.kairo', 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.kairo', 'rules', 'style.md'), 'Use tabs.');
+    let text = rules.loadProjectRules(dir);
+    assert.match(text, /^<project_rules>[\s\S]*## AGENTS\.md\n# Rules\nRun npm test[\s\S]*## \.kairo\/rules\/style\.md\nUse tabs\.[\s\S]*<\/project_rules>$/);
+    assert.ok(!text.includes('## CLAUDE.md'), 'identical copies are included once');
+    fs.writeFileSync(path.join(dir, '.cursorrules'), 'x'.repeat(20000));
+    text = rules.loadProjectRules(dir);
+    assert.match(text, /## \.cursorrules[\s\S]*truncated — read_file \.cursorrules/);
+    assert.ok(text.length < rules.RULES_BUDGET + 600, 'total is capped');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /* ---------------- mandatory thinking ---------------- */

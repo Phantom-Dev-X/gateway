@@ -8,7 +8,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../../data');
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
-const CONFIG_VERSION = 2;
+const CONFIG_VERSION = 3;
+/** Providers whose default main/backup pairs each schema version backfills into existing groups. */
+const BACKFILL_BY_VERSION = { 2: ['kilo', 'cohere'], 3: ['nvidia'] };
 
 const DEFAULT_COOLDOWN_MS = 60 * 1000;
 const roundRobinCursor = new Map();
@@ -38,7 +40,11 @@ function ensureStore() {
         ? parsed.groups
         : structuredClone(DEFAULT_GROUPS)
     };
-    if ((Number(parsed.schemaVersion) || 0) < CONFIG_VERSION) {
+    const fromVersion = Number(parsed.schemaVersion) || 0;
+    if (fromVersion < CONFIG_VERSION) {
+      const backfill = Object.entries(BACKFILL_BY_VERSION)
+        .filter(([version]) => Number(version) > fromVersion)
+        .flatMap(([, providers]) => providers);
       const migrated = structuredClone(store.groups);
       for (const groupName of Object.keys(DEFAULT_GROUPS)) {
         const models = Array.isArray(migrated[groupName]) ? migrated[groupName] : [];
@@ -47,7 +53,7 @@ function ensureStore() {
         if (legacyKiloIndex >= 0) {
           migrated[groupName] = models.filter((model) => !(model?.providerId === 'kilo' && model.modelId === 'kilo-code'));
         }
-        for (const providerId of ['kilo', 'cohere']) {
+        for (const providerId of backfill) {
           const configured = migrated[groupName].filter((model) => model?.providerId === providerId);
           const configuredIds = new Set(configured.map((model) => model.modelId));
           const missing = DEFAULT_GROUPS[groupName].filter((model) => model.providerId === providerId && !configuredIds.has(model.modelId));
