@@ -358,6 +358,12 @@ router.post('/keys', (req, res) => {
       });
     }
 
+    const providerDef = getAllProviders()[providerId];
+    const cleanAccountId = String(accountId || '').trim();
+    if (cleanAccountId && providerDef?.accountIdPattern && !new RegExp(providerDef.accountIdPattern).test(cleanAccountId)) {
+      return res.status(400).json({ error: `${providerDef.accountIdLabel || 'Account ID'} may contain only letters, digits and dashes.` });
+    }
+
     const created = addKey({ providerId, apiKey, label, accountId });
     res.status(201).json({ key: created, detectedProvider: detected });
   } catch (err) {

@@ -400,8 +400,15 @@ function renderGroups() {
 function toggleAccountIdField() {
   const providerId = $('#provider-select').value;
   const field = $('#account-id-field');
-  if (field) {
-    field.style.display = providerId === 'cloudflare' ? '' : 'none';
+  if (!field) return;
+  const provider = state.providers.find((p) => p.id === providerId);
+  const label = provider?.accountIdLabel;
+  field.style.display = label ? '' : 'none';
+  if (label) {
+    const labelEl = field.querySelector('label');
+    if (labelEl) labelEl.textContent = label;
+    const input = $('#account-id-input');
+    if (input) input.placeholder = provider.requiresAccountId ? '32-char Account ID' : 'Leave empty to use the default endpoint';
   }
 }
 

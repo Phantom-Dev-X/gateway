@@ -1,3 +1,4 @@
+import { resolveProviderUrl } from '../../config/providers.js';
 const DEFAULT_TIMEOUT_MS = 45000;
 
 function truncateDescriptions(node, maxLen = 120) {
@@ -88,7 +89,7 @@ export function applyReasoningParams(body, providerId, modelId = '') {
  * tools, tool_choice, tool_calls, and tool role messages.
  */
 /** OpenAI-compatible providers known to accept stream_options.include_usage. */
-const STREAM_USAGE_PROVIDERS = new Set(['groq', 'openrouter', 'cerebras', 'kilo', 'gonkarouter', 'gonkabroker']);
+const STREAM_USAGE_PROVIDERS = new Set(['groq', 'openrouter', 'cerebras', 'kilo', 'gonkarouter', 'gonkabroker', 'ollama', 'alibaba', 'vercel']);
 
 export async function callOpenAICompat({
   provider,
@@ -148,9 +149,7 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
     ...(provider.extraHeaders || {})
   };
 
-  const resolvedBaseUrl = provider.baseUrl.includes('{accountId}')
-    ? provider.baseUrl.replace('{accountId}', encodeURIComponent(String(accountId || '').trim()))
-    : provider.baseUrl;
+  const resolvedBaseUrl = resolveProviderUrl(provider, accountId);
 
   try {
     let res = await fetch(resolvedBaseUrl, {

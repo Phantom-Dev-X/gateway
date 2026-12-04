@@ -1,4 +1,4 @@
-import { GROQ_PLAN_MODELS, resolveModelGroup } from '../config/providers.js';
+import { GROQ_PLAN_MODELS, resolveModelGroup, resolveProviderUrl } from '../config/providers.js';
 import {
   getActiveKeysForProvider,
   getGroups,
@@ -464,9 +464,7 @@ export async function testProviderKey({ providerId, apiKey, modelId, accountId }
     return { ok: false, status: 400, error: 'Cloudflare Account ID is required to test this key.' };
   }
 
-  const resolvedBaseUrl = provider.baseUrl.includes('{accountId}')
-    ? provider.baseUrl.replace('{accountId}', encodeURIComponent(trimmedAccountId))
-    : provider.baseUrl;
+  const resolvedBaseUrl = resolveProviderUrl(provider, trimmedAccountId);
 
   // 1. Try provider's /models endpoint first
   try {
