@@ -15,3 +15,10 @@ extension/media/main.css
 extension/*.vsix
 data/usage.json
 data/usage-budgets.json
+
+# Runtime data written by the gateway (recreated automatically when missing)
+data/gateway-logs.json
+data/mode.json
+data/memory-archive.json
+data/last-claude-error.json
+workspace-map.md
