@@ -127,6 +127,27 @@ export const BUILTIN_PROVIDERS = {
     adapter: 'openai',
     docsUrl: 'https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-getting-started/'
   },
+  gonkarouter: {
+    id: 'gonkarouter',
+    name: 'GonkaRouter',
+    baseUrl: 'https://api.gonkarouter.io/v1/chat/completions',
+    defaultModelId: 'zai-org/GLM-5.3-Flash',
+    // Keys are plain "sk-…", which would clash with other OpenAI-style keys: choose it manually.
+    prefixes: [],
+    autoDetected: false,
+    adapter: 'openai',
+    docsUrl: 'https://gonkarouter.io/docs'
+  },
+  gonkabroker: {
+    id: 'gonkabroker',
+    name: 'Gonka Broker',
+    baseUrl: 'https://proxy.gonkabroker.com/v1/chat/completions',
+    defaultModelId: 'zai-org/GLM-5.3-Flash',
+    prefixes: ['gnk-prx-', 'gnk-prx_'],
+    autoDetected: true,
+    adapter: 'openai',
+    docsUrl: 'https://docs.gonkabroker.com/'
+  },
   kilo: {
     id: 'kilo',
     name: 'Kilo Code',
@@ -159,7 +180,11 @@ export const DEFAULT_GROUPS = {
     { id: 'opus-cohere-main', providerId: 'cohere', modelId: 'command-a-plus-05-2026', displayName: 'Cohere main: Command A+', enabled: true },
     { id: 'opus-cohere-backup', providerId: 'cohere', modelId: 'command-a-reasoning-08-2025', displayName: 'Cohere backup: Command A Reasoning', enabled: true },
     { id: 'opus-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3-ultra-550b-a55b', displayName: 'NVIDIA main: Nemotron 3 Ultra 550B', enabled: true },
-    { id: 'opus-nvidia-backup', providerId: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro', displayName: 'NVIDIA backup: Kimi K3.1 Pro', enabled: true }
+    { id: 'opus-nvidia-backup', providerId: 'nvidia', modelId: 'moonshotai/kimi-k3.1-pro', displayName: 'NVIDIA backup: Kimi K3.1 Pro', enabled: true },
+    { id: 'opus-gonkarouter-main', providerId: 'gonkarouter', modelId: 'MiniMaxAI/MiniMax-M2.7', displayName: 'GonkaRouter main: MiniMax M2.7', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'opus-gonkarouter-backup', providerId: 'gonkarouter', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'GonkaRouter backup: DeepSeek V4 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'opus-gonkabroker-main', providerId: 'gonkabroker', modelId: 'MiniMaxAI/MiniMax-M2.7', displayName: 'Gonka Broker main: MiniMax M2.7', enabled: true, contextWindow: 204800, maxOutputTokens: 16384 },
+    { id: 'opus-gonkabroker-backup', providerId: 'gonkabroker', modelId: 'zai-org/GLM-5.3-Flash', displayName: 'Gonka Broker backup: GLM-5.3 Flash', enabled: true, contextWindow: 400000, maxOutputTokens: 16384 }
   ],
   SONNET: [
     { id: 'sonnet-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
@@ -176,7 +201,10 @@ export const DEFAULT_GROUPS = {
     { id: 'sonnet-cohere-main', providerId: 'cohere', modelId: 'command-a-03-2025', displayName: 'Cohere main: Command A', enabled: true },
     { id: 'sonnet-cohere-backup', providerId: 'cohere', modelId: 'command-r-plus-08-2024', displayName: 'Cohere backup: Command R+', enabled: true },
     { id: 'sonnet-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b', displayName: 'NVIDIA main: Nemotron 3.5 Super VL 120B', enabled: true },
-    { id: 'sonnet-nvidia-backup', providerId: 'nvidia', modelId: 'z-ai/glm-5.3-flash', displayName: 'NVIDIA backup: GLM-5.3 Flash', enabled: true }
+    { id: 'sonnet-nvidia-backup', providerId: 'nvidia', modelId: 'z-ai/glm-5.3-flash', displayName: 'NVIDIA backup: GLM-5.3 Flash', enabled: true },
+    { id: 'sonnet-gonkarouter-main', providerId: 'gonkarouter', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'GonkaRouter main: DeepSeek V4 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'sonnet-gonkarouter-backup', providerId: 'gonkarouter', modelId: 'MiniMaxAI/MiniMax-M2.7', displayName: 'GonkaRouter backup: MiniMax M2.7', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'sonnet-gonkabroker-main', providerId: 'gonkabroker', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'Gonka Broker main: DeepSeek V4 Flash', enabled: true, contextWindow: 400000, maxOutputTokens: 16384 }
   ],
   HAIKU: [
     { id: 'haiku-1', providerId: 'gemini', modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', enabled: true },
@@ -191,7 +219,9 @@ export const DEFAULT_GROUPS = {
     { id: 'haiku-cohere-main', providerId: 'cohere', modelId: 'north-mini-code-1.0', displayName: 'Cohere main: North Mini Code', enabled: true },
     { id: 'haiku-cohere-backup', providerId: 'cohere', modelId: 'command-r7b-12-2024', displayName: 'Cohere backup: Command R7B', enabled: true },
     { id: 'haiku-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', displayName: 'NVIDIA main: Nemotron 3.5 Lightning 30B', enabled: true },
-    { id: 'haiku-nvidia-backup', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-bolt-e4b', displayName: 'NVIDIA backup: Nemotron 3.5 Bolt E4B', enabled: true }
+    { id: 'haiku-nvidia-backup', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-bolt-e4b', displayName: 'NVIDIA backup: Nemotron 3.5 Bolt E4B', enabled: true },
+    { id: 'haiku-gonkarouter-main', providerId: 'gonkarouter', modelId: 'zai-org/GLM-5.3-Flash', displayName: 'GonkaRouter main: GLM-5.3 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 },
+    { id: 'haiku-gonkarouter-backup', providerId: 'gonkarouter', modelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'GonkaRouter backup: DeepSeek V4 Flash', enabled: true, contextWindow: 200000, maxOutputTokens: 4096 }
   ]
 };
 

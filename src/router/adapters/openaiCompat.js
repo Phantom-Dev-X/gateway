@@ -88,7 +88,7 @@ export function applyReasoningParams(body, providerId, modelId = '') {
  * tools, tool_choice, tool_calls, and tool role messages.
  */
 /** OpenAI-compatible providers known to accept stream_options.include_usage. */
-const STREAM_USAGE_PROVIDERS = new Set(['groq', 'openrouter', 'cerebras', 'kilo']);
+const STREAM_USAGE_PROVIDERS = new Set(['groq', 'openrouter', 'cerebras', 'kilo', 'gonkarouter', 'gonkabroker']);
 
 export async function callOpenAICompat({
   provider,
@@ -106,6 +106,8 @@ export async function callOpenAICompat({
 function getModelMaxOutputTokens(providerId, modelId = '') {
   if (providerId === 'gemini') return 65536;
   if (providerId === 'groq') return 8192;
+  // GonkaRouter silently clamps output to 4096 tokens; asking for less keeps the context math honest.
+  if (providerId === 'gonkarouter') return 4096;
   if (modelId.includes('gpt-4o')) return 16384;
   return 16000;
 }

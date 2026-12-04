@@ -73,6 +73,7 @@ export function parseProviderModelList(body) {
       record.max_completion_tokens,
       record.outputTokenLimit,
       record.max_output_tokens,
+      record.max_output_length,
       record.maxOutputTokens,
       record.top_provider?.max_completion_tokens,
       record.limits?.output,
