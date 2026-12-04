@@ -270,6 +270,13 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.9 — precise plans for fast executors; plan choice is required
+- Finalize writes each stage as exact operations that say where and what: UPDATE path / FIND (verbatim current code) / REPLACE WITH, INSERT path / AFTER or BEFORE / ADD, DELETE path / FIND, CREATE path / CONTENT, DELETE FILE, RENAME old TO new, RUN command (expected result). Real code in every step, no invented FIND text; operations ordered so later FINDs still match.
+- Plan mode reads the exact code it will change, so the plan can quote it.
+- Stage executor: short dedicated system prompt (about 1.7K characters instead of the 12K agent prompt), toolset limited to edit_file, write_file, find_edit_match, run_command, read_file (stage files only, fallback when a FIND no longer matches), recall_memory, save_image. Reminder: no long reasoning, apply the next operation.
+- If an operation can't be applied as written, the executor ends with "BLOCKED: reason"; the stage pauses with that reason (Keep discussing to revise, or Resume).
+- While a plan waits for a choice the text box is locked with "Pick an option on the plan" + "Go to plan"; if no plan buttons remain, that button unlocks it (never stuck).
+
 ## 0.16.8 — one approval card, plans never leak as JSON, discuss keeps the plan, task check in composer
 - `run_command` shows only the terminal card (Run once / Allow this session / Reject); the duplicate generic approval card is gone.
 - Plan JSON anywhere in a Plan-mode reply (whole reply, fenced block, or bare object among prose) becomes the stage card; prose is kept. Only text that passes `parsePlan` matches, so teaching JSON (API responses etc.) is untouched.

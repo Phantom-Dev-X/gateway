@@ -31,9 +31,33 @@ function buildAttachmentBlock(a: Attachment): string {
   return `File attachment: ${label}\n${fence}${a.name.replace(/[\r\n]/g, " ")}\n${a.content}\n${fence}`;
 }
 
-export const FINALIZE_PLAN_PROMPT = `Create a staged execution plan for the user's actual request. Return only valid JSON:
-{"title":"short title","stages":[{"title":"short stage name","summary":"one sentence the user reads","group":"HAIKU|SONNET|OPUS","files":["exact/workspace-relative-file.ts"],"prompt":"self-contained step: exact scoped files, changes, acceptance criteria"}]}.
-Every stage must list 1–20 exact workspace-relative file paths to modify, with no wildcards. No mutations outside those files are allowed. Use 1 to 20 sequential, small stages. Pick the group independently per stage by difficulty. Include necessary interfaces and context in each prompt; assume the executor has no earlier chat, but can read workspace files. If a stage needs an attached image, include its exact imageId and instruct the executor to recall the cached image description; if the original is required as a project asset, specify an approved new file path and use save_image. Include necessary verification steps; shell commands are subject to user settings. Include final integration criteria in the last stage. Do not execute any changes while planning.`;
+export const FINALIZE_PLAN_PROMPT = `Turn the agreed draft into a staged execution plan for the user's actual request. Return only valid JSON:
+{"title":"short title","stages":[{"title":"short stage name","summary":"one sentence the user reads","group":"HAIKU|SONNET|OPUS","files":["exact/workspace-relative-file.ts"],"prompt":"the exact operations, in the format below"}]}
+Fast executor models carry out the stages. They do NOT research, search, read around or make design decisions: they apply what you write, literally, with no earlier chat. You already did the research, so every stage prompt must be precise enough to apply without thinking.
+Write each stage prompt as numbered operations, one per change. Each says exactly where (quoted code) and exactly what:
+UPDATE <path>
+FIND: <exact current code, copied verbatim from the file as you read it: a few lines, unique in that file>
+REPLACE WITH: <the complete new code>
+INSERT <path>
+AFTER: <exact existing line(s)> (or BEFORE: <exact existing line(s)>)
+ADD: <the new code>
+DELETE <path>
+FIND: <exact code to remove>
+CREATE <path>
+CONTENT: <the complete file content>
+DELETE FILE <path>
+RENAME <old path> TO <new path>
+RUN <command> (expected: <what success looks like>)
+Rules:
+- Write the real code in every operation, with no TODOs or placeholders. A step like "update the handler" alone is not enough: name the file, quote the code to find, and give the new code.
+- FIND must be text you actually saw. If you did not see a file's exact current text, quote the nearest line you did see and give its line number; never invent FIND text.
+- Order operations so each FIND still matches after the earlier operations and earlier stages are applied.
+- files lists every file the stage edits, creates, deletes or renames (both paths): 1–20 exact workspace-relative paths, no wildcards. No other file may change.
+- Keep each stage prompt under 10000 characters; split large changes across more stages (1–20 sequential stages).
+- group per stage: HAIKU when every change is fully written out, SONNET when the executor must fit written code into a file that may differ slightly, OPUS only when a stage cannot be fully specified.
+- Add RUN checks (type check, tests, build) where they prove the stage works; the last stage includes the final integration check. Shell commands are subject to the user's settings.
+- If a stage needs an attached image, give its exact imageId and say to recall its description with recall_memory; for a project asset give an approved new file path and say to use save_image.
+Do not execute any changes while planning.`;
 
 /**
  * What we learned about the model's thinking from its last response:
@@ -64,7 +88,25 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
   return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n<system-reminder>${note}</system-reminder>` }];
 }
 
-/** Tools whose progress is shown by their own card instead of a tool row. */
+/** Tools a stage executor gets: apply edits, run the plan's checks, read its own files as a fallback. */
+export const STAGE_TOOLS = new Set(["edit_file", "write_file", "find_edit_match", "run_command", "read_file", "recall_memory", "save_image"]);
+export const STAGE_REMINDER = "Apply the next operation now with a tool call: no long reasoning, the plan already did the thinking. When all operations are done, finish with the RECEIPT line (or BLOCKED: reason).";
+
+/** Append a reminder to the last user/tool message of the outgoing request only (never stored). */
+export function withReminder(messages: ChatMessage[], note: string): ChatMessage[] {
+  const last = messages[messages.length - 1];
+  if (!last || (last.role !== "user" && last.role !== "tool") || typeof last.content !== "string") return messages;
+  return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n<system-reminder>${note}</system-reminder>` }];
+}
+
+/** The executor's "BLOCKED: reason" line (an operation could not be applied as written), or "". */
+export function stageBlocked(output: string): string {
+  const m = [...String(output || "").matchAll(/^BLOCKED:\s*(.+)$/gm)].at(-1);
+  if (!m || /^RECEIPT:/m.test(output)) return "";
+  const why = m[1].trim().slice(0, 300);
+  return /[.!?]$/.test(why) ? why : why + ".";
+}
+
 /**
  * A Kairo staged plan written as JSON inside a reply — the whole reply, a fenced block, or a bare
  * object amid prose. Returns the plan and where its text is, or null. Only Kairo's own format
@@ -419,19 +461,22 @@ export class AgentLoop {
         }
         if (!this.stageCheckpoint) this.stageCheckpoint = new StageCheckpoint(stage.number);
         this.history = [];
-        const prompt = `Stage ${stage.number} of ${plan.stages.length}. Do only this stage.\n${stage.prompt}\nApproved files for this stage: ${allowedFiles.join(", ")}. Never edit other files.\n` +
+        const prompt = `Stage ${stage.number} of ${plan.stages.length}: ${stage.title || "stage"}. Apply these operations exactly, in order.\n${stage.prompt}\nApproved files for this stage: ${allowedFiles.join(", ")}. Never edit other files.\n` +
           (stage.previousReceipt ? `Previous cumulative receipt: ${stage.previousReceipt}\n` : "") +
           (this.imageRefs.size ? `Available image IDs (use recall_memory for descriptions): ${[...this.imageRefs].map(([id, name]) => `${name}: ${id}`).join("; ")}\n` : "") +
-          `Read the relevant files before changing them. ` +
+
           (this.getAutoApproveShellCommands() ? `Shell commands may run automatically; use only necessary commands. ` : `Shell commands require explicit user approval. `) +
           `At completion include exactly one line beginning RECEIPT: followed by a cumulative factual summary ` +
-          `of important previous and current changes, at most 200 UTF-8 bytes total after the label. Do not claim checks you did not run.`;
+          `of important previous and current changes, at most 200 UTF-8 bytes total after the label. Do not claim checks you did not run. ` +
+          `If an operation cannot be applied as written, end with one line beginning BLOCKED: and the reason instead of RECEIPT.`;
         const result = await this.send(prompt, [], plan.stages[stage.number - 1]?.group || stage.group, { forceMode: "build", stage: true, internal: true, allowedPaths, turnId: planTurnId, completeTurn: false });
         if (signal.aborted) break;
         if (result.error || result.failed) {
           if (result.rateLimited) this.resumeNotBefore = Date.now() + 60_000;
           throw new Error(result.error || `Stage ${stage.number} had a failed or rejected tool. Review changes and retry.`);
         }
+        const blocked = stageBlocked(result.output);
+        if (blocked) throw new Error(`Stage ${stage.number} stopped: ${blocked} The plan did not match the code. Keep discussing to revise the plan, or Resume to try again.`);
         const receipt = parseReceipt(result.output);
         latestReceipt = receipt;
         if (!result.touched.length) throw new Error(`Stage ${stage.number} did not make a recorded file change. Paused for review; do not assume it completed.`);
@@ -620,6 +665,8 @@ export class AgentLoop {
       if (n === "offer_plan_finalization" && (mode !== "plan" || opts?.stage || opts?.reviewOnly)) return false;
       if (n === "propose_plan" && !planFirst) return false;
       if ((n === "inspect_image" || n === "save_image") && !hasImages) return false;
+      // Executing a stage: apply the plan's exact operations; no searching, browsing or replanning.
+      if (opts?.stage && !opts.reviewOnly && !STAGE_TOOLS.has(n)) return false;
       return true;
     });
     let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
@@ -678,7 +725,9 @@ export class AgentLoop {
           if (!opts?.quiet) this.post({ type: "thinkingDelta", text: t });
         };
 
-        const outgoing = withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "");
+        const outgoing = opts?.stage && !opts.reviewOnly
+          ? withReminder(messages, STAGE_REMINDER)
+          : withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "");
         if (retryHint) outgoing.push({ role: "user", content: retryHint });
         let result: Awaited<ReturnType<GatewayClient["chatStream"]>>;
         try {
@@ -874,6 +923,15 @@ export class AgentLoop {
 
           // Plan mode makes no changes (inspection commands only); final review is read-only; shell auto-approval is explicit opt-in.
           let outsideScope = false;
+          if (opts?.stage && !opts.reviewOnly && tc.name === "read_file") {
+            // Reading is only the fallback for an edit whose FIND text no longer matches.
+            try {
+              const target = resolveWorkspacePath(JSON.parse(tc.arguments).path);
+              if (!opts.allowedPaths?.some(p => process.platform === "win32" ? p.toLowerCase() === target.toLowerCase() : p === target)) {
+                tc.prepError = `read_file is limited to this stage's files (${(opts.allowedPaths || []).map(p => { try { return toWorkspaceRelative(p); } catch { return p; } }).join(", ")}). The plan already contains what you need; if an operation cannot be applied, end with BLOCKED: and the reason.`;
+              }
+            } catch { /* the tool reports a bad path itself */ }
+          }
           if (opts?.stage && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
             try {
               const args = JSON.parse(tc.arguments);

@@ -239,3 +239,43 @@ test('keep discussing gives the model the current plan and how to revise it; fin
   assert.match(note, /call offer_plan_finalization with the COMPLETE revised draft/);
   assert.equal(agent.awaitingPlanDecision, false);
 });
+
+test('a bare plan object in a normal reply (no fence, no "json" header) also becomes the stage card', async () => {
+  const events = [];
+  const reply = 'Here is the plan you asked for:\n' + STAGE_JSON + '\nShall I adjust anything?';
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream() { return { content: reply, tool_calls: [], finish_reason: 'stop' }; } };
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'plan', getRootName: () => 'proj', getPermissions: () => P() });
+  await agent.send('plan it', [], 'OPUS');
+  const replaced = events.find(e => e.type === 'replaceAnswer').text;
+  assert.match(replaced, /^Here is the plan you asked for/); assert.doesNotMatch(replaced, /"stages"/);
+  assert.ok(events.some(e => e.type === 'planReady'));
+});
+
+test('finalize asks for precise operations (UPDATE/INSERT/DELETE with quoted code, CREATE, DELETE FILE, RENAME, RUN) that need no research', () => {
+  const { FINALIZE_PLAN_PROMPT } = load('src/agent/loop.ts', 'kairo-loop-bundle');
+  for (const s of ['UPDATE <path>', 'FIND:', 'REPLACE WITH:', 'INSERT <path>', 'AFTER:', 'DELETE <path>', 'DELETE FILE <path>', 'RENAME <old path> TO <new path>', 'CREATE <path>', 'RUN <command>', 'do NOT research', 'never invent FIND text', 'quote the code to find']) assert.ok(FINALIZE_PLAN_PROMPT.includes(s), s);
+});
+
+test('stage executor: short prompt, small toolset, read_file only on stage files, no-thinking reminder, BLOCKED stops', async () => {
+  const { stageBlocked, STAGE_TOOLS } = load('src/agent/loop.ts', 'kairo-loop-bundle');
+  const file = path.join(root, 'stage-a.ts'); fs.writeFileSync(file, 'export const a = 1;\n');
+  const requests = []; let n = 0;
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream(req) {
+    requests.push(req); n++;
+    if (n === 1) return { content: '', tool_calls: [{ id: 'r1', name: 'read_file', arguments: JSON.stringify({ path: 'package.json' }) }], finish_reason: 'tool_calls' };
+    return { content: 'Could not apply.\nBLOCKED: FIND text for step 1 is not in stage-a.ts', tool_calls: [], finish_reason: 'stop' };
+  } };
+  const events = [];
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj', getPermissions: () => P() });
+  const res = await agent.send('Stage 1 of 1: x. Apply these operations exactly.\n1. EDIT stage-a.ts', [], 'HAIKU', { forceMode: 'build', stage: true, internal: true, allowedPaths: [file], completeTurn: false });
+  const system = requests[0].messages[0].content;
+  assert.match(system, /executor/); assert.ok(system.length < 3500, `executor prompt is short (${system.length})`);
+  assert.doesNotMatch(system, /Understanding the codebase|propose_plan|web_search/);
+  const names = requests[0].tools.map(t => t.function.name).sort();
+  assert.deepEqual(names, [...STAGE_TOOLS].filter(t => t !== 'save_image').sort());
+  assert.match(requests[0].messages.at(-1).content, /no long reasoning, the plan already did the thinking/);
+  const toolMsg = requests[1].messages.find(m => m.role === 'tool');
+  assert.match(toolMsg.content, /read_file is limited to this stage's files/);
+  assert.equal(stageBlocked(res.output), 'FIND text for step 1 is not in stage-a.ts.');
+  assert.equal(stageBlocked('done\nRECEIPT: ok'), '');
+});

@@ -108,18 +108,15 @@ test('new chat is refused while a task is running', () => {
   assert.match(warnings.at(-1).message, /Stop the current task/);
 });
 
-test('typing while a plan waits continues the discussion; a paused plan with partial changes still needs a choice', async () => {
+test('pending plan decision blocks new messages until an option is chosen', async () => {
   const { provider, posts } = setup();
   provider.loop.hasDraftPlan = true;
   let sends = 0; provider.loop.send = async () => { sends++; };
-  await provider.onMessage({ type: 'send', text: 'also use npm', attachments: [], model: 'SONNET' });
-  assert.equal(sends, 1);
-  assert.ok(posts.some(p => p.type === 'discussPlanResult' && p.implicit));
-  assert.equal(provider.loop.awaitingPlanDecision, false);
-  provider.loop.finalizedPlan = '{"title":"x","stages":[]}';
-  provider.loop.stageCheckpoint = { rollback: async () => ({ ok: true, message: '' }) };
   await provider.onMessage({ type: 'send', text: 'hello', attachments: [], model: 'SONNET' });
-  assert.equal(sends, 1); assert.match(posts.at(-1).error, /paused plan has partial changes/);
+  assert.equal(sends, 0); assert.match(posts.at(-1).error, /choose an option on the plan/);
+  await provider.onMessage({ type: 'discussPlan' });
+  await provider.onMessage({ type: 'send', text: 'hello', attachments: [], model: 'SONNET' });
+  assert.equal(sends, 1);
 });
 
 test('unknown models are ignored; the default model is Optus (OPUS)', async () => {

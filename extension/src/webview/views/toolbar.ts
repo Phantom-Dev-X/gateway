@@ -38,7 +38,7 @@ export function renderMode(mode: GatewayMode) {
   $("#planMode").classList.toggle("active", mode === "plan");
   $("#buildMode").title = "Build mode · edits and commands follow your permissions";
   $("#planMode").title = "Plan mode · read-only, no files will be changed";
-  ($("#promptInput") as HTMLTextAreaElement).placeholder = mode === "plan" ? "Describe what you want Kairo to plan…" : "Ask Kairo to build, explain or debug…";
+  if (!state.awaitingPlan) ($("#promptInput") as HTMLTextAreaElement).placeholder = mode === "plan" ? "Describe what you want Kairo to plan…" : "Ask Kairo to build, explain or debug…";
 }
 
 export function renderModel(model: GatewayModel) {

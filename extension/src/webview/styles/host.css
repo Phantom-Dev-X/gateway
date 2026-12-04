@@ -297,3 +297,11 @@ body.kairo .composer-wrap { padding-top: 8px; }
 .approach-state { font-size: 7.5px; }
 .approach-line { font-size: 8.5px; line-height: 1.5; }
 .approach-foot { font-size: 7px; }
+
+/* A plan is waiting for a choice: the text box is locked until the user picks on the plan card. */
+.plan-lock { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 4px 7px; font-size: 9px; color: #aab5c8; }
+.plan-lock-go { background: none; border: 1px solid rgba(152,136,255,.35); border-radius: 6px; color: #c9c0ff; font-size: 8.5px; padding: 3px 8px; cursor: pointer; }
+.plan-lock-go:hover { background: rgba(152,136,255,.12); color: #fff; }
+.composer.plan-locked > textarea { opacity: .55; cursor: not-allowed; }
+.plan-attention { animation: planAttention 1.2s ease-out 1; }
+@keyframes planAttention { 0%, 40% { box-shadow: 0 0 0 2px rgba(152,136,255,.65); } 100% { box-shadow: 0 0 0 2px rgba(152,136,255,0); } }

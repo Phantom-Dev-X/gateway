@@ -452,7 +452,7 @@ test('stage returns read-only tool errors to model and continues after recovery'
     phase++;
     if (phase === 1) return { content:'', tool_calls:[{ id:'r1', name:'read_file', arguments:JSON.stringify({path:'missing.js'}) }], finish_reason:'tool_calls' };
     if (phase === 2) {
-      assert.match(body.messages.at(-1).content, /File not found: missing\.js/);
+      assert.match(body.messages.at(-1).content, /read_file is limited to this stage's files/);
       return { content:'', tool_calls:[{ id:'r2', name:'read_file', arguments:JSON.stringify({path:'good.js'}) }], finish_reason:'tool_calls' };
     }
     if (phase === 3) return { content:'', tool_calls:[{ id:'e1', name:'edit_file', arguments:JSON.stringify({path:'good.js',target:'a',replacement:'b'}) }], finish_reason:'tool_calls' };
