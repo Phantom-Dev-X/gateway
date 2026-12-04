@@ -47,3 +47,23 @@ test('strict is only for Cohere, needs a required parameter, and respects the 20
   assert.equal(applyCohereStrictTools({ tools: [big] }, 'cohere', 'm'), false);
   assert.equal(applyCohereStrictTools({ messages: [] }, 'cohere', 'm'), false);
 });
+
+test('text-only content arrays are flattened to strings (Cloudflare rejects arrays); image arrays are kept', async () => {
+  const { flattenTextContent } = await import('../src/router/adapters/openaiCompat.js');
+  const img = [{ type: 'text', text: 'what is this?' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }];
+  const original = [
+    { role: 'system', content: [{ type: 'text', text: 'You are Roo.' }] },
+    { role: 'user', content: [{ type: 'text', text: 'Fix the bug.' }, { type: 'text', text: '<environment_details>x</environment_details>' }] },
+    { role: 'assistant', content: 'ok' },
+    { role: 'tool', tool_call_id: 't1', content: [{ type: 'text', text: 'file contents' }] },
+    { role: 'user', content: img },
+  ];
+  const body = { messages: original };
+  assert.equal(flattenTextContent(body), 3);
+  assert.equal(body.messages[0].content, 'You are Roo.');
+  assert.equal(body.messages[1].content, 'Fix the bug.\n\n<environment_details>x</environment_details>');
+  assert.equal(body.messages[2].content, 'ok');
+  assert.equal(body.messages[3].content, 'file contents');
+  assert.equal(body.messages[4].content, img, 'image content untouched');
+  assert.ok(Array.isArray(original[0].content), 'the caller\'s payload is not mutated (failover retries reuse it)');
+});

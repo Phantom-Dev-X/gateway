@@ -56,6 +56,26 @@ function compactForGroq(body) {
 }
 
 /**
+ * Text-only content arrays → one string. Clients like Roo Code send content as
+ * [{type:'text',text}, …]; string content is accepted by every OpenAI-compatible
+ * provider, while some (Cloudflare Workers AI and others) reject arrays outright
+ * ("Type mismatch of '/messages/0/content', 'array' not in 'string'").
+ * Arrays with images or files are left as they are (the provider must support them).
+ */
+export function flattenTextContent(body) {
+  if (!Array.isArray(body?.messages)) return 0;
+  let changed = 0;
+  body.messages = body.messages.map((m) => {
+    if (!m || !Array.isArray(m.content)) return m;
+    const textOnly = m.content.every((p) => typeof p === 'string' || (p && (p.type === 'text' || p.type === 'input_text') && typeof p.text === 'string'));
+    if (!textOnly) return m;
+    changed++;
+    return { ...m, content: m.content.map((p) => (typeof p === 'string' ? p : p.text)).join('\n\n') };
+  });
+  return changed;
+}
+
+/**
  * Provider-specific request fields that make reasoning ("thinking") come back in
  * the response so clients can stream it. Only fields documented by each provider
  * are added; anything unknown is left alone. Returns the list of added keys so a
@@ -163,6 +183,9 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
     const cap = getModelMaxOutputTokens(provider.id, modelId);
     upstreamBody.max_tokens = Math.min(Math.max(1, upstreamBody.max_tokens), cap);
   }
+
+  // Text-only content arrays become strings (some providers reject arrays).
+  flattenTextContent(upstreamBody);
 
   // Avoid passing unsupported client-only fields
   delete upstreamBody.stream_options;
