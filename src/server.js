@@ -27,8 +27,10 @@ app.use((req, res, next) => {
   next();
 });
 
+const STARTED_AT = new Date().toISOString();
+// features: lets diagnostics confirm which fixes the RUNNING gateway has (a restart is needed after a pull).
 app.get('/health', (_req, res) => {
-  res.json({ ok: true, service: 'studio-index-ai-gateway', port: PORT });
+  res.json({ ok: true, service: 'studio-index-ai-gateway', port: PORT, startedAt: STARTED_AT, features: ['flatten-content-v2'] });
 });
 
 // Universal AI Client Endpoints (OpenCode Desktop, Antigravity, Claude tools)
