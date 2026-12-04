@@ -149,6 +149,19 @@ export const TOOL_DEFS: ToolDef[] = [
     }
   ),
   fn(
+    "propose_plan",
+    "Build mode. Show the user your plan before you act. Research first (search/read the files involved), then call this ONCE with a concrete plan. " +
+      "If the plan changes files (non-empty `files`), the user may have to approve it before any edit_file/write_file is allowed, and you may only edit the listed files. " +
+      "A read-only plan (empty `files`) is shown and you continue immediately. If the result says the user asked for changes, revise and call propose_plan again.",
+    {
+      summary: { type: "string", description: "One or two sentences: what is wrong / what the user wants, and your approach." },
+      steps: { type: "array", items: { type: "string" }, description: "Ordered, concrete steps (1-15). Each step names the file/function it touches." },
+      files: { type: "array", items: { type: "string" }, description: "Exact workspace-relative paths you will create or modify. Empty array if the plan only reads." },
+      verification: { type: "string", description: "How you will check the result (test/build command, or what to re-read). Optional." },
+    },
+    ["summary", "steps", "files"]
+  ),
+  fn(
     "offer_plan_finalization",
     "Plan mode only. After you have written a concrete, actionable draft plan (steps, exact files, verification), call this with the full draft so the user can choose to finalize it. Never use for ordinary questions or discussion. It does not execute anything.",
     { draft: { type: "string", description: "The complete proposed plan with actionable steps and files." } },
@@ -184,6 +197,7 @@ export const TOOL_EXAMPLES: Record<string, string> = {
   write_file: '{"path":"src/new-file.ts","content":"full file content"}',
   run_command: '{"command":"npm test"}',
   ask_question: '{"question":"Which option?","options":["A","B"]}',
+  propose_plan: '{"summary":"Port is hard-coded; read it from env.","steps":["src/app.js: use process.env.PORT with 3000 fallback"],"files":["src/app.js"]}',
   web_search: '{"query":"search terms"}',
   fetch_url: '{"url":"https://example.com"}',
   recall_memory: '{"id":"snap_abc123"}',
@@ -201,6 +215,7 @@ const TOOL_ALIASES: Record<string, string> = {
   edit: "edit_file", replace: "edit_file", str_replace: "edit_file", str_replace_editor: "edit_file", replace_in_file: "edit_file", apply_diff: "edit_file", search_replace: "edit_file", search_and_replace: "edit_file", modify_file: "edit_file", update_file: "edit_file",
   write: "write_file", create_file: "write_file", write_to_file: "write_file", save_file: "write_file", new_file: "write_file",
   bash: "run_command", shell: "run_command", exec: "run_command", execute: "run_command", execute_command: "run_command", run: "run_command", terminal: "run_command", run_terminal_cmd: "run_command", run_shell_command: "run_command",
+  plan: "propose_plan", create_plan: "propose_plan", make_plan: "propose_plan", submit_plan: "propose_plan", exit_plan_mode: "propose_plan",
   ask: "ask_question", ask_user: "ask_question", ask_followup_question: "ask_question", question: "ask_question",
   websearch: "web_search", google: "web_search", search_web: "web_search",
   fetch: "fetch_url", webfetch: "fetch_url", web_fetch: "fetch_url", open_url: "fetch_url", browse: "fetch_url",
@@ -236,6 +251,12 @@ const ALIASES: Record<string, Record<string, string[]>> = {
   },
   write_file: { content: ["contents", "text", "file_text", "code", "data", "body", "file_content"] },
   run_command: { command: ["cmd", "script", "shell_command", "commandLine", "command_line"] },
+  propose_plan: {
+    summary: ["description", "overview", "goal", "title", "plan_summary", "explanation"],
+    steps: ["plan", "tasks", "todos", "todo", "items", "actions"],
+    files: ["files_to_change", "files_to_modify", "filesToChange", "changed_files", "paths", "target_files", "file_paths"],
+    verification: ["verify", "test_plan", "testing", "checks"],
+  },
 };
 
 const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results"]);
@@ -267,6 +288,13 @@ export function normalizeToolArgs(name: string, args: any): { args: any; notes: 
     if (BOOL_FIELDS.has(key) && typeof out[key] === "string" && /^(true|false)$/i.test(out[key])) out[key] = out[key].toLowerCase() === "true";
   }
   if (Array.isArray(out.path) && out.path.length === 1 && typeof out.path[0] === "string") out.path = out.path[0];
+  if (name === "propose_plan") {
+    // Weak models send lists as one string ("1. a\n2. b" or "a.ts, b.ts"); accept both.
+    if (typeof out.steps === "string") out.steps = out.steps.split(/\r?\n/).map((x: string) => x.replace(/^\s*(?:[-*]|\d+[.)])\s*/, "").trim()).filter(Boolean);
+    if (typeof out.files === "string") out.files = out.files.split(/[\n,]/).map((x: string) => x.trim()).filter(Boolean);
+    if (Array.isArray(out.steps)) out.steps = out.steps.map((x: any) => typeof x === "string" ? x : x && typeof x === "object" ? String(x.description ?? x.step ?? x.title ?? x.content ?? JSON.stringify(x)) : String(x));
+    if (Array.isArray(out.files)) out.files = out.files.map((x: any) => typeof x === "string" ? x : String(x?.path ?? x?.file ?? "")).filter(Boolean);
+  }
   return { args: out, notes };
 }
 

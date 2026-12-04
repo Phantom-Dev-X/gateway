@@ -22,7 +22,11 @@ type UiHistEntry =
   | { kind: "error"; text: string }
   | { kind: "note"; text: string }
   | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
-  | { kind: "question"; question: string; options?: string[]; answer?: string };
+  | { kind: "question"; question: string; options?: string[]; answer?: string }
+  | { kind: "plan"; summary: string; steps: string[]; files: string[]; verification?: string; status: PlanCardStatus; feedback?: string };
+
+type PlanCardStatus = "read" | "auto" | "pending" | "approved" | "changes" | "rejected" | "cancelled";
+interface PlanData { summary: string; steps: string[]; files: string[]; verification?: string }
 
 type ToWebview =
   | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string }
@@ -40,6 +44,7 @@ type ToWebview =
   | { type: "approvalRequest"; callId: string; name: string; args: string; diff?: string }
   | { type: "imageApprovalRequest"; callId: string; filename: string; provider: string; reason: string; question: string }
   | { type: "questionRequest"; callId: string; question: string; options?: string[] }
+  | { type: "planProposal"; callId: string; summary: string; steps: string[]; files: string[]; verification?: string; kind: "read" | "edit"; status: "read" | "auto" | "pending" }
   | { type: "chatEnd"; error?: string }
   | { type: "clear" }
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
@@ -54,7 +59,8 @@ type ToWebview =
   | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
   | { type: "discussPlanResult"; ok: boolean; message: string }
   | { type: "planFinished" }
-  | { type: "shellPolicy"; enabled: boolean };
+  | { type: "shellPolicy"; enabled: boolean }
+  | { type: "planPolicy"; enabled: boolean };
 
 type FromWebview =
   | { type: "ready" }
@@ -69,6 +75,8 @@ type FromWebview =
   | { type: "attachDropped"; path: string }
   | { type: "attachImage" }
   | { type: "toggleAutoShell" }
+  | { type: "toggleAutoPlans" }
+  | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }
   | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
   | { type: "listChats" }
   | { type: "openChat"; id: string }
@@ -107,6 +115,7 @@ const jumpBtn = $<HTMLButtonElement>("#jump-bottom");
 const composer = $("#composer");
 const dropOverlay = $("#drop-overlay");
 const autoShellBtn = $<HTMLButtonElement>("#btn-auto-shell");
+const autoPlansBtn = $<HTMLButtonElement>("#btn-auto-plans");
 const imageBtn = $<HTMLButtonElement>("#btn-image");
 const historyBtn = $<HTMLButtonElement>("#btn-history");
 const historyCloseBtn = $<HTMLButtonElement>("#btn-history-close");
@@ -123,6 +132,8 @@ let gatewayUrl = "http://localhost:4000";
 let busy = false;
 let pendingChoice: "plan" | "interaction" | null = null;
 let discussInFlight = false;
+/** A plan card waiting for Approve / Reject / Request changes. */
+let pendingPlan: { data: PlanData } | null = null;
 let resumeTimer: ReturnType<typeof setInterval> | undefined;
 let attachments: Attachment[] = [];
 let assistantBuf = "";
@@ -292,6 +303,9 @@ function renderHistory(entries: UiHistEntry[]) {
         break;
       case "question":
         appendQuestionDone(e.question, e.options, e.answer, false);
+        break;
+      case "plan":
+        chatEl.appendChild(buildPlanCard(e, e.status, e.feedback));
         break;
     }
   }
@@ -934,6 +948,115 @@ function addApprovalCard(callId: string, name: string, args: string, diff?: stri
   scrollBottom(true);
 }
 
+/* ------------------------------------------------------------------ */
+/* Plan cards (Build mode: research → plan → approval → act)           */
+/* ------------------------------------------------------------------ */
+
+const PLAN_STATUS_LABEL: Record<PlanCardStatus, string> = {
+  read: "Read-only · continuing",
+  auto: "Auto-approved · continuing",
+  pending: "Waiting for your approval",
+  approved: "✓ Approved",
+  changes: "✎ Changes requested",
+  rejected: "✕ Rejected",
+  cancelled: "Cancelled or interrupted",
+};
+
+function setPlanStatus(card: HTMLElement, status: PlanCardStatus, feedback?: string) {
+  card.dataset.status = status;
+  const badge = card.querySelector(".plan-status");
+  if (badge) { badge.className = `plan-status ${status}`; badge.textContent = PLAN_STATUS_LABEL[status]; }
+  card.querySelector(".plan-feedback")?.remove();
+  if (feedback) {
+    const fb = document.createElement("div"); fb.className = "plan-feedback";
+    const label = document.createElement("span"); label.className = "answer-label"; label.textContent = "Your changes";
+    fb.append(label, document.createTextNode(" " + feedback));
+    card.appendChild(fb);
+  }
+  if (status !== "pending") { card.classList.add("resolved"); delete card.dataset.pendingInteraction; card.querySelector(".plan-decide")?.remove(); }
+}
+
+function buildPlanCard(plan: PlanData, status: PlanCardStatus, feedback?: string, onDecide?: (approved: boolean, feedback?: string) => void): HTMLElement {
+  const card = document.createElement("section");
+  card.className = "card plan-card";
+  const head = document.createElement("div"); head.className = "plan-head";
+  const title = document.createElement("h4"); title.textContent = plan.files.length ? "📋 Plan" : "🔎 Plan (read-only)";
+  const badge = document.createElement("span"); badge.className = "plan-status";
+  head.append(title, badge); card.appendChild(head);
+
+  const summary = document.createElement("div"); summary.className = "plan-summary md";
+  summary.innerHTML = renderMarkdown(plan.summary); card.appendChild(summary);
+
+  const ol = document.createElement("ol"); ol.className = "plan-steps md";
+  for (const step of plan.steps) { const li = document.createElement("li"); li.innerHTML = renderMarkdown(step).replace(/^<p>|<\/p>\s*$/g, ""); ol.appendChild(li); }
+  card.appendChild(ol);
+
+  if (plan.files.length) {
+    const files = document.createElement("div"); files.className = "plan-files";
+    const label = document.createElement("span"); label.className = "plan-label"; label.textContent = "Files to change";
+    files.appendChild(label);
+    for (const f of plan.files) { const chip = document.createElement("code"); chip.className = "plan-file"; chip.textContent = f; files.appendChild(chip); }
+    card.appendChild(files);
+  }
+  if (plan.verification) {
+    const v = document.createElement("div"); v.className = "plan-verify";
+    const label = document.createElement("span"); label.className = "plan-label"; label.textContent = "Check";
+    v.append(label, document.createTextNode(" " + plan.verification)); card.appendChild(v);
+  }
+
+  if (status === "pending" && onDecide) {
+    card.dataset.pendingInteraction = "1";
+    const box = document.createElement("div"); box.className = "plan-decide";
+    const actions = document.createElement("div"); actions.className = "card-actions";
+    const approve = document.createElement("button"); approve.type = "button"; approve.className = "card-btn"; approve.textContent = "Approve & start";
+    const reject = document.createElement("button"); reject.type = "button"; reject.className = "card-btn danger"; reject.textContent = "Reject";
+    actions.append(approve, reject);
+    const row = document.createElement("div"); row.className = "other-row";
+    const inp = document.createElement("input"); inp.type = "text"; inp.placeholder = "Request changes to the plan…";
+    const go = document.createElement("button"); go.type = "button"; go.className = "card-btn secondary"; go.textContent = "Send changes";
+    row.append(inp, go);
+    box.append(actions, row); card.appendChild(box);
+    const decide = (approved: boolean, fb?: string) => {
+      setPlanStatus(card, approved ? "approved" : fb ? "changes" : "rejected", fb);
+      onDecide(approved, fb);
+    };
+    approve.addEventListener("click", () => decide(true));
+    reject.addEventListener("click", () => decide(false));
+    const sendChanges = () => { const v = inp.value.trim(); if (v) decide(false, v); else inp.focus(); };
+    go.addEventListener("click", sendChanges);
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendChanges(); } });
+  }
+  setPlanStatus(card, status, feedback);
+  return card;
+}
+
+function addPlanProposal(callId: string, plan: PlanData, status: "read" | "auto" | "pending") {
+  clearEmpty();
+  finishReadGroup();
+  finishReasoning();
+  const data: PlanData = { summary: plan.summary, steps: plan.steps, files: plan.files, ...(plan.verification ? { verification: plan.verification } : {}) };
+  if (status !== "pending") {
+    const card = buildPlanCard(data, status);
+    chatEl.appendChild(card);
+    pushHist({ kind: "plan", ...data, status });
+    showThinkingAfter(card);
+    return;
+  }
+  hideThinking();
+  pendingChoice = "interaction"; setBusy(true);
+  pendingPlan = { data };
+  const card = buildPlanCard(data, "pending", undefined, (approved, feedback) => {
+    pendingChoice = null; pendingPlan = null;
+    vscode.postMessage({ type: "planDecision", callId, approved, ...(feedback ? { feedback } : {}) });
+    pushHist({ kind: "plan", ...data, status: approved ? "approved" : feedback ? "changes" : "rejected", ...(feedback ? { feedback } : {}) });
+    setBusy(true);
+    showThinkingAfter(card);
+  });
+  chatEl.appendChild(card);
+  stickToBottom = true;
+  scrollBottom(true);
+}
+
 /** Build a question card. When `answered`, it stays in the transcript with the reply. */
 function buildQuestionCard(
   question: string,
@@ -1243,6 +1366,7 @@ attachBtn.addEventListener("click", () => {
 });
 imageBtn.addEventListener("click", () => vscode.postMessage({ type: "attachImage" }));
 autoShellBtn.addEventListener("click", () => vscode.postMessage({ type: "toggleAutoShell" }));
+autoPlansBtn.addEventListener("click", () => vscode.postMessage({ type: "toggleAutoPlans" }));
 
 modelSel.addEventListener("change", () => {
   model = modelSel.value as GatewayModel;
@@ -1426,6 +1550,14 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       setFinalizedPlan(null);
       break;
 
+    case "planPolicy":
+      autoPlansBtn.textContent = msg.enabled ? "Plans: auto" : "Plans: ask";
+      autoPlansBtn.setAttribute("aria-pressed", String(msg.enabled));
+      autoPlansBtn.title = msg.enabled
+        ? "Plans are shown and carried out immediately. Click so plans that edit files wait for your approval."
+        : "Plans that edit files wait for your approval (read-only plans always continue). Click to auto-approve plans.";
+      break;
+
     case "shellPolicy":
       autoShellBtn.textContent = msg.enabled ? "⚠ Auto shell ON" : "Auto shell OFF";
       autoShellBtn.setAttribute("aria-pressed", String(msg.enabled));
@@ -1499,6 +1631,10 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
       addApprovalCard(msg.callId, msg.name, msg.args, msg.diff);
       break;
 
+    case "planProposal":
+      addPlanProposal(msg.callId, msg, msg.status);
+      break;
+
     case "questionRequest":
       pendingChoice = "interaction"; setBusy(true);
       hideThinking();
@@ -1507,6 +1643,11 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
 
     case "chatEnd":
       finishReadGroup();
+      if (pendingPlan) {
+        pushHist({ kind: "plan", ...pendingPlan.data, status: "cancelled" });
+        chatEl.querySelectorAll<HTMLElement>(".plan-card[data-pending-interaction]").forEach(card => setPlanStatus(card, "cancelled"));
+        pendingPlan = null;
+      }
       if (pendingChoice === "interaction") {
         pendingChoice = null;
         chatEl.querySelectorAll<HTMLElement>("[data-pending-interaction]").forEach(card => {

@@ -83,6 +83,12 @@
           "scope": "application",
           "description": "Automatically run AI-proposed shell commands in trusted workspaces during Build mode and approved plan stages without asking. WARNING: commands can execute arbitrary code, delete files, access secrets or the network, and bypass stage file-scope restrictions. Plan mode and final review stay read-only. Enable only if you accept these risks."
         },
+        "studioIndexCoder.autoApprovePlans": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Build mode: the agent researches, then shows a plan before editing. When OFF (default), plans that change files wait for your approval; read-only plans always continue automatically. When ON, every plan is shown and carried out immediately. Toggle with the \"Plans\" button in the chat bar."
+        },
         "studioIndexCoder.visionProvider": {
           "type": "string",
           "enum": [

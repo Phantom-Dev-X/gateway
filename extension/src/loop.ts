@@ -29,22 +29,65 @@ export const FINALIZE_PLAN_PROMPT = `Create a staged execution plan for the user
 Every stage must list 1–20 exact workspace-relative file paths to modify, with no wildcards. No mutations outside those files are allowed. Use 1 to 20 sequential, small stages. Pick the group independently per stage by difficulty. Include necessary interfaces and context in each prompt; assume the executor has no earlier chat, but can read workspace files. If a stage needs an attached image, include its exact imageId and instruct the executor to recall the cached image description; if the original is required as a project asset, specify an approved new file path and use save_image. Include necessary verification steps; shell commands are subject to user settings. Include final integration criteria in the last stage. Do not execute any changes while planning.`;
 
 /**
+ * What we learned about the model's thinking from its last response:
+ *  - "unknown": first request (or nothing learned yet for this group)
+ *  - "native":  it streamed reasoning through a provider reasoning field (R1, Qwen, Gemini thinking, gpt-oss…)
+ *  - "tags":    no native reasoning, but it wrote a <think> block as instructed
+ *  - "none":    it skipped thinking entirely → the next reminder escalates
+ */
+export type ThinkState = "unknown" | "native" | "tags" | "none";
+
+/**
  * Recency matters for weaker models: instructions at the very end of the context are followed far
  * more reliably than ones buried in the system prompt (Claude Code uses <system-reminder> tags the
  * same way). The reminder is added only to the outgoing request — never stored in history.
+ * Models with built-in reasoning are not asked for a second <think> block (no double thinking).
  */
-export function withThinkReminder(messages: ChatMessage[], skippedLast: boolean): ChatMessage[] {
+export function withThinkReminder(messages: ChatMessage[], state: ThinkState | boolean, extra = ""): ChatMessage[] {
   const last = messages[messages.length - 1];
   if (!last || (last.role !== "user" && last.role !== "tool") || typeof last.content !== "string") return messages;
-  const note = skippedLast
-    ? "Your previous response skipped the mandatory <think> block. Start THIS response with <think> (Goal / Known / Missing / Next), then respond or call tools."
-    : "Start your response with the <think> block (Goal / Known / Missing / Next), then respond or call tools.";
+  const st: ThinkState = state === true ? "none" : state === false ? "tags" : state;
+  const notes: Record<ThinkState, string> = {
+    unknown: "Think first — in your built-in reasoning if you have it, otherwise in a <think> block (Goal / Known / Missing / Next) — then respond or call tools.",
+    native: "Think first in your built-in reasoning (no separate <think> block needed), then respond or call tools.",
+    tags: "Start your response with the <think> block (Goal / Known / Missing / Next), then respond or call tools.",
+    none: "Your previous response skipped the mandatory thinking. Start THIS response with a <think> block (Goal / Known / Missing / Next), then respond or call tools.",
+  };
+  const note = notes[st] + (extra ? ` ${extra}` : "");
   return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n<system-reminder>${note}</system-reminder>` }];
+}
+
+/** Tools whose progress is shown by their own card instead of a tool row. */
+const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan"]);
+const FILE_WRITE_TOOLS = ["edit_file", "write_file", "save_image"];
+
+export interface PlanProposal { summary: string; steps: string[]; files: string[]; verification?: string }
+
+/** Validate propose_plan arguments (already alias-normalized by prepareToolCall). */
+export function parsePlanProposal(rawArgs: string): { plan?: PlanProposal; error?: string } {
+  let a: any;
+  try { a = JSON.parse(rawArgs || "{}"); } catch { return { error: "propose_plan arguments must be a JSON object." }; }
+  const summary = typeof a.summary === "string" ? a.summary.trim() : "";
+  const steps = Array.isArray(a.steps) ? a.steps.map((x: any) => String(x).trim()).filter(Boolean) : [];
+  const files = Array.isArray(a.files) ? [...new Set<string>(a.files.map((x: any) => String(x).trim().replace(/\\/g, "/").replace(/^\.\//, "")).filter(Boolean))] : null;
+  const example = ' Example: {"summary":"…","steps":["src/app.js: …"],"files":["src/app.js"]}';
+  if (!summary || summary.length > 2000) return { error: "propose_plan needs a summary (1-2000 characters)." + example };
+  if (!steps.length || steps.length > 30) return { error: "propose_plan needs 1-30 concrete steps." + example };
+  if (!files) return { error: "propose_plan needs files: the exact paths you will create or modify ([] if the plan only reads)." + example };
+  if (files.length > 40) return { error: "Too many files for one plan (max 40). Split the work into smaller plans." };
+  if (files.some(f => /[*?]/.test(f))) return { error: "List exact file paths in files, no wildcards." };
+  const verification = typeof a.verification === "string" && a.verification.trim() ? a.verification.trim().slice(0, 1000) : undefined;
+  return { plan: { summary, steps: steps.map((x: string) => x.slice(0, 600)), files, verification } };
 }
 
 interface PendingApproval {
   callId: string;
   resolve: (approved: boolean) => void;
+}
+
+interface PendingPlan {
+  callId: string;
+  resolve: (decision: { approved: boolean; feedback?: string }) => void;
 }
 
 interface PendingQuestion {
@@ -57,6 +100,9 @@ export class AgentLoop {
   private busy = false;
   private pendingApproval: PendingApproval | null = null;
   private pendingQuestion: PendingQuestion | null = null;
+  private pendingPlan: PendingPlan | null = null;
+  /** Per model group: did its last response stream native reasoning? Avoids asking for double thinking. */
+  private nativeReasoningByGroup = new Map<string, boolean>();
   private history: ChatMessage[] = [];
   /** Last finalized plan text (set by finalizePlan, consumed by executePlan). */
   private finalizedPlan: string | null = null;
@@ -82,7 +128,9 @@ export class AgentLoop {
     private getRootName: () => string,
     private getExtraPrompt: () => string,
     private getAutoApproveShellCommands: () => boolean = () => false,
-    private getVisionProvider: () => "groq" | "openrouter" | "cloudflare" = () => "groq"
+    private getVisionProvider: () => "groq" | "openrouter" | "cloudflare" = () => "groq",
+    /** When true, plans that change files are approved automatically (read-only plans always are). */
+    private getAutoApprovePlans: () => boolean = () => false
   ) {}
 
   get isBusy() {
@@ -323,6 +371,19 @@ export class AgentLoop {
       this.pendingQuestion.resolve("[User stopped the agent]");
       this.pendingQuestion = null;
     }
+    if (this.pendingPlan) {
+      this.pendingPlan.resolve({ approved: false });
+      this.pendingPlan = null;
+    }
+  }
+
+  /** Called when the webview approves a proposed plan, or rejects it (optionally asking for changes). */
+  decidePlan(callId: string, approved: boolean, feedback?: string) {
+    if (this.pendingPlan && this.pendingPlan.callId === callId) {
+      this.pendingPlan.resolve({ approved, feedback: feedback?.trim() ? feedback.trim().slice(0, 4000) : undefined });
+      this.pendingPlan = null;
+      this.post({ type: "busy", busy: true });
+    }
   }
 
   /** Called when webview answers a question card. */
@@ -376,18 +437,33 @@ export class AgentLoop {
         reviewOnly: !!opts?.reviewOnly,
         hasImages,
         environment,
+        autoPlans: this.getAutoApprovePlans(),
       }),
     };
     // Only offer tools that can actually be used in this mode, so the model can't pick a blocked one.
     const readOnlyTools = mode === "plan" || !!opts?.reviewOnly;
+    // Build mode outside a staged plan: research → propose_plan → (approval) → edit.
+    const planFirst = mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet;
+    /** Files of the accepted plan (resolved absolute paths); null until a plan that edits is accepted. */
+    let acceptedPlanFiles: string[] | null = null;
+    const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+    const planGate = (rawArgs: string): string | null => {
+      if (!acceptedPlanFiles) return "Blocked: no accepted plan yet. Finish researching, then call propose_plan with a summary, the steps and the exact files you will change. Edit only after the plan is accepted.";
+      let target = "";
+      try { target = resolveWorkspacePath(JSON.parse(rawArgs).path); } catch { return null; /* the tool reports the bad path itself */ }
+      if (acceptedPlanFiles.some(p => samePath(p, target))) return null;
+      const allowed = acceptedPlanFiles.map(p => { try { return toWorkspaceRelative(p); } catch { return p; } }).join(", ");
+      return `Blocked: this file is not in the accepted plan (plan files: ${allowed}). If it really must change, call propose_plan again with the updated files list.`;
+    };
     const toolsForTurn = TOOLS.filter((t) => {
       const n = t.function.name;
       if (readOnlyTools && isMutating(n)) return false;
       if (n === "offer_plan_finalization" && (mode !== "plan" || opts?.stage || opts?.reviewOnly)) return false;
+      if (n === "propose_plan" && !planFirst) return false;
       if ((n === "inspect_image" || n === "save_image") && !hasImages) return false;
       return true;
     });
-    let skippedThinking = false;
+    let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
     /** Identical read results seen in this send(), to stop wasteful re-reads. */
     const readCache = new Map<string, { output: string; repeats: number }>();
 
@@ -434,7 +510,7 @@ export class AgentLoop {
         const result = await this.gateway.chatStream(
           {
             model,
-            messages: withThinkReminder(messages, skippedThinking),
+            messages: withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : ""),
             ...(opts?.quiet ? {} : { tools: toolsForTurn as unknown as unknown[], tool_choice: "auto" }),
             stream: true,
             gateway_plan_stage: !!opts?.stage,
@@ -449,8 +525,12 @@ export class AgentLoop {
           onReasoning
         );
         closeThinking();
-        // Track compliance with the mandatory thinking block; the next request gets a firmer nudge.
-        skippedThinking = !String((result as any).reasoning || "").trim();
+        // Learn how this model thinks: native reasoners aren't asked for a second <think> block;
+        // a response with no thinking at all makes the next reminder firmer.
+        const native = !!(result as any).nativeReasoning;
+        const thought = !!String((result as any).reasoning || "").trim();
+        thinkState = native ? "native" : thought ? "tags" : "none";
+        if (native || thought) this.nativeReasoningByGroup.set(model, native);
 
         // Prefer accumulated result content if deltas were missed. The gateway's display tag
         // ("*[BUILD | SONNET -> model]*") is UI-only; keep it out of the model's history.
@@ -534,11 +614,11 @@ export class AgentLoop {
             const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: toolOutput };
             messages.push(toolMsg);
             this.history.push(toolMsg);
-            if (tc.name !== "offer_plan_finalization") this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
+            if (!OWN_CARD_TOOLS.has(tc.name)) this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
             continue;
           }
           if (opts?.stage && !opts.reviewOnly && ["edit_file", "write_file", "save_image"].includes(tc.name)) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "editing", detail: `Attempting ${tc.name}.` });
-          if (tc.name !== "offer_plan_finalization") this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
+          if (!OWN_CARD_TOOLS.has(tc.name)) this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
 
           let toolOutput: string;
           let toolOk = true;
@@ -557,6 +637,12 @@ export class AgentLoop {
             toolOk = false; toolOutput = tc.prepError;
           } else if (outsideScope) {
             toolOk = false; toolOutput = `Edit blocked: file is outside the approved scope for this stage. Approved files: ${(opts?.allowedPaths || []).map(p => { try { return toWorkspaceRelative(p); } catch { return p; } }).join(", ")}`;
+          } else if (planFirst && FILE_WRITE_TOOLS.includes(tc.name) && planGate(tc.arguments)) {
+            toolOk = false; toolOutput = planGate(tc.arguments)!;
+          } else if (tc.name === "propose_plan") {
+            const res = await this.handlePlanProposal(tc.id, tc.arguments, planFirst, signal);
+            toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
+            if (res.acceptedFiles) acceptedPlanFiles = res.acceptedFiles;
           } else if (opts?.reviewOnly && isMutating(tc.name)) {
             toolOk = false; toolOutput = "Mutations and commands are forbidden during final review.";
           } else if (!vscode.workspace.isTrusted && isMutating(tc.name)) {
@@ -653,7 +739,7 @@ export class AgentLoop {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); } }
             catch { failed = true; }
           }
-          if (tc.name !== "offer_plan_finalization") this.post({
+          if (!OWN_CARD_TOOLS.has(tc.name)) this.post({
             type: "toolEnd",
             callId: tc.id,
             name: tc.name,
@@ -702,6 +788,7 @@ export class AgentLoop {
       if (!this.planRunning) { this.busy = false; this.abort = null; }
       this.pendingApproval = null;
       this.pendingQuestion = null;
+      this.pendingPlan = null;
       if (!opts?.quiet) this.post({ type: "assistantDone" });
       if (!opts?.internal) {
         this.post({ type: "chatEnd", error });
@@ -713,6 +800,35 @@ export class AgentLoop {
       }
     }
     return { output, error, failed, touched, reads, rateLimited };
+  }
+
+  /**
+   * Show a proposed plan. Read-only plans (no files) continue automatically; plans that change files
+   * continue automatically only when the user turned on auto-approve, otherwise they wait for the user.
+   */
+  private async handlePlanProposal(callId: string, rawArgs: string, allowed: boolean, signal: AbortSignal): Promise<{ ok: boolean; output: string; rejected?: boolean; acceptedFiles?: string[] }> {
+    if (!allowed) return { ok: false, output: "propose_plan is only available in Build mode. Continue with the current task." };
+    const { plan, error } = parsePlanProposal(rawArgs);
+    if (!plan) return { ok: false, output: error! };
+    const resolved: string[] = []; const bad: string[] = [];
+    for (const f of plan.files) { try { resolved.push(resolveWorkspacePath(f)); } catch { bad.push(f); } }
+    if (bad.length) return { ok: false, output: `These plan paths are invalid or outside the workspace: ${bad.join(", ")}. Use workspace-relative paths.` };
+    const kind: "read" | "edit" = plan.files.length ? "edit" : "read";
+    const auto = kind === "read" || this.getAutoApprovePlans();
+    this.post({ type: "planProposal", callId, ...plan, kind, status: kind === "read" ? "read" : auto ? "auto" : "pending" });
+    const decision = auto ? { approved: true } as { approved: boolean; feedback?: string } : await new Promise<{ approved: boolean; feedback?: string }>((resolve) => { this.pendingPlan = { callId, resolve }; });
+    if (signal.aborted) return { ok: false, output: "The user stopped the agent before deciding on the plan.", rejected: true };
+    const fileList = plan.files.join(", ");
+    if (decision.approved) {
+      if (kind === "read") return { ok: true, output: "Plan shown to the user. It only reads, so no approval is needed — carry it out now." };
+      return {
+        ok: true, acceptedFiles: resolved,
+        output: `${auto ? "Plan auto-approved (the user's setting)." : "The user APPROVED the plan."} Carry it out now, step by step. You may edit only: ${fileList}.` +
+          (decision.feedback ? ` User note: ${decision.feedback}` : ""),
+      };
+    }
+    if (decision.feedback) return { ok: true, output: `The user did NOT approve the plan yet and asked for changes: "${decision.feedback}". Revise the plan (research more if needed) and call propose_plan again. Do not edit files until a plan is approved.` };
+    return { ok: false, rejected: true, output: "The user rejected the plan. Do not edit any files. Briefly ask what they would like instead." };
   }
 
   private async runTool(name: string, rawArgs: string, imageInspectionApproved = false) {

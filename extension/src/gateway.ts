@@ -103,6 +103,8 @@ export class GatewayClient {
   ): Promise<{
     content: string;
     reasoning: string;
+    /** True when the provider streamed reasoning through a native field (not <think> tags in the text). */
+    nativeReasoning: boolean;
     tool_calls: { id: string; name: string; arguments: string; extra_content?: unknown }[];
     finish_reason: string | null;
   }> {
@@ -128,6 +130,7 @@ export class GatewayClient {
     let buf = "";
     let content = "";
     let reasoning = "";
+    let nativeReasoning = false;
     // Accumulate tool_calls by index — OpenAI splits `function.arguments` across chunks.
     const toolAcc = new Map<number, { id: string; name: string; arguments: string; extra_content?: unknown }>();
     let finish_reason: string | null = null;
@@ -164,7 +167,7 @@ export class GatewayClient {
       if (choice.finish_reason) finish_reason = choice.finish_reason;
       const delta = choice.delta || {};
       const think = reasoningFromDelta(delta);
-      if (think) emit({ text: "", thinking: think });
+      if (think) { if (think.trim()) nativeReasoning = true; emit({ text: "", thinking: think }); }
       if (typeof delta.content === "string" && delta.content) {
         let piece = delta.content;
         if (firstContent) {
@@ -215,7 +218,7 @@ export class GatewayClient {
       }))
       .filter((t) => t.name);
 
-    return { content, reasoning, tool_calls, finish_reason };
+    return { content, reasoning, nativeReasoning, tool_calls, finish_reason };
   }
 
   async completeTurn(turnId: string): Promise<void> {

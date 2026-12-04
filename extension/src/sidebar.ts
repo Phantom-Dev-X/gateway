@@ -38,7 +38,9 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
       () => vscode.workspace.getConfiguration("studioIndexCoder").get<string>("systemPrompt", ""),
       // Only a user-level explicit opt-in is accepted: a workspace cannot enable it.
       () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true,
-      () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<"groq" | "openrouter" | "cloudflare">("visionProvider")?.globalValue || "groq"
+      () => vscode.workspace.getConfiguration("studioIndexCoder").inspect<"groq" | "openrouter" | "cloudflare">("visionProvider")?.globalValue || "groq",
+      // User-level only, like auto shell: a cloned workspace cannot switch off plan approval.
+      () => autoPlansEnabled()
     );
     this.loop.restoreConversation(current.messages, current.imageRefs || []);
   }
@@ -189,6 +191,7 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
   private async refreshStatus() {
     const autoShell = vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApproveShellCommands")?.globalValue === true;
     this.post({ type: "shellPolicy", enabled: autoShell });
+    this.post({ type: "planPolicy", enabled: autoPlansEnabled() });
     const ok = await this.gateway.health();
     this.post({ type: "health", ok });
     if (ok) {
@@ -308,6 +311,18 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
       case "attachImage": {
         const chosen = await vscode.window.showOpenDialog({ canSelectMany: true, filters: { Images: ["png", "jpg", "jpeg", "webp", "gif"] }, openLabel: "Attach image" });
         if (chosen) for (const uri of chosen) await this.attachDroppedPath(uri.fsPath);
+        break;
+      }
+      case "planDecision":
+        this.loop.decidePlan(msg.callId, msg.approved, msg.feedback);
+        break;
+      case "toggleAutoPlans": {
+        try {
+          await vscode.workspace.getConfiguration("studioIndexCoder").update("autoApprovePlans", !autoPlansEnabled(), vscode.ConfigurationTarget.Global);
+        } catch (err: any) {
+          void vscode.window.showErrorMessage(`Could not change plan approval: ${err?.message || String(err)}`);
+        }
+        this.post({ type: "planPolicy", enabled: autoPlansEnabled() });
         break;
       }
       case "toggleAutoShell": {
@@ -438,6 +453,7 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
               <option value="plan">Plan</option>
               <option value="build">Build</option>
             </select>
+            <button id="btn-auto-plans" class="plan-btn" type="button" title="Plans that edit files wait for your approval. Click to auto-approve.">Plans: ask</button>
             <button id="btn-auto-shell" class="plan-btn" type="button" title="Toggle automatic shell commands (off by default)">Auto shell OFF</button>
             <span id="hint" class="hint"></span>
           </div>
@@ -460,6 +476,10 @@ export class StudioSidebarProvider implements vscode.WebviewViewProvider {
 </body>
 </html>`;
   }
+}
+
+function autoPlansEnabled(): boolean {
+  return vscode.workspace.getConfiguration("studioIndexCoder").inspect<boolean>("autoApprovePlans")?.globalValue === true;
 }
 
 function getNonce() {

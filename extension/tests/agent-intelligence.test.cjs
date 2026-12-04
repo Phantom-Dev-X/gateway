@@ -215,12 +215,14 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
 
 /* ---------------- mandatory thinking ---------------- */
 
-test('prompt makes the thinking block mandatory on every response, even for native reasoners', () => {
+test('prompt makes thinking mandatory, adaptive (no double thinking) and uncapped', () => {
   const p = prompts.buildSystemPrompt('proj', 'build', '', {});
   assert.match(p, /Response format \(MANDATORY for every response\)/);
   assert.match(p, /including responses that only call tools/);
   assert.match(p, /Goal:[\s\S]*Known:[\s\S]*Missing:[\s\S]*Next:/);
-  assert.match(p, /Even if you have built-in reasoning, still write this block/);
+  assert.match(p, /built-in reasoning\/thinking channel, that IS your thinking[\s\S]*do NOT repeat it in a <think> block/);
+  assert.match(p, /Think as much as the step needs/);
+  assert.ok(!/2-8 lines/.test(p), 'no length cap on thinking');
 });
 
 test('native reasoning and <think> text form ONE continuous thought before the answer', async () => {
@@ -267,8 +269,8 @@ test('think reminder is added to the outgoing request only, and escalates after 
     async chatStream(body, onDelta, signal, onReasoning) {
       bodies.push(structuredClone(body));
       n++;
-      if (n === 1) return { content: '', reasoning: '', tool_calls: [{ id: 't1', name: 'read_file', arguments: '{"path":"src/app.js"}' }], finish_reason: 'tool_calls' };
-      onReasoning?.('Goal: done'); return { content: 'Done.', reasoning: 'Goal: done', tool_calls: [], finish_reason: 'stop' };
+      if (n === 1) return { content: '', reasoning: '', nativeReasoning: false, tool_calls: [{ id: 't1', name: 'read_file', arguments: '{"path":"src/app.js"}' }], finish_reason: 'tool_calls' };
+      onReasoning?.('Goal: done'); return { content: 'Done.', reasoning: 'Goal: done', nativeReasoning: false, tool_calls: [], finish_reason: 'stop' };
     }
   };
   const events = [];
@@ -276,11 +278,168 @@ test('think reminder is added to the outgoing request only, and escalates after 
   const result = await agent.send('Read app.js', [], 'SONNET');
   assert.equal(result.error, undefined);
   const firstLast = bodies[0].messages.at(-1);
-  assert.match(firstLast.content, /^Read app\.js\n\n<system-reminder>Start your response with the <think> block/);
+  assert.match(firstLast.content, /^Read app\.js\n\n<system-reminder>Think first — in your built-in reasoning if you have it, otherwise in a <think> block/);
   const secondLast = bodies[1].messages.at(-1);
   assert.equal(secondLast.role, 'tool');
-  assert.match(secondLast.content, /skipped the mandatory <think> block/);
+  assert.match(secondLast.content, /skipped the mandatory thinking. Start THIS response with a <think> block/);
   const history = agent.conversationSnapshot().messages;
   assert.ok(!JSON.stringify(history).includes('system-reminder'), 'reminders never persist in history');
   assert.ok(events.some(e => e.type === 'thinkingDelta') && events.some(e => e.type === 'thinkingDone'));
+});
+
+/* ---------------- adaptive thinking ---------------- */
+
+test('gateway client tells native reasoning apart from written <think> blocks', async () => {
+  const realFetch = global.fetch;
+  const stream = chunks => async () => new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join(''), { status: 200 });
+  try {
+    global.fetch = stream([{ choices: [{ delta: { reasoning: 'built-in thought' } }] }, { choices: [{ delta: { content: 'Hi' }, finish_reason: 'stop' }] }]);
+    let r = await new gatewayMod.GatewayClient('http://x').chatStream({ model: 'S', messages: [], stream: true }, () => {}, undefined, () => {});
+    assert.equal(r.nativeReasoning, true);
+    global.fetch = stream([{ choices: [{ delta: { content: '<think>Goal: x</think>Hi' }, finish_reason: 'stop' }] }]);
+    r = await new gatewayMod.GatewayClient('http://x').chatStream({ model: 'S', messages: [], stream: true }, () => {}, undefined, () => {});
+    assert.equal(r.nativeReasoning, false);
+    assert.equal(r.reasoning, 'Goal: x');
+  } finally { global.fetch = realFetch; }
+});
+
+test('models with built-in reasoning are not asked for a second <think> block, and it is remembered per group', async () => {
+  const loopMod = load('src/loop.ts', 'intel-loop-native-bundle');
+  setup();
+  const bodies = [];
+  let n = 0;
+  const gateway = {
+    url: 'http://localhost:4000', async completeTurn() {},
+    async chatStream(body, onDelta, signal, onReasoning) {
+      bodies.push(structuredClone(body)); n++;
+      onReasoning?.('native'); 
+      if (n === 1) return { content: '', reasoning: 'native', nativeReasoning: true, tool_calls: [{ id: 'r1', name: 'read_file', arguments: '{"path":"src/app.js"}' }], finish_reason: 'tool_calls' };
+      return { content: 'Done.', reasoning: 'native', nativeReasoning: true, tool_calls: [], finish_reason: 'stop' };
+    }
+  };
+  const agent = new loopMod.AgentLoop(gateway, () => {}, () => 'plan', () => 'proj', () => '');
+  await agent.send('Read app.js', [], 'OPUS');
+  assert.match(bodies[1].messages.at(-1).content, /built-in reasoning \(no separate <think> block needed\)/);
+  await agent.send('Again', [], 'OPUS');
+  assert.match(bodies[2].messages.at(-1).content, /no separate <think> block needed/, 'second message starts already knowing');
+  await agent.send('Other group', [], 'HAIKU');
+  assert.match(bodies[3].messages.at(-1).content, /otherwise in a <think> block/, 'other groups are not assumed');
+});
+
+/* ---------------- research → plan → approval → act ---------------- */
+
+function planAgent(script, { autoPlans = false, mode = 'build' } = {}) {
+  const loopMod = load('src/loop.ts', 'intel-loop-plan-bundle');
+  const bodies = []; const events = []; let n = 0;
+  const gateway = {
+    url: 'http://localhost:4000', async completeTurn() {},
+    async chatStream(body) {
+      bodies.push(structuredClone(body));
+      const step = script[n++];
+      if (!step) return { content: 'Done.', reasoning: 'Goal: done', tool_calls: [], finish_reason: 'stop' };
+      return { content: '', reasoning: 'Goal: x', tool_calls: step.map((c, i) => ({ id: `c${n}_${i}`, name: c[0], arguments: JSON.stringify(c[1]) })), finish_reason: 'tool_calls' };
+    }
+  };
+  const agent = new loopMod.AgentLoop(gateway, m => events.push(m), () => mode, () => 'proj', () => '', () => false, () => 'groq', () => autoPlans);
+  return { agent, bodies, events, toolMsgs: () => agent.conversationSnapshot().messages.filter(m => m.role === 'tool').map(m => m.content) };
+}
+const EDIT = ['edit_file', { path: 'src/app.js', target: 'const port = 3000;', replacement: 'const port = 4000;' }];
+const PLAN = ['propose_plan', { summary: 'Change the port.', steps: ['src/app.js: set port to 4000'], files: ['src/app.js'] }];
+const waitFor = async (pred) => { for (let i = 0; i < 200 && !pred(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(pred(), 'condition not reached'); };
+
+test('build mode: editing before a plan is blocked, and the prompt/tools teach research → plan → act', async () => {
+  setup();
+  const { agent, bodies, toolMsgs } = planAgent([[EDIT]]);
+  await agent.send('Change the port', [], 'SONNET');
+  assert.match(toolMsgs()[0], /^Blocked: no accepted plan yet/);
+  assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /3000/, 'file untouched');
+  assert.ok(bodies[0].tools.some(t => t.function.name === 'propose_plan'));
+  assert.match(bodies[0].messages[0].content, /# Workflow \(research → plan → act\)/);
+  assert.match(bodies[0].messages.at(-1).content, /Before any file edit: research, then propose_plan/);
+});
+
+test('plan mode and staged builds do not get propose_plan', () => {
+  assert.ok(!prompts.buildSystemPrompt('proj', 'plan', '', {}).includes('propose_plan'));
+  assert.ok(!prompts.buildSystemPrompt('proj', 'build', '', { stage: true }).includes('research → plan → act'));
+});
+
+test('a read-only plan is shown and continues automatically without waiting', async () => {
+  setup();
+  const { agent, events, toolMsgs } = planAgent([[['propose_plan', { summary: 'Explain the server.', steps: ['read src/app.js'], files: [] }]], [['read_file', { path: 'src/app.js' }]]]);
+  const r = await agent.send('Explain app.js', [], 'SONNET');
+  assert.equal(r.error, undefined);
+  const card = events.find(e => e.type === 'planProposal');
+  assert.equal(card.kind, 'read'); assert.equal(card.status, 'read');
+  assert.match(toolMsgs()[0], /only reads, so no approval is needed/);
+  assert.ok(!events.some(e => e.type === 'toolStart' && e.name === 'propose_plan'), 'plan has its own card, not a tool row');
+});
+
+test('an editing plan waits for approval; then only the plan files may be edited', async () => {
+  setup();
+  const { agent, events, toolMsgs } = planAgent([[PLAN], [EDIT, ['write_file', { path: 'src/other.js', content: 'x' }]]]);
+  const running = agent.send('Change the port', [], 'SONNET');
+  await waitFor(() => events.some(e => e.type === 'planProposal'));
+  const card = events.find(e => e.type === 'planProposal');
+  assert.equal(card.status, 'pending'); assert.deepEqual(card.files, ['src/app.js']);
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(toolMsgs().length, 0, 'nothing runs while waiting');
+  agent.decidePlan(card.callId, true);
+  const r = await running;
+  assert.equal(r.error, undefined);
+  const out = toolMsgs();
+  assert.match(out[0], /The user APPROVED the plan[\s\S]*You may edit only: src\/app\.js/);
+  assert.ok(!/Blocked/.test(out[1]), out[1]);
+  assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /4000/);
+  assert.match(out[2], /Blocked: this file is not in the accepted plan[\s\S]*propose_plan again/);
+  assert.ok(!fs.existsSync(path.join(root, 'src', 'other.js')));
+});
+
+test('requesting changes sends the feedback back; rejecting blocks edits', async () => {
+  setup();
+  const { agent, events, toolMsgs } = planAgent([[PLAN], [PLAN], [EDIT]]);
+  const running = agent.send('Change the port', [], 'SONNET');
+  await waitFor(() => events.filter(e => e.type === 'planProposal').length === 1);
+  agent.decidePlan(events.filter(e => e.type === 'planProposal')[0].callId, false, 'Use 5000 instead');
+  await waitFor(() => events.filter(e => e.type === 'planProposal').length === 2);
+  agent.decidePlan(events.filter(e => e.type === 'planProposal')[1].callId, false);
+  await running;
+  const out = toolMsgs();
+  assert.match(out[0], /asked for changes: "Use 5000 instead"[\s\S]*call propose_plan again/);
+  assert.match(out[1], /rejected the plan. Do not edit any files/);
+  assert.match(out[2], /^Blocked: no accepted plan yet/);
+  assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /3000/);
+});
+
+test('with auto-approve on, an editing plan is shown and carried out immediately', async () => {
+  setup();
+  const { agent, events, toolMsgs } = planAgent([[PLAN], [EDIT]], { autoPlans: true });
+  const r = await agent.send('Change the port', [], 'SONNET');
+  assert.equal(r.error, undefined);
+  assert.equal(events.find(e => e.type === 'planProposal').status, 'auto');
+  assert.match(toolMsgs()[0], /auto-approved/);
+  assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /4000/);
+  assert.match(prompts.buildSystemPrompt('proj', 'build', '', { autoPlans: true }), /auto-approve on/);
+});
+
+test('stopping while a plan waits unblocks the loop without editing', async () => {
+  setup();
+  const { agent, events } = planAgent([[PLAN], [EDIT]]);
+  const running = agent.send('Change the port', [], 'SONNET');
+  await waitFor(() => events.some(e => e.type === 'planProposal'));
+  agent.stop();
+  const r = await running;
+  assert.equal(r.error, undefined);
+  assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /3000/);
+});
+
+test('propose_plan arguments from weak models are repaired; bad plans get actionable errors', () => {
+  const p = tools.prepareToolCall('create_plan', JSON.stringify({ description: 'Fix it', plan: '1. edit a\n2. test', files_to_change: 'src/a.ts, src/b.ts' }));
+  assert.equal(p.name, 'propose_plan');
+  assert.equal(p.error, undefined);
+  assert.deepEqual(p.args.steps, ['edit a', 'test']);
+  assert.deepEqual(p.args.files, ['src/a.ts', 'src/b.ts']);
+  const loopMod = load('src/loop.ts', 'intel-loop-parse-bundle');
+  assert.match(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: [], files: [] })).error, /1-30 concrete steps/);
+  assert.match(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: ['a'], files: ['src/*.ts'] })).error, /no wildcards/);
+  assert.deepEqual(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: ['a'], files: ['./src\\a.ts'] })).plan.files, ['src/a.ts']);
 });

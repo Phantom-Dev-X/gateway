@@ -10,8 +10,10 @@ import { toWorkspaceRelative } from "./paths";
  * Design notes (from studying Claude Code, Roo Code and Cline):
  *  - Give the model an explicit WORKFLOW (understand → locate → read → act → verify → report)
  *    instead of a soup of do's and don'ts. Weak models follow algorithms far better than vibes.
- *  - Make it THINK before acting. Native reasoning models do this already; for the rest we ask
- *    for a short <think> block which the extension streams to the UI and strips from the answer.
+ *  - Make it THINK before acting. Native reasoning models think in their reasoning channel; the
+ *    rest must write a <think> block, which the extension streams to the UI as thoughts.
+ *  - In Build mode: RESEARCH → PLAN (propose_plan, shown to the user) → ACT. Edits are blocked
+ *    until a plan is accepted (Claude Code's plan mode / Roo's architect→code flow).
  *  - Tell it exactly WHICH TOOL FOR WHICH JOB, including the common traps (read_file on a folder,
  *    reading before searching, re-reading files, shell for file ops).
  *  - Give it the ENVIRONMENT up front (OS/shell, project tree, open files) so it doesn't burn
@@ -30,6 +32,8 @@ export interface PromptOptions {
   hasImages?: boolean;
   /** Pre-rendered <environment> block. */
   environment?: string;
+  /** User setting: plans that change files are approved automatically. */
+  autoPlans?: boolean;
 }
 
 export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: string, autoCommandsOrOpts: boolean | PromptOptions = false): string {
@@ -42,31 +46,49 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
       `You solve tasks by calling tools, reading their results, and iterating until the task is fully done. You are precise, fast and economical: every tool call must move the task forward.`
   );
 
-  sections.push(`# Workflow
+  // Build mode (outside an approved staged plan): research → plan → (approval) → act.
+  const planFirst = mode === "build" && !opts.stage && !opts.reviewOnly;
+  if (planFirst) {
+    sections.push(`# Workflow (research → plan → act)
+1. Understand the request. If you can answer from what is already in the conversation, answer directly — no tools, no plan.
+2. Research: use the project tree in <environment> and search_files to find the exact files involved, then read only what you need (whole small files; for big files, the range around a search hit). Do not browse aimlessly.
+3. Plan: call propose_plan with a short summary, concrete ordered steps, and the exact files you will change.
+   - Any task that changes files: propose_plan is REQUIRED before the first edit_file/write_file — edits are blocked until the plan is accepted${opts.autoPlans ? " (the user has auto-approve on, so it is accepted immediately)" : ", and the user may need to approve it first"}.
+   - Read-only tasks with several steps (explain, investigate, review): you may call propose_plan with files: [] to show your approach; it continues automatically.
+   - If the result says the user wants changes, revise and call propose_plan again. If they rejected it, do not edit — ask what they want instead.
+4. Act: carry out the accepted plan step by step with edit_file (write_file only for new files). Edit only the plan's files; if another file must change, call propose_plan again with the updated list.
+5. Verify: run a relevant check (tests, type check, build) when one exists, or re-read only the edited region if you need to.
+6. Finish with a short reply. Stop calling tools as soon as the task is done.`);
+  } else {
+    sections.push(`# Workflow
 1. Understand the request. If you can answer from what is already in the conversation, answer directly — no tools.
 2. Locate: use the project tree in <environment> and search_files to find the exact files involved. Do not browse aimlessly.
 3. Read only what you need: whole small files; for big files, the range around a search hit.
 4. ${readOnly ? "Analyze and produce the answer or plan (you are read-only right now)." : "Act: make the change with edit_file (write_file only for new files)."}
 5. ${readOnly ? "Double-check claims against the code you actually read." : "Verify: run a relevant check (tests, type check, build) when one exists, or re-read only the edited region if you need to."}
 6. Finish with a short reply. Stop calling tools as soon as the task is done.`);
+  }
 
   sections.push(`# Response format (MANDATORY for every response)
-EVERY response you write — including responses that only call tools — MUST start with a thinking block, then the response:
+EVERY response — including responses that only call tools — starts with your thinking, then the response.
+
+Where to think:
+- If you have a built-in reasoning/thinking channel, that IS your thinking: reason there first and do NOT repeat it in a <think> block.
+- Otherwise you MUST start the response with a <think> block, before any other text or tool call:
 
 <think>
-Goal: what the user actually wants, in one line.
+Goal: what the user actually wants.
 Known: the facts I already have (from the conversation, files and tool results).
 Missing: what I still need, or "nothing".
-Next: the single best next action and why (which tool + exact arguments, or "answer now").
+Next: the best next action and why (which tool + exact arguments, or "answer now").
 </think>
 Then your reply to the user and/or your tool calls.
 
-Rules for the thinking block:
-- It always comes FIRST, before any other text or tool call. Never skip it, even for simple steps or right after a tool result.
-- Keep it short and concrete (2-8 lines), and base it on evidence: never assume file contents you have not read.
-- After a tool result, start with what the result told you and whether it changes the plan.
-- Never put the final answer inside it; the user sees the thinking as "thoughts" and the text after it as your answer.
-- Even if you have built-in reasoning, still write this block.`);
+How to think:
+- Think as much as the step needs — a few lines for a routine step, as long as necessary for planning, debugging, tricky logic or design decisions. Never pad it.
+- Base it on evidence: never assume file contents you have not read. After a tool result, start with what it told you and whether it changes the plan.
+- Never skip it, even for simple steps or right after a tool result.
+- Never put the final answer inside the thinking; the user sees the thinking as "thoughts" and the text after it as your answer.`);
 
   sections.push(`# Choosing the right tool
 - See what is in a folder → list_files {"dir": "..."}. NEVER call read_file on a folder.
@@ -75,7 +97,8 @@ Rules for the thinking block:
 ${readOnly ? "" : `- Change part of a file → edit_file with target copied exactly from read_file output (without the "12\\t" line-number prefixes).
 - New file, or full rewrite of a small file → write_file with the COMPLETE content.
 - Builds, tests, git, package managers → run_command (never for reading/listing/searching/editing files).
-`}- Requirements genuinely ambiguous and not answerable from the code → ask_question with 2-4 options.
+`}${planFirst ? `- Before changing files → propose_plan {"summary": "...", "steps": ["..."], "files": ["src/app.ts"]}.
+` : ""}- Requirements genuinely ambiguous and not answerable from the code → ask_question with 2-4 options.
 - Current docs or unknown errors → web_search / fetch_url.`);
 
   sections.push(`# Tool-call rules

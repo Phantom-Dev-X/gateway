@@ -14,18 +14,33 @@ Why the extension felt "dumb" next to Roo Code / Claude Code on the **same gatew
 | Gemini 3 tool loops failing or degraded | Thought signatures (`extra_content.google.thought_signature`) were dropped; the REST path used a "skip validator" placeholder | The extension keeps `extra_content`. The gateway also caches it and restores it for any client that drops it, and the REST adapter maps signatures both ways |
 | Edits fail on Windows | Files with CRLF line endings never matched the model's LF `target` | `edit_file` matches in the file's own line-ending style |
 
-## Mandatory "thought + response" on every turn
-Every response, including responses that only call tools, must start with a structured thinking block:
+## Thought first, then the response (adaptive, no length cap)
+Every response, including responses that only call tools, starts with thinking:
+- **Models with built-in reasoning** (DeepSeek-R1, Qwen with reasoning, Gemini thinking, gpt-oss…) think in their reasoning channel. They are **not** asked for a second `<think>` block, so they don't think twice.
+- **Every other model** must start with a structured block:
 ```
 <think>
 Goal: …   Known: …   Missing: …   Next: …
 </think>
 response and/or tool calls
 ```
-- The system prompt makes this a hard rule. It applies even to models with built-in reasoning, and the fixed Goal/Known/Missing/Next template keeps weak models from writing empty "let me check" thoughts.
-- **Recency reminder:** each outgoing request ends with a short `<system-reminder>` asking for the block. Instructions at the end of the context are followed much more reliably than ones buried in the system prompt (Claude Code uses the same technique). The reminder is never saved to history.
-- **Self-correction:** if a response comes back with no thinking at all, the next request's reminder says the model skipped it and must start with `<think>`.
-- **UI:** native reasoning and `<think>` text stream into ONE live "Thinking…" block, which collapses to "Thought for Ns". The answer appears below it. The gateway's model label is held back until the answer starts, so it never splits the thoughts.
+- **No length cap:** the agent thinks as much as each step needs. A few lines for a routine step, as long as necessary for planning, debugging or design decisions.
+- **Detection:** the gateway client reports whether reasoning came through a native provider field or from `<think>` text. The loop remembers this per model group (SONNET / OPUS / HAIKU), so later messages start knowing.
+- **Recency reminder:** each outgoing request ends with a short `<system-reminder>` that matches the model ("think in your built-in reasoning" vs "start with the `<think>` block"). Never saved to history.
+- **Self-correction:** if a response comes back with no thinking at all, the next reminder says it skipped thinking and must start with `<think>`.
+- **UI:** native reasoning and `<think>` text stream into ONE live "Thinking…" block, which collapses to "Thought for Ns". The answer appears below it.
+
+## Build mode: research → plan → approval → act
+1. The agent researches: it searches and reads only the files it needs.
+2. It calls the new `propose_plan` tool with a summary, ordered steps, the exact files it will change, and an optional check (e.g. `npm test`).
+3. The plan appears as a card in the chat:
+   - **Read-only plan** (no files): shown, then the agent continues automatically.
+   - **Editing plan, "Plans: ask"** (default): the agent waits. You can **Approve & start**, **Reject**, or type **Request changes**; your note goes back to the agent, which revises and proposes again.
+   - **Editing plan, "Plans: auto":** shown, then carried out immediately.
+4. **Enforced, not just prompted:** `edit_file` / `write_file` / `save_image` are blocked until a plan is accepted, and only the plan's files may be edited. If another file must change, the agent has to propose an updated plan.
+- Toggle with the **Plans** button next to Auto shell, or the `studioIndexCoder.autoApprovePlans` setting (user-level only, so a cloned workspace can't switch approval off).
+- Shell commands keep their own approval (Auto shell), so there is no double approval. Plan mode and approved staged plans work as before.
+- Weak-model repairs: `create_plan` / `make_plan` / `exit_plan_mode` etc. map to `propose_plan`, and steps or files sent as one string are split into lists.
 
 ## Tool robustness (helps weak models a lot)
 - `read_file` on a directory returns the directory listing with a correction instead of a dead end. `list_files` on a file says to use `read_file`.
@@ -46,4 +61,4 @@ response and/or tool calls
 
 ## Tests
 - `tests/agent-prompting.test.js` (gateway): token saver opt-out, reasoning params plus retry, Gemini thought and signature round-trip, extras cache, and an end-to-end route test.
-- `extension/tests/agent-intelligence.test.cjs`: think-tag splitting, reasoning fields, streaming parse, every tool repair above, and the prompt contents.
+- `extension/tests/agent-intelligence.test.cjs`: think-tag splitting, reasoning fields, streaming parse, every tool repair above, the prompt contents, adaptive thinking (native detection, per-group memory, escalation), and the plan flow (edits blocked before a plan, read-only auto-continue, approval wait, plan-file scope, request changes, reject, auto-approve, stop while waiting).

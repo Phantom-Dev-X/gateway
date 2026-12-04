@@ -56,7 +56,11 @@ export type UiHistEntry =
   | { kind: "error"; text: string }
   | { kind: "note"; text: string }
   | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
-  | { kind: "question"; question: string; options?: string[]; answer?: string };
+  | { kind: "question"; question: string; options?: string[]; answer?: string }
+  | { kind: "plan"; summary: string; steps: string[]; files: string[]; verification?: string; status: PlanCardStatus; feedback?: string };
+
+/** read = read-only plan (auto), auto = auto-approved by setting, pending = waiting for the user. */
+export type PlanCardStatus = "read" | "auto" | "pending" | "approved" | "changes" | "rejected" | "cancelled";
 
 export type ToWebview =
   | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string }
@@ -80,6 +84,7 @@ export type ToWebview =
     }
   | { type: "imageApprovalRequest"; callId: string; filename: string; provider: string; reason: string; question: string }
   | { type: "questionRequest"; callId: string; question: string; options?: string[] }
+  | { type: "planProposal"; callId: string; summary: string; steps: string[]; files: string[]; verification?: string; kind: "read" | "edit"; status: "read" | "auto" | "pending" }
   | { type: "chatEnd"; error?: string }
   | { type: "clear" }
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
@@ -94,7 +99,8 @@ export type ToWebview =
   | { type: "stageProgress"; stage: number; total: number; phase: "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished"; detail?: string }
   | { type: "discussPlanResult"; ok: boolean; message: string }
   | { type: "planFinished" }
-  | { type: "shellPolicy"; enabled: boolean };
+  | { type: "shellPolicy"; enabled: boolean }
+  | { type: "planPolicy"; enabled: boolean };
 
 export type FromWebview =
   | { type: "ready" }
@@ -109,6 +115,8 @@ export type FromWebview =
   | { type: "attachDropped"; path: string }
   | { type: "attachImage" }
   | { type: "toggleAutoShell" }
+  | { type: "toggleAutoPlans" }
+  | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }
   | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
   | { type: "listChats" }
   | { type: "openChat"; id: string }
