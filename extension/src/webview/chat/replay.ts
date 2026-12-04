@@ -5,6 +5,7 @@ import { addQuestionStatic } from "../cards/question";
 import { addTerminalStatic } from "../cards/terminal";
 import { addDraftStatic, addPlanStatic } from "../cards/plan";
 import { addCarryover, addRestoreNote, addTurnFooter } from "./messageActions";
+import { splitThinking } from "../../gateway/reasoning";
 
 /** Re-render a saved transcript (nothing is re-recorded). Add a case here for each new entry kind. */
 export function replay(entries: UiHistEntry[], title = "EARLIER") {
@@ -24,7 +25,13 @@ export function replay(entries: UiHistEntry[], title = "EARLIER") {
       case "selfCheck": addSelfCheck(e.check, false); break;
       case "restore": addRestoreNote(e.text, e.undoCp, false); break;
       case "carryover": addCarryover(e.title, e.summary); break;
-      case "assistant": addAssistantStatic(e.text, e.model || "", false, e.route || ""); break;
+      case "assistant": {
+        // Answers saved before 0.16.2 may still contain a raw thinking block: show it as notes.
+        const parts = /think|thought/i.test(e.text) ? splitThinking(e.text) : { text: e.text, thinking: "" };
+        if (parts.thinking.trim()) turnNotes = addNotesStatic(parts.thinking, undefined, turnNotes);
+        addAssistantStatic(parts.text.trim() || e.text, e.model || "", false, e.route || "");
+        break;
+      }
       case "thinking": turnNotes = addNotesStatic(e.text, e.seconds, turnNotes); break;
       case "tool": addToolStatic(e.name, e.ok, e.args); break;
       case "note": addNote(e.text, false); break;

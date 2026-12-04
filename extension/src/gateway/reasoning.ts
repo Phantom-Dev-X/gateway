@@ -11,14 +11,59 @@
  *     model that follows our "think before acting" instruction without native reasoning).
  */
 
-const OPEN_TAGS = ["<think>", "<thinking>", "<thought>"];
-const CLOSE_FOR: Record<string, string> = { "<think>": "</think>", "<thinking>": "</thinking>", "<thought>": "</thought>" };
-const MAX_TAG = Math.max(...OPEN_TAGS.map((t) => t.length), ...Object.values(CLOSE_FOR).map((t) => t.length));
+/**
+ * Thinking tags are matched loosely: models (and some providers) write them as `<Think>`,
+ * `< think >`, `&lt;think&gt;` or with invisible characters inside (`<\u200bthink>`). An exact
+ * match let those through as answer text, so the user saw the raw block.
+ */
+const TAG_NAMES = ["think", "thinking", "thought"];
+/** Whitespace plus invisible characters (zero-width space/joiners, word joiner, BOM, soft hyphen). */
+const GAP = "[\\s\\u200b-\\u200d\\u2060\\ufeff\\u00ad]*";
+const LT = "(?:<|&lt;|&#0*60;|&#x0*3c;)";
+const GT = "(?:>|&gt;|&#0*62;|&#x0*3e;)";
+const OPEN_RE = new RegExp(`${LT}${GAP}(${TAG_NAMES.join("|")})${GAP}${GT}`, "i");
+const closeRe = (name: string) => new RegExp(`${LT}${GAP}\\/${GAP}${name}${GAP}${GT}`, "i");
+/** Longest a tag can be (with entities and a few invisible characters), for holding back partial tags. */
+const MAX_PARTIAL = 40;
+
+/**
+ * Length of a trailing fragment that may still become a tag once the next chunk arrives
+ * (`<`, `<thi`, `&lt;/thin`, `<\u200b`…), so it is held back instead of shown.
+ */
+function partialTagLength(s: string, closing: boolean): number {
+  const from = Math.max(0, s.length - MAX_PARTIAL);
+  for (let i = from; i < s.length; i++) {
+    if (s[i] !== "<" && s[i] !== "&") continue;
+    const tail = s.slice(i);
+    if (couldBecomeTag(tail, closing)) return tail.length;
+  }
+  return 0;
+}
+
+function couldBecomeTag(tail: string, closing: boolean): boolean {
+  // The opening "<" / "&lt;" (possibly still incomplete).
+  const lead = /^(?:<|&(?:l(?:t(?:;)?)?)?|&#(?:x0*3?c?|0*6?0?);?)/i.exec(tail);
+  if (!lead) return false;
+  let rest = tail.slice(lead[0].length);
+  if (lead[0] !== "<" && !/;$/.test(lead[0])) return rest === ""; // "&l" etc. must be at the very end
+  rest = rest.replace(/^[\s\u200b-\u200d\u2060\ufeff\u00ad]*/, "");
+  if (closing) {
+    if (rest === "") return true;
+    if (rest[0] !== "/") return false;
+    rest = rest.slice(1).replace(/^[\s\u200b-\u200d\u2060\ufeff\u00ad]*/, "");
+  }
+  const word = /^[a-z]*/i.exec(rest)![0].toLowerCase();
+  const after = rest.slice(word.length);
+  if (after === "") return TAG_NAMES.some((n) => n.startsWith(word));
+  // Complete name followed by invisible characters / part of the closing ">" or "&gt;".
+  if (!TAG_NAMES.includes(word)) return false;
+  return /^[\s\u200b-\u200d\u2060\ufeff\u00ad]*(?:&(?:g(?:t)?)?|&#(?:x0*3?|0*6?))?$/i.test(after);
+}
 
 /** Streams content and separates inline thinking tags from visible text, across chunk boundaries. */
 export class ThinkTagSplitter {
   private buf = "";
-  private closeTag: string | null = null;
+  private close: RegExp | null = null;
 
   /** Feed a content delta. Returns the visible text and thinking text found so far. */
   push(chunk: string): { text: string; thinking: string } {
@@ -32,39 +77,34 @@ export class ThinkTagSplitter {
   }
 
   get insideThinking(): boolean {
-    return this.closeTag !== null;
+    return this.close !== null;
   }
 
   private drain(final: boolean): { text: string; thinking: string } {
     let text = "";
     let thinking = "";
     for (;;) {
-      if (this.closeTag) {
-        const end = this.buf.indexOf(this.closeTag);
-        if (end >= 0) {
-          thinking += this.buf.slice(0, end);
-          this.buf = this.buf.slice(end + this.closeTag.length);
-          this.closeTag = null;
+      if (this.close) {
+        const m = this.close.exec(this.buf);
+        if (m) {
+          thinking += this.buf.slice(0, m.index);
+          this.buf = this.buf.slice(m.index + m[0].length);
+          this.close = null;
           continue;
         }
-        const keep = final ? 0 : partialSuffixLength(this.buf, [this.closeTag]);
+        const keep = final ? 0 : partialTagLength(this.buf, true);
         thinking += this.buf.slice(0, this.buf.length - keep);
         this.buf = this.buf.slice(this.buf.length - keep);
         break;
       }
-      let first = -1;
-      let tag = "";
-      for (const t of OPEN_TAGS) {
-        const i = this.buf.indexOf(t);
-        if (i >= 0 && (first < 0 || i < first)) { first = i; tag = t; }
-      }
-      if (first >= 0) {
-        text += this.buf.slice(0, first);
-        this.buf = this.buf.slice(first + tag.length);
-        this.closeTag = CLOSE_FOR[tag];
+      const m = OPEN_RE.exec(this.buf);
+      if (m) {
+        text += this.buf.slice(0, m.index);
+        this.buf = this.buf.slice(m.index + m[0].length);
+        this.close = closeRe(m[1].toLowerCase());
         continue;
       }
-      const keep = final ? 0 : partialSuffixLength(this.buf, OPEN_TAGS);
+      const keep = final ? 0 : partialTagLength(this.buf, false);
       text += this.buf.slice(0, this.buf.length - keep);
       this.buf = this.buf.slice(this.buf.length - keep);
       break;
@@ -73,14 +113,15 @@ export class ThinkTagSplitter {
   }
 }
 
-/** Length of the longest suffix of `s` that is a proper prefix of one of `tags`. */
-function partialSuffixLength(s: string, tags: string[]): number {
-  const max = Math.min(s.length, MAX_TAG - 1);
-  for (let len = max; len > 0; len--) {
-    const tail = s.slice(s.length - len);
-    if (tags.some((t) => t.startsWith(tail))) return len;
-  }
-  return 0;
+/**
+ * Remove inline thinking blocks from a finished text (e.g. an answer saved by an older version,
+ * or one that reached history before splitting). Returns the visible text and the thinking.
+ */
+export function splitThinking(text: string): { text: string; thinking: string } {
+  const s = new ThinkTagSplitter();
+  const a = s.push(String(text || ""));
+  const b = s.flush();
+  return { text: a.text + b.text, thinking: a.thinking + b.thinking };
 }
 
 /** Pull reasoning text out of one streamed `delta` object, whatever the provider's field name. */

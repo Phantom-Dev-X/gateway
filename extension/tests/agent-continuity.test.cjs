@@ -133,3 +133,46 @@ test('a hallucinated-tool-call failure gets a hint listing the real tools; other
   assert.match(hint, /read_file, search_files/);
   assert.equal(loopMod.streamRetryHint('Gateway stream error: upstream timeout', toolsList), '');
 });
+
+/* ---------------- loose thinking tags ---------------- */
+
+const reasoning = load('src/gateway/reasoning.ts', 'cont-reasoning-bundle');
+const streamAll = (pieces) => {
+  const s = new reasoning.ThinkTagSplitter(); let text = ''; let thinking = '';
+  for (const p of pieces) { const r = s.push(p); text += r.text; thinking += r.thinking; }
+  const f = s.flush(); return { text: text + f.text, thinking: thinking + f.thinking };
+};
+
+test('thinking tags with invisible characters, odd case, spaces or HTML entities are still thinking', () => {
+  const body = 'Goal: casual greeting.\nNext: answer now.';
+  for (const [open, close] of [
+    ['<\u200bthink>', '<\u200b/think>'],
+    ['<Think>', '</Think>'],
+    ['< think >', '</ think >'],
+    ['&lt;think&gt;', '&lt;/think&gt;'],
+    ['<\ufeffthinking>', '</thinking\u200b>'],
+    ['<THOUGHT>', '</thought>'],
+  ]) {
+    const full = `${open}\n${body}\n${close}\nHey! Ready when you are.`;
+    const whole = streamAll([full]);
+    assert.equal(whole.text.trim(), 'Hey! Ready when you are.', JSON.stringify(open));
+    assert.equal(whole.thinking.trim(), body);
+    // Split at every position: tags cut across chunks must still be recognised.
+    for (let i = 1; i < full.length; i++) {
+      const r = streamAll([full.slice(0, i), full.slice(i)]);
+      assert.equal(r.text.trim(), 'Hey! Ready when you are.', `${JSON.stringify(open)} split at ${i}`);
+    }
+  }
+});
+
+test('ordinary text with < and & is not held back or swallowed', () => {
+  const pieces = ['if (a < b && c > d) return x & y; ', 'use <div> and &amp; here; ', 'the <thinker> class', ' ends <'];
+  const r = streamAll(pieces);
+  assert.equal(r.text, pieces.join(''));
+  assert.equal(r.thinking, '');
+  // A lone "<" at the end of a chunk is released as soon as the next chunk shows it is not a tag.
+  const s = new reasoning.ThinkTagSplitter();
+  assert.equal(s.push('a <').text, 'a ');
+  assert.equal(s.push(' b').text, '< b');
+  assert.deepEqual(reasoning.splitThinking('<\u200bthink>x</think>Answer'), { text: 'Answer', thinking: 'x' });
+});

@@ -269,3 +269,9 @@ Deliverables:
 - **Compact header:** "KAIRO · AI CODING AGENT" sits on one line, with a **+ New session** button next to history and settings (it is still in the ⋯ menu too). The Build/Plan row and the "Plan mode · no files will be changed / model / New session" line are gone. **Build/Plan, the model picker, Attach, Context and Terminal & permissions now sit inside the input box**, and the model menu opens upward. That frees about 110px for messages.
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
+
+## 0.16.2 — thinking blocks never leak into answers
+
+- Inline thinking tags are matched loosely. `<think>`, `<Think>`, `< think >`, `&lt;think&gt;` and tags with invisible characters inside (zero-width space, BOM, word joiner…) all go to the notes card, including when a tag is split across stream chunks. Previously only the exact `<think>` was recognised, so a model that wrote a variant had its whole thinking block shown as the answer.
+- Ordinary text with `<` and `&` (code, HTML) is still passed through, and is only held back while it could still be the start of a tag.
+- Chats saved by older versions show any raw thinking block as notes when reopened (`splitThinking`).
