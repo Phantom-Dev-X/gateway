@@ -14,6 +14,19 @@ Why the extension felt "dumb" next to Roo Code / Claude Code on the **same gatew
 | Gemini 3 tool loops failing or degraded | Thought signatures (`extra_content.google.thought_signature`) were dropped; the REST path used a "skip validator" placeholder | The extension keeps `extra_content`. The gateway also caches it and restores it for any client that drops it, and the REST adapter maps signatures both ways |
 | Edits fail on Windows | Files with CRLF line endings never matched the model's LF `target` | `edit_file` matches in the file's own line-ending style |
 
+## Mandatory "thought + response" on every turn
+Every response, including responses that only call tools, must start with a structured thinking block:
+```
+<think>
+Goal: …   Known: …   Missing: …   Next: …
+</think>
+response and/or tool calls
+```
+- The system prompt makes this a hard rule. It applies even to models with built-in reasoning, and the fixed Goal/Known/Missing/Next template keeps weak models from writing empty "let me check" thoughts.
+- **Recency reminder:** each outgoing request ends with a short `<system-reminder>` asking for the block. Instructions at the end of the context are followed much more reliably than ones buried in the system prompt (Claude Code uses the same technique). The reminder is never saved to history.
+- **Self-correction:** if a response comes back with no thinking at all, the next request's reminder says the model skipped it and must start with `<think>`.
+- **UI:** native reasoning and `<think>` text stream into ONE live "Thinking…" block, which collapses to "Thought for Ns". The answer appears below it. The gateway's model label is held back until the answer starts, so it never splits the thoughts.
+
 ## Tool robustness (helps weak models a lot)
 - `read_file` on a directory returns the directory listing with a correction instead of a dead end. `list_files` on a file says to use `read_file`.
 - A missing path gets "Did you mean: src/app.js?" suggestions.

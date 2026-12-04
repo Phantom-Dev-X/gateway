@@ -212,3 +212,75 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
   // Kept compact for small-TPM free tiers (rough 4 chars/token).
   assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 9000);
 });
+
+/* ---------------- mandatory thinking ---------------- */
+
+test('prompt makes the thinking block mandatory on every response, even for native reasoners', () => {
+  const p = prompts.buildSystemPrompt('proj', 'build', '', {});
+  assert.match(p, /Response format \(MANDATORY for every response\)/);
+  assert.match(p, /including responses that only call tools/);
+  assert.match(p, /Goal:[\s\S]*Known:[\s\S]*Missing:[\s\S]*Next:/);
+  assert.match(p, /Even if you have built-in reasoning, still write this block/);
+});
+
+test('native reasoning and <think> text form ONE continuous thought before the answer', async () => {
+  const chunks = [
+    { choices: [{ delta: { reasoning: 'native thought. ' } }] },
+    { choices: [{ delta: { content: '*[BUILD | SONNET -> m]*\n\n<think>Goal: x\nNext: answer</think>\n\nThe answer.' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ];
+  const realFetch = global.fetch;
+  global.fetch = async () => new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join(''), { status: 200 });
+  try {
+    const events = [];
+    const gw = new gatewayMod.GatewayClient('http://x');
+    const r = await gw.chatStream({ model: 'S', messages: [], stream: true }, t => events.push(['text', t]), undefined, t => events.push(['think', t]));
+    const firstText = events.findIndex(e => e[0] === 'text');
+    assert.ok(events.slice(firstText).every(e => e[0] === 'text'), 'no visible text between thought parts');
+    assert.equal(events.filter(e => e[0] === 'think').map(e => e[1]).join(''), 'native thought. Goal: x\nNext: answer');
+    assert.equal(r.content, '*[BUILD | SONNET -> m]*\n\nThe answer.', 'model label kept, placed before the answer');
+  } finally { global.fetch = realFetch; }
+});
+
+test('tool-call-only responses with a thought show no stray label text', async () => {
+  const chunks = [
+    { choices: [{ delta: { content: '*[BUILD | SONNET -> m]*\n\n<think>Next: read app.js</think>' } }] },
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'read_file', arguments: '{"path":"a"}' } }] }, finish_reason: 'tool_calls' }] },
+  ];
+  const realFetch = global.fetch;
+  global.fetch = async () => new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join(''), { status: 200 });
+  try {
+    let visible = '';
+    const r = await new gatewayMod.GatewayClient('http://x').chatStream({ model: 'S', messages: [], stream: true }, t => visible += t, undefined, () => {});
+    assert.equal(visible, '');
+    assert.equal(r.reasoning, 'Next: read app.js');
+  } finally { global.fetch = realFetch; }
+});
+
+test('think reminder is added to the outgoing request only, and escalates after a skipped thought', async () => {
+  const loopMod = load('src/loop.ts', 'intel-loop-bundle');
+  setup();
+  const bodies = [];
+  let n = 0;
+  const gateway = {
+    url: 'http://localhost:4000', async completeTurn() {},
+    async chatStream(body, onDelta, signal, onReasoning) {
+      bodies.push(structuredClone(body));
+      n++;
+      if (n === 1) return { content: '', reasoning: '', tool_calls: [{ id: 't1', name: 'read_file', arguments: '{"path":"src/app.js"}' }], finish_reason: 'tool_calls' };
+      onReasoning?.('Goal: done'); return { content: 'Done.', reasoning: 'Goal: done', tool_calls: [], finish_reason: 'stop' };
+    }
+  };
+  const events = [];
+  const agent = new loopMod.AgentLoop(gateway, m => events.push(m), () => 'build', () => 'proj', () => '');
+  const result = await agent.send('Read app.js', [], 'SONNET');
+  assert.equal(result.error, undefined);
+  const firstLast = bodies[0].messages.at(-1);
+  assert.match(firstLast.content, /^Read app\.js\n\n<system-reminder>Start your response with the <think> block/);
+  const secondLast = bodies[1].messages.at(-1);
+  assert.equal(secondLast.role, 'tool');
+  assert.match(secondLast.content, /skipped the mandatory <think> block/);
+  const history = agent.conversationSnapshot().messages;
+  assert.ok(!JSON.stringify(history).includes('system-reminder'), 'reminders never persist in history');
+  assert.ok(events.some(e => e.type === 'thinkingDelta') && events.some(e => e.type === 'thinkingDone'));
+});

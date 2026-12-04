@@ -50,8 +50,23 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
 5. ${readOnly ? "Double-check claims against the code you actually read." : "Verify: run a relevant check (tests, type check, build) when one exists, or re-read only the edited region if you need to."}
 6. Finish with a short reply. Stop calling tools as soon as the task is done.`);
 
-  sections.push(`# Think before you act
-Before each batch of tool calls and before your final answer, reason inside <think>...</think>: what you know, what is missing, and the best next step. Keep it short and concrete (2-8 lines). Text outside <think> is shown to the user. If you have built-in reasoning, you may use that instead of tags. Never put your final answer inside <think>.`);
+  sections.push(`# Response format (MANDATORY for every response)
+EVERY response you write — including responses that only call tools — MUST start with a thinking block, then the response:
+
+<think>
+Goal: what the user actually wants, in one line.
+Known: the facts I already have (from the conversation, files and tool results).
+Missing: what I still need, or "nothing".
+Next: the single best next action and why (which tool + exact arguments, or "answer now").
+</think>
+Then your reply to the user and/or your tool calls.
+
+Rules for the thinking block:
+- It always comes FIRST, before any other text or tool call. Never skip it, even for simple steps or right after a tool result.
+- Keep it short and concrete (2-8 lines), and base it on evidence: never assume file contents you have not read.
+- After a tool result, start with what the result told you and whether it changes the plan.
+- Never put the final answer inside it; the user sees the thinking as "thoughts" and the text after it as your answer.
+- Even if you have built-in reasoning, still write this block.`);
 
   sections.push(`# Choosing the right tool
 - See what is in a folder → list_files {"dir": "..."}. NEVER call read_file on a folder.

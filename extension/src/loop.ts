@@ -28,6 +28,20 @@ export const FINALIZE_PLAN_PROMPT = `Create a staged execution plan for the user
 {"title":"short title","stages":[{"group":"HAIKU|SONNET|OPUS","files":["exact/workspace-relative-file.ts"],"prompt":"self-contained step: exact scoped files, changes, acceptance criteria"}]}.
 Every stage must list 1–20 exact workspace-relative file paths to modify, with no wildcards. No mutations outside those files are allowed. Use 1 to 20 sequential, small stages. Pick the group independently per stage by difficulty. Include necessary interfaces and context in each prompt; assume the executor has no earlier chat, but can read workspace files. If a stage needs an attached image, include its exact imageId and instruct the executor to recall the cached image description; if the original is required as a project asset, specify an approved new file path and use save_image. Include necessary verification steps; shell commands are subject to user settings. Include final integration criteria in the last stage. Do not execute any changes while planning.`;
 
+/**
+ * Recency matters for weaker models: instructions at the very end of the context are followed far
+ * more reliably than ones buried in the system prompt (Claude Code uses <system-reminder> tags the
+ * same way). The reminder is added only to the outgoing request — never stored in history.
+ */
+export function withThinkReminder(messages: ChatMessage[], skippedLast: boolean): ChatMessage[] {
+  const last = messages[messages.length - 1];
+  if (!last || (last.role !== "user" && last.role !== "tool") || typeof last.content !== "string") return messages;
+  const note = skippedLast
+    ? "Your previous response skipped the mandatory <think> block. Start THIS response with <think> (Goal / Known / Missing / Next), then respond or call tools."
+    : "Start your response with the <think> block (Goal / Known / Missing / Next), then respond or call tools.";
+  return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n<system-reminder>${note}</system-reminder>` }];
+}
+
 interface PendingApproval {
   callId: string;
   resolve: (approved: boolean) => void;
@@ -373,6 +387,7 @@ export class AgentLoop {
       if ((n === "inspect_image" || n === "save_image") && !hasImages) return false;
       return true;
     });
+    let skippedThinking = false;
     /** Identical read results seen in this send(), to stop wasteful re-reads. */
     const readCache = new Map<string, { output: string; repeats: number }>();
 
@@ -419,7 +434,7 @@ export class AgentLoop {
         const result = await this.gateway.chatStream(
           {
             model,
-            messages,
+            messages: withThinkReminder(messages, skippedThinking),
             ...(opts?.quiet ? {} : { tools: toolsForTurn as unknown as unknown[], tool_choice: "auto" }),
             stream: true,
             gateway_plan_stage: !!opts?.stage,
@@ -434,6 +449,8 @@ export class AgentLoop {
           onReasoning
         );
         closeThinking();
+        // Track compliance with the mandatory thinking block; the next request gets a firmer nudge.
+        skippedThinking = !String((result as any).reasoning || "").trim();
 
         // Prefer accumulated result content if deltas were missed. The gateway's display tag
         // ("*[BUILD | SONNET -> model]*") is UI-only; keep it out of the model's history.

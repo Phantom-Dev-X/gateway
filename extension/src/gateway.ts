@@ -1,5 +1,5 @@
 import { GatewayMode, GatewayState } from "./types";
-import { ThinkTagSplitter, reasoningFromDelta } from "./reasoning";
+import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
 export class GatewayChatError extends Error {
   constructor(message: string, public readonly rateLimited: boolean) { super(message); }
@@ -132,9 +132,19 @@ export class GatewayClient {
     const toolAcc = new Map<number, { id: string; name: string; arguments: string; extra_content?: unknown }>();
     let finish_reason: string | null = null;
 
+    // The gateway prefixes its model label to the first content chunk. Hold it back until real
+    // answer text starts, so it never splits the thoughts (native reasoning + <think>) in two.
+    let firstContent = true;
+    let heldTag = "";
     const emit = (part: { text: string; thinking: string }) => {
       if (part.thinking) { reasoning += part.thinking; onReasoning?.(part.thinking); }
-      if (part.text) { content += part.text; onDelta(part.text); }
+      let text = part.text;
+      if (heldTag) {
+        if (!text.trim()) return;
+        text = `${heldTag}\n\n${text.replace(/^\s+/, "")}`;
+        heldTag = "";
+      }
+      if (text) { content += text; onDelta(text); }
     };
 
     const handleLine = (rawLine: string) => {
@@ -155,7 +165,15 @@ export class GatewayClient {
       const delta = choice.delta || {};
       const think = reasoningFromDelta(delta);
       if (think) emit({ text: "", thinking: think });
-      if (typeof delta.content === "string" && delta.content) emit(splitter.push(delta.content));
+      if (typeof delta.content === "string" && delta.content) {
+        let piece = delta.content;
+        if (firstContent) {
+          firstContent = false;
+          const split = splitGatewayTag(piece);
+          if (split.tag) { heldTag = split.tag; piece = split.rest; }
+        }
+        if (piece) emit(splitter.push(piece));
+      }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
           const idx = typeof tc.index === "number" ? tc.index : 0;

@@ -111,3 +111,9 @@ export function extractGatewayTag(text: string): string | null {
   const m = GATEWAY_TAG_RE.exec(text);
   return m ? m[0].trim() : null;
 }
+
+/** Split the gateway display tag off the start of a content chunk. */
+export function splitGatewayTag(text: string): { tag: string; rest: string } {
+  const m = GATEWAY_TAG_RE.exec(text);
+  return m ? { tag: m[0].trim(), rest: text.slice(m[0].length) } : { tag: "", rest: text };
+}
