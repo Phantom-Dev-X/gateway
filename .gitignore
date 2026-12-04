@@ -22,4 +22,5 @@ data/mode.json
 data/memory-archive.json
 data/last-claude-error.json
 data/captures/
+data/error-log.json
 workspace-map.md

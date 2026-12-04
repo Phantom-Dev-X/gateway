@@ -160,7 +160,7 @@ test('endpoint auth failure skips one key while the same model continues on a ba
   }
 });
 
-test('malformed requests stop without retrying every key and model', async () => {
+test('a rejected request (400) moves on to the next model without retrying other keys, and is logged', async () => {
   const temp = fs.mkdtempSync(path.resolve('.test-invalid-request-'));
   const originalFetch = globalThis.fetch;
   let groqCalls = 0;
@@ -201,14 +201,80 @@ test('malformed requests stop without retrying every key and model', async () =>
       turnId: '44444444-4444-4444-8444-444444444444',
       payload: { messages: [{ role: 'user', content: 'Test invalid tool schema.' }] }
     });
-    assert.equal(result.ok, false);
-    assert.equal(result.requestInvalid, true);
+    assert.equal(result.ok, true);
     assert.equal(groqCalls, 1);
-    assert.equal(geminiCalls, 0);
+    assert.equal(geminiCalls, 1);
+    const logged = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'error-log.json'), 'utf8'));
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].status, 400);
+    assert.equal(logged[0].kind, 'invalid_request');
+    assert.match(logged[0].error, /invalid function schema/);
+    assert.ok(!JSON.stringify(logged).includes('mock-groq'), 'API keys are never logged');
   } finally {
     globalThis.fetch = originalFetch;
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test('when every model rejects the request it is reported as 400; common errors (503) are not logged', async () => {
+  const temp = fs.mkdtempSync(path.resolve('.test-all-invalid-'));
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  let allReject = false;
+  try {
+    fs.cpSync(path.resolve('src'), path.join(temp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+    fs.mkdirSync(path.join(temp, 'data'));
+    fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      schemaVersion: 5,
+      keys: [{ id: 'or-1', providerId: 'openrouter', apiKey: 'mock-or', enabled: true, status: 'Active' }],
+      customProviders: [],
+      groups: {
+        OPUS: [
+          { id: 'a', providerId: 'openrouter', modelId: 'model-a', displayName: 'A', enabled: true },
+          { id: 'b', providerId: 'openrouter', modelId: 'model-b', displayName: 'B', enabled: true },
+          { id: 'c', providerId: 'openrouter', modelId: 'model-c', displayName: 'C', enabled: true }
+        ],
+        SONNET: [], HAIKU: []
+      }
+    }));
+    globalThis.fetch = async (url, init) => {
+      const address = String(url);
+      if (address.endsWith('/models')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      if (address.endsWith('/chat/completions')) {
+        calls++;
+        const model = JSON.parse(init.body).model;
+        if (model === 'model-a' && !allReject) return new Response('Service Unavailable', { status: 503 });
+        return new Response(JSON.stringify({ error: { message: `bad messages for ${model}` } }), { status: 400 });
+      }
+      throw new Error(`Unexpected mocked URL: ${address}`);
+    };
+    const { executeGroupChat } = await import(pathToFileURL(path.join(temp, 'src/router/failover.js')).href);
+    const result = await executeGroupChat({ requestedModel: 'OPUS', payload: { messages: [{ role: 'user', content: 'hi' }] } });
+    assert.equal(result.ok, false);
+    assert.equal(calls, 3);
+    // model-a's 503 is not a request rejection, so this is not reported as a bad request
+    assert.notEqual(result.requestInvalid, true);
+    const logged = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'error-log.json'), 'utf8'));
+    assert.deepEqual(logged.map((e) => [e.model, e.status]), [['model-b', 400], ['model-c', 400]]);
+
+    allReject = true;
+    const again = await executeGroupChat({ requestedModel: 'OPUS', payload: { messages: [{ role: 'user', content: 'hi' }] } });
+    assert.equal(again.ok, false);
+    assert.equal(again.requestInvalid, true);
+    assert.match(again.summaryMessage, /Every model in OPUS rejected the request/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('error log skips common failures', async () => {
+  const { isCommonFailure } = await import('../src/utils/errorLog.js');
+  for (const s of [429, 502, 503, 504, 529, 408, 0, undefined]) assert.equal(isCommonFailure(s, 'transient'), true, String(s));
+  assert.equal(isCommonFailure(400, 'context'), true);
+  for (const s of [400, 401, 404, 422, 500]) assert.equal(isCommonFailure(s, 'invalid_request'), false, String(s));
+  assert.equal(isCommonFailure(200, 'stream_error'), false);
 });
 
 test('model-wide failure is skipped for the rest of a turn and last successful model resumes after tools', async () => {

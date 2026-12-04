@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 /**
  * Failed-request capture: what the client sent, what the gateway sent to each provider, and each
- * provider's error, in one file per failed request (data/captures/, newest 30 kept). Long strings
+ * provider's error, in one file per failed request (data/captures/, newest 30 kept). Also kept when a
+ * request succeeded on a later model after an unusual provider error (see errorLog.js). Long strings
  * (file contents, base64 images) are shortened. API keys live in headers and are never recorded.
  * CAPTURE_REQUESTS=off disables it.
  */
@@ -13,6 +14,7 @@ const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../da
 const KEEP = 30;
 const MAX_STR = 2000;
 const pending = new Map();
+const keep = new Set();
 
 export const captureEnabled = () => String(process.env.CAPTURE_REQUESTS || '').toLowerCase() !== 'off';
 
@@ -20,7 +22,7 @@ export function newCaptureId() {
   if (!captureEnabled()) return '';
   const id = `${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}`;
   pending.set(id, []);
-  if (pending.size > 200) pending.delete(pending.keys().next().value);
+  if (pending.size > 200) { const oldest = pending.keys().next().value; pending.delete(oldest); keep.delete(oldest); }
   return id;
 }
 
@@ -59,13 +61,28 @@ export function recordUpstreamFailure(captureId, { providerId, modelId, status, 
   pending.get(captureId).push({ provider: providerId, model: modelId, status, error: String(error || '').slice(0, 4000), sentShape: shapeOf(body), sent: shorten(body) });
 }
 
-export function discardCapture(captureId) { if (captureId) pending.delete(captureId); }
+export function discardCapture(captureId) { if (captureId) { pending.delete(captureId); keep.delete(captureId); } }
+
+/** Ask for this request's capture to be written even if a later model succeeds (an unusual error happened). */
+export function keepCapture(captureId) {
+  if (!captureId || !pending.has(captureId)) return '';
+  keep.add(captureId);
+  return `${captureId}.json`;
+}
+
+/** At the end of a successful request: write the capture if an unusual error was seen on the way, else drop it. */
+export function settleCapture(captureId, info) {
+  if (!captureId) return '';
+  if (!keep.has(captureId)) { pending.delete(captureId); return ''; }
+  return saveCapture(captureId, info);
+}
 
 /** Write the capture for a failed request; returns the file name. */
 export function saveCapture(captureId, { endpoint, requestedModel, status, summary, incoming }) {
   if (!captureId || !captureEnabled()) return '';
   const upstream = pending.get(captureId) || [];
   pending.delete(captureId);
+  keep.delete(captureId);
   try {
     fs.mkdirSync(DIR, { recursive: true });
     const file = `${captureId}.json`;

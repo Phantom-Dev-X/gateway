@@ -1,4 +1,6 @@
 import { GROQ_PLAN_MODELS, resolveModelGroup, resolveProviderUrl } from '../config/providers.js';
+import { recordProviderError } from '../utils/errorLog.js';
+import { keepCapture } from '../utils/requestCapture.js';
 import {
   getActiveKeysForProvider,
   getGroups,
@@ -298,6 +300,16 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
   const attempts = [];
   let contextFailures = 0;
   let otherFailures = 0;
+  let requestFailures = 0;
+  let lastRequestError = '';
+  // Unusual provider errors go to data/error-log.json (with the request capture kept) for bug hunting.
+  const logError = (candidate, provider, keyRecord, status, kind, error) => {
+    const unusual = recordProviderError({
+      group, provider: provider.name, modelId: candidate.modelId, keyLabel: keyRecord.label,
+      status, kind, error, stagePlan, capture: options.captureId ? `${options.captureId}.json` : ''
+    });
+    if (unusual) keepCapture(options.captureId);
+  };
 
   for (const candidate of candidates) {
     const identity = modelIdentity(candidate);
@@ -403,6 +415,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
           failureKind: 'tool_call_rejected',
           reason: `${String(result.error || '').slice(0, 240)} (retried once with a correction)`
         });
+        logError(candidate, provider, keyRecord, result.status, 'tool_call_rejected', result.error);
         result = await checkStreamStart(await call(withToolCallCorrection(modelPayload, result.error)));
       }
 
@@ -449,6 +462,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         reason: String(result.error || 'Upstream request failed').slice(0, 300)
       };
       attempts.push(attempt);
+      logError(candidate, provider, keyRecord, result.status, failure.kind, result.error);
       otherFailures += failure.kind === 'context' ? 0 : 1;
       if (failure.kind === 'context') contextFailures++;
 
@@ -464,14 +478,13 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         turnState.lastTouched = Date.now();
       }
 
+      // The provider rejected this request (400/422 or another 4xx). Other keys of the same model
+      // would reject it too, but another model may accept it, so move on to the next model.
       if (failure.scope === 'request') {
-        return {
-          ok: false,
-          group,
-          requestInvalid: true,
-          summaryMessage: `The provider rejected the request: ${String(result.error || 'invalid request').slice(0, 300)}`,
-          attempts
-        };
+        requestFailures++;
+        lastRequestError = String(result.error || 'invalid request');
+        console.error(`[FAILOVER] ${group} | ${candidate.displayName} (${provider.name}) rejected the request (HTTP ${result.status}), trying the next model: ${lastRequestError.slice(0, 300)}`);
+        break;
       }
 
       if (failure.kind === 'auth') {
@@ -526,6 +539,17 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       parts.push(`${a.model}: ${summarizeAttemptReason(a)}`);
     }
     return `${group} failed (${parts.join(' · ')})`;
+  }
+
+  // Every model that was reached rejected the request itself: report it as a bad request (400).
+  if (requestFailures > 0 && requestFailures === otherFailures) {
+    return {
+      ok: false,
+      group,
+      requestInvalid: true,
+      summaryMessage: `Every model in ${group} rejected the request. Last error: ${lastRequestError.slice(0, 300)}`,
+      attempts
+    };
   }
 
   return {

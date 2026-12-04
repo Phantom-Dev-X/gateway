@@ -27,6 +27,7 @@ import { completeTurnState, testProviderKey, testProviderModelRequest } from '..
 import { getProviderModels } from '../router/modelLimits.js';
 import { readDebugLog, readGatewayLogs } from '../utils/debugLog.js';
 import { listCaptures, readCapture } from '../utils/requestCapture.js';
+import { readProviderErrors, clearProviderErrors } from '../utils/errorLog.js';
 import { getTokenStats } from '../utils/tokenSaver.js';
 import { getArchiveStats, recallMemory } from '../utils/memoryArchive.js';
 import { getMode, setMode } from '../utils/modeState.js';
@@ -537,6 +538,15 @@ router.get('/captures/:file', (req, res) => {
   const capture = readCapture(req.params.file);
   if (!capture) return res.status(404).json({ error: 'Capture not found' });
   res.json(capture);
+});
+
+// Unusual provider errors (common ones like 429/503 and timeouts are left out). Newest first.
+router.get('/errors', (req, res) => {
+  res.json({ errors: readProviderErrors(Math.min(Number(req.query.limit) || 100, 100)) });
+});
+
+router.delete('/errors', (_req, res) => {
+  res.json({ ok: clearProviderErrors() });
 });
 
 router.get('/debug-logs', (_req, res) => {

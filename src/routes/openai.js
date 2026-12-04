@@ -4,7 +4,7 @@ import { createOpenAIStreamTagger } from '../router/tagger.js';
 import { GROUP_DESCRIPTIONS } from '../config/providers.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
 import { appendGatewayLog } from '../utils/debugLog.js';
-import { newCaptureId, saveCapture, discardCapture } from '../utils/requestCapture.js';
+import { newCaptureId, saveCapture, settleCapture } from '../utils/requestCapture.js';
 import { createStreamExtrasRecorder, rememberCompletionExtras, restoreToolCallExtras } from '../utils/toolCallExtras.js';
 import { recordUsage, estimateTokensFromText } from '../utils/usageLedger.js';
 
@@ -80,9 +80,11 @@ router.post('/chat/completions', async (req, res) => {
       }
     });
   }
-  discardCapture(captureId);
+  // Kept only when an unusual provider error happened before a later model answered (see data/error-log.json).
+  const keptCapture = settleCapture(captureId, { endpoint: '/v1/chat/completions', requestedModel, status: 200, summary: `Answered by ${result.provider?.name} / ${result.candidate?.modelId} after earlier models failed.`, incoming: body });
 
   appendGatewayLog({
+    capture: keptCapture || undefined,
     endpoint: '/v1/chat/completions',
     ok: true,
     requestedModel,
