@@ -6,6 +6,7 @@ import * as fsSync from "fs";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./definitions";
 import { runShell } from "./shell";
+import { gitInfo } from "./git";
 import { findSpans, fuzzyBlock, lineStarts, lineText, wsPattern } from "../codeindex/match";
 import { formatGrep } from "../codeindex/format";
 import { OUTPUT_BUDGET, enclosingFor, parseContextArgs, renderRange, symbolName, withLeadingDocs } from "../codeindex/context";
@@ -835,6 +836,8 @@ export async function executeTool(
         return await write_file(args);
       case "list_files":
         return await list_files(args);
+      case "git_info":
+        return await gitInfo(args, getWorkspaceRoot(), signal);
       case "search_files":
         return (codeIntel ? await codeIntel.searchFiles(args) : null) ?? await search_files(args);
       case "run_command": {

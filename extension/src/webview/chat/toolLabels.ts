@@ -31,6 +31,7 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "list_changes": return { label: a.scope === "human_since_ai" ? "Checking your recent edits" : "Reviewing the change history", detail: short(path || a.query || a.scope || "") };
     case "get_diff": return { label: `Looking at the diff${path ? ` of ${path}` : ""}`, detail: short(a.scope || (Array.isArray(a.change_ids) ? `${a.change_ids.length} change(s)` : "")) };
     case "undo_changes": return { label: `Undoing changes${path ? ` in ${path}` : ""}`, detail: short(a.reason || a.scope || "") };
+    case "git_info": return { label: "Checking git", detail: short([a.action, Array.isArray(a.paths) ? a.paths.join(", ") : a.ref].filter(Boolean).join(" ")) };
     case "workspace_map": return { label: "Checking the workspace map", detail: short(a.section) };
     case "recall_history": return { label: "Searching earlier conversation", detail: short(a.query || a.id) };
     default: return { label: name.replace(/_/g, " "), detail: path };

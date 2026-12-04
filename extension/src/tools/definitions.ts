@@ -287,6 +287,21 @@ export const TOOL_DEFS: ToolDef[] = [
     }
   ),
   fn(
+    "git_info",
+    "Read-only git facts: what git tracks, ignores, has changed or committed. Never changes anything, and works in Plan mode. " +
+      "Use it whenever an answer or plan depends on git — before claiming files are tracked/untracked/ignored, planning .gitignore or commit/pull/reset steps, or reviewing recent work. " +
+      "Actions: status (branch + uncommitted changes), tracked (git ls-files for paths or folders), ignored (whether paths are ignored and by which rule), log (recent commits; optional ref like \"main..HEAD\" and paths), diff (uncommitted changes, staged:true for the index, or a ref range), show (a commit, or \"REF:path\" for a file at that commit), branches. " +
+      "Example: {\"action\":\"tracked\",\"paths\":[\"data\"]} or {\"action\":\"ignored\",\"paths\":[\"data/mode.json\",\".env\"]}",
+    {
+      action: { type: "string", enum: ["status", "tracked", "ignored", "log", "diff", "show", "branches"], description: "Which git fact to read." },
+      paths: { type: "array", items: { type: "string" }, description: "Workspace-relative files or folders to limit to (required for ignored)." },
+      ref: { type: "string", description: "Commit, branch or range for log/diff/show, e.g. \"HEAD~3\", \"main..HEAD\", \"HEAD:package.json\"." },
+      limit: { type: "number", description: "log: how many commits (default 15, max 50)." },
+      staged: { type: "boolean", description: "diff: show staged (index) changes instead of unstaged." },
+    },
+    ["action"]
+  ),
+  fn(
     "workspace_map",
     "Read the saved workspace map: overview, folders and feature areas, entry points, routes and services, scripts and checks, conventions. " +
       "A compact version is already in your instructions; call this for the full map or one section. Example: {\"section\":\"entry points\"}",
@@ -317,6 +332,7 @@ export const TOOL_EXAMPLES: Record<string, string> = {
   undo_changes: '{"scope":"this_request","path":"src/app.ts"}',
   recall_history: '{"query":"words to find"}',
   workspace_map: '{"section":"entry points"}',
+  git_info: '{"action":"tracked","paths":["data"]}',
 };
 
 /**
@@ -327,6 +343,7 @@ const TOOL_ALIASES: Record<string, string> = {
   read: "read_file", readfile: "read_file", read_files: "read_file", cat: "read_file", open_file: "read_file", view_file: "read_file", view: "read_file", get_file: "read_file", read_file_content: "read_file",
   ls: "list_files", list: "list_files", list_dir: "list_files", list_directory: "list_files", listdir: "list_files", list_folder: "list_files", glob: "list_files", tree: "list_files", list_files_in_directory: "list_files",
   grep: "search_files", search: "search_files", find: "search_files", grep_search: "search_files", search_file: "search_files", find_in_files: "search_files", ripgrep: "search_files",
+  git: "git_info", git_status: "git_info", git_log: "git_info", git_diff: "git_info", git_ls_files: "git_info",
   codebase_search: "search_code", semantic_search: "search_code", search_codebase: "search_code", code_search: "search_code",
   find_definition: "find_symbol", go_to_definition: "find_symbol", goto_definition: "find_symbol", get_definition: "find_symbol", find_symbols: "find_symbol", workspace_symbols: "find_symbol", symbol_search: "find_symbol", search_symbols: "find_symbol", find_function: "find_symbol", find_class: "find_symbol", find_file: "find_symbol",
   edit: "edit_file", replace: "edit_file", str_replace: "edit_file", str_replace_editor: "edit_file", replace_in_file: "edit_file", apply_diff: "edit_file", search_replace: "edit_file", search_and_replace: "edit_file", modify_file: "edit_file", update_file: "edit_file",

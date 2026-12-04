@@ -189,3 +189,37 @@ test('file references become tappable text: ranges, dotfiles, inline code; not U
   const md = renderMarkdown('Run `git rm --cached data/mode.json`\n\n```\ncat data/mode.json\n```');
   assert.equal((md.match(/class="fileref"/g) || []).length, 1, 'inline code links, code blocks do not');
 });
+
+test('git_info answers tracked / ignored / status / log read-only, and refuses unsafe input', async () => {
+  const { gitInfo, buildGitArgs } = load('src/tools/git.ts', 'git-info');
+  const { execFileSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-git-'));
+  const git = (...a) => execFileSync('git', a, { cwd: dir });
+  git('init', '-q'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+  fs.mkdirSync(path.join(dir, 'data'));
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'data/mode.json\n');
+  fs.writeFileSync(path.join(dir, 'data', 'mode.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'data', 'memory-archive.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'app.js'), '1');
+  git('add', '.gitignore', 'app.js', 'data/memory-archive.json'); git('commit', '-qm', 'first');
+  const indexBefore = fs.statSync(path.join(dir, '.git', 'index')).mtimeMs;
+
+  const tracked = await gitInfo({ action: 'tracked', paths: ['data'] }, dir);
+  assert.equal(tracked.ok, true); assert.match(tracked.output, /data\/memory-archive\.json/); assert.doesNotMatch(tracked.output, /mode\.json/);
+  const ignored = await gitInfo({ action: 'ignored', paths: ['data/mode.json', 'data/memory-archive.json'] }, dir);
+  assert.match(ignored.output, /data\/mode\.json: ignored \(rule "data\/mode\.json" at \.gitignore:1\)/);
+  assert.match(ignored.output, /data\/memory-archive\.json: NOT ignored/);
+  const none = await gitInfo({ action: 'ignored', paths: ['app.js'] }, dir);
+  assert.equal(none.ok, true, 'check-ignore exit 1 is an answer');
+  fs.writeFileSync(path.join(dir, 'app.js'), '2');
+  assert.match((await gitInfo({ action: 'status' }, dir)).output, /M app\.js/);
+  assert.match((await gitInfo({ action: 'log' }, dir)).output, /first/);
+  assert.match((await gitInfo({ action: 'show', ref: 'HEAD:app.js' }, dir)).output, /^1/);
+  assert.equal(fs.statSync(path.join(dir, '.git', 'index')).mtimeMs, indexBefore, 'status did not rewrite the index');
+
+  for (const bad of [{ action: 'push' }, { action: 'log', ref: '--output=/tmp/x' }, { action: 'tracked', paths: ['../etc'] }, { action: 'diff', ref: 'HEAD;rm -rf .' }, { action: 'ignored' }, { action: 'show', ref: '-p' }]) {
+    assert.ok('error' in buildGitArgs(bad), JSON.stringify(bad));
+  }
+  assert.equal((await gitInfo({ action: 'status' }, os.tmpdir())).ok, false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
