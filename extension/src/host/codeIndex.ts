@@ -1,7 +1,8 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { CodeIndex } from "../codeindex/codeIndex";
-import { formatChunks, formatGrep, formatMiss, formatSymbols } from "../codeindex/format";
+import { formatChunks, formatGrep, formatMiss, formatSymbols, indexSource } from "../codeindex/format";
+import { parseContextArgs } from "../codeindex/context";
 import { SKIP_DIRS } from "../workspace/files";
 import { registerExtraTool, setCodeIntel, ToolResult } from "../tools/index";
 import { resolveWorkspacePath } from "./paths";
@@ -136,7 +137,11 @@ export class CodeIndexService implements vscode.Disposable {
   private async searchFiles(args: any): Promise<ToolResult | null> {
     const query: string = typeof args.query === "string" ? args.query : args.query == null ? "" : String(args.query);
     if (!query) return null; // the disk implementation explains the missing argument
-    if (!(await this.whenReady(READY_WAIT_SEARCH_MS))) return null;
+    // While the index builds, single-line searches go to ripgrep (just as fast, no waiting);
+    // pasted multi-line snippets need the index (whitespace-insensitive / closest block), so wait.
+    const multiLine = args.regex !== true && query.trim().includes("\n");
+    if (!this.ready && !multiLine) return null;
+    if (!(await this.whenReady(multiLine ? READY_WAIT_SYMBOL_MS : READY_WAIT_SEARCH_MS))) return null;
     const sc = this.scope(args);
     if (sc.error) return { ok: false, output: sc.error };
     if (sc.dir && !this.index.has(sc.dir) && !this.index.hasDir(sc.dir)) {
@@ -148,7 +153,7 @@ export class CodeIndexService implements vscode.Disposable {
     try { r = await this.index.grep({ query, regex: args.regex === true, caseSensitive: args.case_sensitive === true, dir: sc.dir, glob: sc.glob, maxHits }); }
     catch (e: any) { return { ok: false, output: `${e?.message || e}. Fix it or search literally (regex:false).` }; }
     if (!r.total) return { ok: true, output: await formatMiss(this.index, query, sc.where, r.scanned) };
-    return { ok: true, output: await formatGrep(this.index, r, query, sc.where) };
+    return { ok: true, output: await formatGrep(indexSource(this.index), r, query, sc.where, parseContextArgs(args)) };
   }
 
   private async findSymbol(args: any): Promise<ToolResult> {

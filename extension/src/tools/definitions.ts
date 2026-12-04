@@ -20,16 +20,21 @@ const PATH = { type: "string", description: "Workspace-relative path with forwar
 export const TOOL_DEFS: ToolDef[] = [
   fn(
     "read_file",
-    "Read the contents of ONE FILE with line numbers. Files up to 400 lines are returned whole; longer files return the first 250 lines plus an outline (functions/classes with line numbers) so you can request the exact range you need. " +
+    "Read the contents of ONE FILE with line numbers. Files up to 400 lines are returned whole; longer files return the first 250 lines plus an outline (functions/classes with line ranges) so you can request exactly what you need: " +
+      "any interval (start_line/end_line), N lines around a line (start_line + before/after), the whole function/class around a line (start_line + expand:\"function\" or \"class\"), a definition by name (symbol), or the whole file (expand:\"file\"). " +
       "Use when you need to see code you will change or must understand. " +
       "Do NOT use on a directory (use list_files) or to find where something is (use search_files first). " +
       "Do NOT re-read a file you already read unless it changed. Read several files at once by making multiple read_file calls in the same response. " +
       "Output lines look like \"12\\tcode\"; the number and tab are NOT part of the file. " +
-      "Example: {\"path\":\"src/server.js\"} or {\"path\":\"src/big.ts\",\"start_line\":300,\"end_line\":420}",
+      "Example: {\"path\":\"src/server.js\"}, {\"path\":\"src/big.ts\",\"start_line\":300,\"end_line\":420}, {\"path\":\"src/big.ts\",\"start_line\":812,\"before\":40,\"after\":80}, {\"path\":\"src/big.ts\",\"start_line\":812,\"expand\":\"function\"} or {\"path\":\"src/App.tsx\",\"symbol\":\"LoginForm\"}",
     {
       path: { ...PATH, description: "Workspace-relative path of a FILE (not a folder), e.g. \"src/app.ts\"." },
-      start_line: { type: "integer", description: "Optional 1-based first line. Omit to start at line 1." },
+      start_line: { type: "integer", description: "Optional 1-based first line (or the line to read around with before/after/expand). Omit to start at line 1." },
       end_line: { type: "integer", description: "Optional 1-based last line (inclusive)." },
+      before: { type: "integer", description: "Lines to include before start_line (or before the symbol)." },
+      after: { type: "integer", description: "Lines to include after end_line/start_line (or after the symbol)." },
+      expand: { type: "string", enum: ["function", "class", "file"], description: "Return the whole enclosing function/component/method (\"function\") or class (\"class\") around start_line, or the whole file (\"file\")." },
+      symbol: { type: "string", description: "Name of a function, class, method (\"Class.method\"), component or Markdown section in this file — returns its whole definition." },
     },
     ["path"]
   ),
@@ -49,14 +54,18 @@ export const TOOL_DEFS: ToolDef[] = [
     "Search file CONTENTS across the workspace (like grep, answered instantly from the code index). Returns matching lines as path:line: text grouped by file, each labeled with the function/class it is in. " +
       "Use to find where a string, identifier, error message or route is USED, or to locate a code snippet: you may paste several lines — whitespace/indentation differences are ignored, and if the text was changed a bit it returns the closest block with its current text. " +
       "For where something is DEFINED prefer find_symbol; when you don't know the exact names, use search_code. " +
-      "Literal text by default; set regex:true for a regular expression. Narrow with glob (file name pattern) and dir. " +
-      "Example: {\"query\":\"function handleLogin\"} or {\"query\":\"use(State|Effect)\\\\(\",\"regex\":true,\"glob\":\"*.tsx\",\"dir\":\"src\"}",
+      "Literal text by default; set regex:true for a regular expression. Narrow with glob (file name pattern) and dir (a folder, or one file). " +
+      "To get the code with the hits in ONE call: before/after = lines around each match, or expand:\"function\" (whole enclosing function/component), \"class\" or \"file\". " +
+      "Example: {\"query\":\"function handleLogin\"}, {\"query\":\"useAuth(\",\"dir\":\"src/App.tsx\",\"before\":5,\"after\":20}, {\"query\":\"throw new AuthError\",\"expand\":\"function\"} or {\"query\":\"use(State|Effect)\\\\(\",\"regex\":true,\"glob\":\"*.tsx\",\"dir\":\"src\"}",
     {
       query: { type: "string", description: "Text (or regex when regex=true) to find. Keep it short and distinctive, e.g. a function name." },
       regex: { type: "boolean", description: "Treat query as a JavaScript regular expression. Default false (literal)." },
       case_sensitive: { type: "boolean", description: "Default false (case-insensitive)." },
       glob: { type: "string", description: "Optional file-name filter, e.g. \"*.ts\" or \"*.{js,jsx}\"." },
-      dir: { type: "string", description: "Optional workspace-relative directory to search in, e.g. \"src\"." },
+      dir: { type: "string", description: "Optional workspace-relative directory or single file to search in, e.g. \"src\" or \"src/app.ts\"." },
+      before: { type: "integer", description: "Lines of code to include before each match." },
+      after: { type: "integer", description: "Lines of code to include after each match." },
+      expand: { type: "string", enum: ["function", "class", "file"], description: "Return each match's whole enclosing function/component (\"function\"), class (\"class\") or file (\"file\") instead of just the line." },
     },
     ["query"]
   ),
@@ -332,15 +341,24 @@ export function canonicalToolName(name: string): string {
 const ALIASES: Record<string, Record<string, string[]>> = {
   _path: { path: ["file_path", "filepath", "file", "filename", "file_name", "target_file", "relative_path", "relativePath", "filePath", "absolute_path", "uri"] },
   read_file: {
-    start_line: ["startLine", "start", "line_start", "from_line", "from", "offset", "line"],
+    start_line: ["startLine", "start", "line_start", "from_line", "from", "offset", "line", "around_line", "around", "line_number", "center_line", "at_line"],
     end_line: ["endLine", "end", "line_end", "to_line", "to"],
+    before: ["lines_before", "context_before", "before_lines", "B"],
+    after: ["lines_after", "context_after", "after_lines", "A"],
+    context: ["C", "context_lines", "lines_around", "surrounding_lines", "around_lines"],
+    expand: ["scope", "whole", "return_whole", "expand_to"],
+    symbol: ["function", "function_name", "symbol_name", "name", "class", "class_name", "component", "method", "section"],
   },
   list_files: { dir: ["path", "directory", "folder", "dir_path", "dirPath", "directory_path", "target_directory", "relative_path"] },
   search_files: {
     query: ["pattern", "search", "text", "term", "keyword", "search_term", "q", "string", "regex_pattern"],
     glob: ["include", "file_pattern", "filePattern", "file_glob", "files", "include_pattern", "file_type"],
-    dir: ["path", "directory", "folder", "search_path", "target_directory"],
+    dir: ["path", "directory", "folder", "search_path", "target_directory", "file", "file_path"],
     case_sensitive: ["caseSensitive", "case"],
+    before: ["lines_before", "context_before", "before_lines", "B"],
+    after: ["lines_after", "context_after", "after_lines", "A"],
+    context: ["C", "context_lines", "lines_around", "surrounding_lines", "around_lines"],
+    expand: ["scope", "whole", "return_whole", "expand_to"],
   },
   find_symbol: {
     name: ["symbol", "symbol_name", "query", "identifier", "function_name", "class_name", "function", "class", "pattern", "search", "file", "filename", "file_name", "path"],
@@ -367,7 +385,7 @@ const ALIASES: Record<string, Record<string, string[]>> = {
   },
 };
 
-const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results", "limit"]);
+const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results", "limit", "before", "after", "context"]);
 const BOOL_FIELDS = new Set(["regex", "case_sensitive", "screenshot", "force_google", "include_code"]);
 
 /**

@@ -6,10 +6,17 @@ import * as fsSync from "fs";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./definitions";
 import { runShell } from "./shell";
-import { fuzzyBlock } from "../codeindex/match";
+import { findSpans, fuzzyBlock, lineStarts, lineText, wsPattern } from "../codeindex/match";
+import { formatGrep } from "../codeindex/format";
+import { OUTPUT_BUDGET, enclosingFor, parseContextArgs, renderRange, symbolName, withLeadingDocs } from "../codeindex/context";
+import type { CodeSymbol } from "../codeindex/symbols";
+import type { GrepMode, Hit } from "../codeindex/codeIndex";
+import { ripgrepSearch } from "./ripgrep";
+import { SKIP_DIRS } from "../workspace/files";
 import { extractSymbols } from "../codeindex/symbols";
 import { formatOutline } from "../codeindex/format";
 export { assessCommandRisk } from "./shell";
+export { setRipgrepPath } from "./ripgrep";
 
 const IGNORE_DIRS = new Set([
   "node_modules",
@@ -108,11 +115,6 @@ async function observedWrite<T extends ToolResult>(abs: string, tool: string, be
   }
 }
 
-function trunc(s: string, max: number): string {
-  if (s.length <= max) return s;
-  return s.slice(0, max - 20) + "\n…[truncated]";
-}
-
 /** Lines that look like declarations, used to outline long files. */
 const OUTLINE_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?\s+\w|class\s+\w|interface\s+\w|type\s+\w+\s*=|enum\s+\w|const\s+\w+\s*=\s*(?:async\s*)?(?:\(|function|\w+\s*=>)|def\s+\w|fn\s+\w|func\s+\w|pub\s+(?:fn|struct|enum)|struct\s+\w|impl\b|(?:public|private|protected|static)\s+[\w<>\[\]]+\s+\w+\s*\(|router\.(?:get|post|put|delete|patch|use)\(|app\.(?:get|post|put|delete|patch|use)\(|#{1,3}\s)/;
 
@@ -139,34 +141,81 @@ async function read_file(args: any): Promise<ToolResult> {
   const text = await fs.readFile(abs, "utf8");
   if (text.includes("\0")) return { ok: false, output: `${args.path} looks like a binary file and cannot be read as text.` };
   rememberSeen(abs, text);
+  const rel = toWorkspaceRelative(abs);
   const lines = text.split(/\r?\n/);
   const total = lines.length;
-  const ranged = args.start_line !== undefined || args.end_line !== undefined;
+  let symbols: CodeSymbol[] | null = null;
+  const syms = () => { if (!symbols) { try { symbols = extractSymbols(rel, text); } catch { symbols = []; } } return symbols; };
+  const ctx = parseContextArgs(args);
+  const before = ctx?.before ?? 0, after = ctx?.after ?? 0;
+  let ranged = args.start_line !== undefined || args.end_line !== undefined;
   let start = Math.max(1, Math.floor(Number(args.start_line ?? 1)) || 1);
   if (start > total) return { ok: false, output: `start_line ${start} is past the end of ${args.path} (${total} lines).` };
   let end: number;
-  if (args.end_line !== undefined) end = Math.floor(Number(args.end_line));
+  let what = "";
+
+  const symbolArg = typeof args.symbol === "string" ? args.symbol.trim().replace(/\(\)$/, "") : "";
+  if (symbolArg) {
+    // A named function / class / method / component / section: its whole definition.
+    const parts = symbolArg.split(/\.|::|#/).filter(Boolean);
+    const name = parts[parts.length - 1], container = parts.length > 1 ? parts[parts.length - 2] : "";
+    const all = syms();
+    const exact = all.filter((x) => x.name === symbolArg || (x.name === name && (!container || x.container === container)));
+    const loose = exact.length ? exact : all.filter((x) => x.name.toLowerCase() === name.toLowerCase());
+    const found = loose.length ? loose : all.filter((x) => x.name.toLowerCase().includes(name.toLowerCase()));
+    if (!found.length) {
+      const list = formatOutline(all, 1, 80);
+      return { ok: false, output: `No definition named "${symbolArg}" in ${rel}.${list ? ` Definitions in this file:\n${list}` : " The file has no recognizable definitions — use search_files or a line range."}` };
+    }
+    // Prefer functions/classes over variables and the smallest exact match.
+    const pick = found.slice().sort((a, b) => Number(a.kind === "variable") - Number(b.kind === "variable"))[0];
+    start = withLeadingDocs(lines, pick.line) - before;
+    end = pick.endLine + after;
+    ranged = true;
+    what = `${symbolName(pick)} (lines ${pick.line}-${pick.endLine})${found.length > 1 ? `. Also named like this: ${found.filter((x) => x !== pick).slice(0, 5).map((x) => `${symbolName(x)} ${x.line}-${x.endLine}`).join(", ")}` : ""}`;
+  } else if (ctx?.expand === "file") {
+    start = 1; end = total; ranged = true; what = "whole file";
+  } else if (ctx?.expand) {
+    // The whole function / class around a line ("expand" from a search hit).
+    const at = start, atEnd = args.end_line !== undefined ? Math.max(at, Math.floor(Number(args.end_line)) || at) : at;
+    const sym = enclosingFor(syms(), at, atEnd, ctx.expand);
+    if (sym) {
+      start = withLeadingDocs(lines, sym.line) - before; end = Math.max(sym.endLine, atEnd) + after;
+      what = `${symbolName(sym)} (lines ${sym.line}-${sym.endLine}), the ${ctx.expand} around line ${at}`;
+    } else {
+      const pad = Math.max(before, after, 20);
+      start = at - Math.max(before, pad); end = atEnd + Math.max(after, pad);
+      what = `no enclosing ${ctx.expand} at line ${at} — showing ±${pad} lines`;
+    }
+    ranged = true;
+  } else if (ctx && (before || after)) {
+    // N lines before and after a line (or a range).
+    const at = start, atEnd = args.end_line !== undefined ? Math.max(at, Math.floor(Number(args.end_line)) || at) : at;
+    start = at - before; end = atEnd + after; ranged = true;
+    what = `${before} line${before === 1 ? "" : "s"} before and ${after} after line${atEnd > at ? `s ${at}-${atEnd}` : ` ${at}`}`;
+  } else if (args.end_line !== undefined) end = Math.floor(Number(args.end_line));
   else if (ranged) end = start + DEFAULT_READ_LINES - 1;
   else end = total <= WHOLE_FILE_LINES ? total : DEFAULT_READ_LINES;
+  start = Math.max(1, start);
   if (!Number.isFinite(end) || end < start) end = start + DEFAULT_READ_LINES - 1;
   end = Math.min(total, end);
-  const slice = lines.slice(start - 1, end);
-  const numbered = slice.map((l, i) => `${start + i}\t${l}`).join("\n");
+
+  // Any interval the model asks for, up to the output budget; a cut says where to continue.
+  const sha = crypto.createHash("sha256").update(text).digest("hex");
+  const head = `File: ${rel} (lines ${start}-${end} of ${total})${what ? `\nShowing: ${what}` : ""}\nSHA-256: ${sha}\n`;
+  const budget = { left: OUTPUT_BUDGET - head.length };
+  const shown = renderRange(lines, { start, end }, budget);
   let footer = "";
-  if (end < total) {
+  if (shown.cutAt) {
+    footer = `\n[Output limit reached at line ${shown.cutAt - 1} (about ${Math.round(OUTPUT_BUDGET / 1000)}k characters per read). Continue with {"path":"${rel}","start_line":${shown.cutAt},"end_line":${end}}.]`;
+  } else if (end < total) {
     let rest = "";
-    try { rest = formatOutline(extractSymbols(toWorkspaceRelative(abs), text), end + 1); } catch { /* fall back below */ }
+    try { rest = formatOutline(syms(), end + 1); } catch { /* fall back below */ }
     if (!rest) rest = outline(lines, end);
     footer = `\n[Showing lines ${start}-${end} of ${total}. ${total - end} more lines. Request another range with start_line/end_line only if you need it.]` +
       (rest ? `\nOutline of lines after ${end}:\n${rest}` : "");
   }
-  return {
-    ok: true,
-    output: trunc(
-      `File: ${toWorkspaceRelative(abs)} (lines ${start}-${end} of ${total})\nSHA-256: ${crypto.createHash("sha256").update(text).digest("hex")}\n${numbered}${footer}`,
-      40000
-    ),
-  };
+  return { ok: true, output: `${head}${shown.text}${footer}` };
 }
 
 /** Collect workspace files (bounded) for path suggestions and the environment tree. */
@@ -488,30 +537,62 @@ function globToRegex(glob: string): RegExp {
   return new RegExp(`^${re}$`, "i");
 }
 
+/**
+ * search_files without the code index (it is still building, or there is no workspace service):
+ * ripgrep first (VS Code's bundled binary), then a Node walk as the last resort.
+ */
 async function search_files(args: any): Promise<ToolResult> {
   const root = getWorkspaceRoot();
   const query: string = typeof args.query === "string" ? args.query : args.query == null ? "" : String(args.query);
   if (!query) return { ok: false, output: `search_files needs "query". Example: ${TOOL_EXAMPLES.search_files}` };
-  let matcher: (line: string) => boolean;
-  const flags = args.case_sensitive === true ? "" : "i";
-  if (args.regex === true) {
-    let re: RegExp;
-    try { re = new RegExp(query, flags); } catch (e: any) { return { ok: false, output: `Invalid regex: ${e?.message || e}. Fix it or search literally (regex:false).` }; }
-    matcher = (line) => re.test(line);
-  } else if (flags) {
-    const q = query.toLowerCase(); matcher = (line) => line.toLowerCase().includes(q);
-  } else matcher = (line) => line.includes(query);
+  const caseSensitive = args.case_sensitive === true;
+  const regex = args.regex === true;
+  if (regex) { try { new RegExp(query); } catch (e: any) { return { ok: false, output: `Invalid regex: ${e?.message || e}. Fix it or search literally (regex:false).` }; } }
   const globRaw = typeof args.glob === "string" && args.glob.trim() ? args.glob.trim() : "";
-  const globRe = globRaw ? globToRegex(globRaw) : null;
-  const globOnPath = globRaw.includes("/");
   const dirArg = typeof args.dir === "string" && args.dir.trim() && args.dir.trim() !== "." ? args.dir.trim() : "";
   const startDir = dirArg ? resolveWorkspacePath(dirArg) : root;
   const st = await fs.stat(startDir).catch(() => null);
   if (!st) return { ok: false, output: `Directory not found: ${dirArg}` };
-  const byFile = new Map<string, string[]>();
-  let total = 0;
-  let scanned = 0;
-  let capped = false;
+  const target = dirArg ? toWorkspaceRelative(startDir) : "";
+  const maxHits = Math.min(200, Math.max(1, Number(args.max_results) || MAX_SEARCH));
+  const multiLine = !regex && query.trim().includes("\n");
+
+  let res: { hits: Hit[]; total: number; files: number; moreFiles: string[]; scanned: number; capped?: boolean; mode: GrepMode } | null = null;
+  if (!multiLine) {
+    const rg = await ripgrepSearch(root, { query, regex, caseSensitive, target, glob: globRaw, maxHits }, (vscode as any).env?.appRoot);
+    if (rg) res = { ...rg, mode: regex ? "regex" : "exact" };
+  }
+  if (!res) res = await walkSearch(root, startDir, st.isFile(), { query, regex, caseSensitive, globRaw, maxHits, multiLine });
+
+  const where = `${dirArg ? ` in ${dirArg}` : ""}${globRaw ? ` (glob ${globRaw})` : ""}`;
+  if (!res.total) {
+    const hint = regex ? "" : multiLine ? " Search one distinctive line of it instead." : query.trim().includes(" ") ? " Try a shorter, more distinctive query (e.g. just the identifier)." : "";
+    return { ok: true, output: `No matches for ${JSON.stringify(query.length > 200 ? query.slice(0, 200) + "…" : query)}${where}${res.scanned ? `; scanned ${res.scanned} files` : ""}.${hint}` };
+  }
+  const symCache = new Map<string, any[]>();
+  const disk = {
+    content: async (rel: string) => {
+      try { const text = await fs.readFile(path.join(root, rel), "utf8"); return { text, starts: lineStarts(text) }; } catch { return null; }
+    },
+    symbols: (rel: string, text: string) => { let v = symCache.get(rel); if (!v) symCache.set(rel, (v = extractSymbols(rel, text))); return v; },
+  };
+  let out = await formatGrep(disk, { ...res, timedOut: false }, query, where, parseContextArgs(args));
+  if (res.capped) out += `\n[search stopped early — narrow with dir or glob]`;
+  return { ok: true, output: out };
+}
+
+/** The last-resort scan: walks the workspace in Node (skip folders, binaries, lockfiles). */
+async function walkSearch(root: string, start: string, single: boolean, o: { query: string; regex: boolean; caseSensitive: boolean; globRaw: string; maxHits: number; multiLine: boolean }) {
+  const flags = o.caseSensitive ? "" : "i";
+  const lineRe = o.regex ? new RegExp(o.query, flags) : null;
+  const needle = o.caseSensitive ? o.query : o.query.toLowerCase();
+  const spanRe = o.multiLine ? wsPattern(o.query, o.caseSensitive) : null;
+  const globRe = o.globRaw ? globToRegex(o.globRaw) : null;
+  const globOnPath = o.globRaw.includes("/");
+  const hits: Hit[] = [];
+  const moreFiles: string[] = [];
+  const withHits = new Set<string>();
+  let total = 0, scanned = 0, capped = false;
 
   const scanFile = async (full: string) => {
     if (BINARY_EXT.test(full)) return;
@@ -521,34 +602,38 @@ async function search_files(args: any): Promise<ToolResult> {
       if (stat.size > MAX_FILE_BYTES) return;
       const text = await fs.readFile(full, "utf8");
       if (text.includes("\0")) return;
-      const lines = text.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        if (total >= MAX_SEARCH) { capped = true; return; }
-        if (matcher(lines[i])) {
-          const rel = toWorkspaceRelative(full);
-          if (!byFile.has(rel)) byFile.set(rel, []);
-          byFile.get(rel)!.push(`  ${i + 1}: ${lines[i].trim().slice(0, 200)}`);
-          total++;
+      const rel = toWorkspaceRelative(full);
+      const found: Hit[] = [];
+      if (spanRe) {
+        const starts = lineStarts(text);
+        for (const sp of findSpans(text, starts, spanRe, 50)) found.push({ rel, line: sp.start, endLine: sp.end, text: lineText(text, starts, sp.start).trim().slice(0, 220) });
+      } else {
+        const lines = text.split(/\r?\n/);
+        for (let i = 0; i < lines.length && found.length < 500; i++) {
+          const ok = lineRe ? lineRe.test(lines[i]) : (o.caseSensitive ? lines[i] : lines[i].toLowerCase()).includes(needle);
+          if (ok) found.push({ rel, line: i + 1, endLine: i + 1, text: lines[i].trim().slice(0, 220) });
         }
       }
+      if (!found.length) return;
+      withHits.add(rel);
+      total += found.length;
+      if (hits.length < o.maxHits) hits.push(...found.slice(0, o.maxHits - hits.length));
+      else if (moreFiles.length < 30) moreFiles.push(rel);
+      if (total >= 5000) capped = true;
     } catch {
       /* skip unreadable */
     }
   };
 
   const walk = async (dir: string): Promise<void> => {
-    if (capped || scanned > 8000) return;
+    if (capped || scanned > 20000) { capped = true; return; }
     let entries: import("fs").Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
       if (capped) return;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        if (IGNORE_DIRS.has(ent.name) || ent.name.startsWith(".")) continue;
+        if (IGNORE_DIRS.has(ent.name) || SKIP_DIRS.has(ent.name) || ent.name.startsWith(".")) continue;
         await walk(full);
       } else if (ent.isFile()) {
         if (globRe && !globRe.test(globOnPath ? toWorkspaceRelative(full) : ent.name)) continue;
@@ -557,15 +642,9 @@ async function search_files(args: any): Promise<ToolResult> {
       }
     }
   };
-
-  if (st.isFile()) await scanFile(startDir); else await walk(startDir);
-  if (!total) {
-    const hint = args.regex === true ? "" : query.trim().includes(" ") ? " Try a shorter, more distinctive query (e.g. just the identifier)." : "";
-    return { ok: true, output: `No matches for ${JSON.stringify(query)}${dirArg ? ` in ${dirArg}` : ""}${globRaw ? ` (glob ${globRaw})` : ""}; scanned ${scanned} files.${hint}` };
-  }
-  const body = [...byFile.entries()].map(([file, hits]) => `${file}\n${hits.join("\n")}`).join("\n");
-  const note = capped ? `\n…[capped at ${MAX_SEARCH} matches — narrow with dir/glob or a more specific query]` : "";
-  return { ok: true, output: `${total} match${total === 1 ? "" : "es"} in ${byFile.size} file${byFile.size === 1 ? "" : "s"}:\n${body}${note}` };
+  if (single) await scanFile(start); else await walk(start);
+  void root;
+  return { hits, total, files: withHits.size, moreFiles, scanned, capped, mode: (spanRe ? "whitespace" : o.regex ? "regex" : "exact") as GrepMode };
 }
 
 async function run_command(args: any, signal?: AbortSignal, onOutput?: (chunk: string) => void): Promise<ToolResult> {

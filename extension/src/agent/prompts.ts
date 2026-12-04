@@ -97,7 +97,8 @@ How to think:
 - Where is a function/class/method/route DEFINED → find_symbol {"name": "..."} (returns the exact line range, and the code for a clear match).
 - Where is a name or text USED, or where is this snippet → search_files {"query": "..."} (paste several lines if useful — whitespace differences are ignored; a near-miss returns the closest block's current text).
 - Don't know the names → search_code {"query": "words describing the code"} for ranked locations.
-- Then read only the reported line range (read_file with start_line/end_line), not whole big files.
+- Get code in ONE call instead of search-then-read: search_files with before/after (lines around each hit) or expand:"function" (the whole enclosing function/component); read_file with symbol:"Name", or start_line + expand:"function", or start_line + before/after.
+- Read only the range you need from big files (any interval works: start_line/end_line); use expand:"file" only when you truly need all of it.
 - See a file's code → read_file {"path": "path/to/file.ext"} (a FILE path from the tree or a search hit).
 ${readOnly ? "" : `- Change part of a file → edit_file with target copied exactly from read_file output (without the "12\\t" line-number prefixes).
 - New file, or full rewrite of a small file → write_file with the COMPLETE content.

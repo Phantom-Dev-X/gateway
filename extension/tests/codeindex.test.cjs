@@ -353,3 +353,141 @@ test('glob patterns', () => {
   assert.ok(ci.globToRegex('src/**/*.ts').test('src/c.ts'));
   assert.ok(!ci.globToRegex('*.ts').test('a.js'));
 });
+
+/* ---------------- context: lines around hits, whole function/class/file ---------------- */
+
+const ctxMod = load('src/codeindex/context.ts', 'codeindex-context-bundle');
+
+test('context options: parsing, enclosing symbol choice, merging', () => {
+  assert.equal(ctxMod.parseContextArgs({}), null);
+  assert.deepEqual(ctxMod.parseContextArgs({ context: 5 }), { before: 5, after: 5 });
+  assert.deepEqual(ctxMod.parseContextArgs({ before: '500', after: 600 }), { before: 500, after: 600 });
+  assert.deepEqual(ctxMod.parseContextArgs({ expand: true }), { before: 0, after: 0, expand: 'function' });
+  assert.equal(ctxMod.parseExpand('component'), 'function');
+  assert.equal(ctxMod.parseExpand('whole_class'), 'class');
+  assert.equal(ctxMod.parseExpand('whole file'), 'file');
+  const syms = symbols.extractSymbols('a.ts', 'export class A {\n  m() {\n    go();\n  }\n}\n');
+  assert.equal(ctxMod.enclosingFor(syms, 3, 3, 'function').name, 'm');
+  assert.equal(ctxMod.enclosingFor(syms, 3, 3, 'class').name, 'A');
+  assert.deepEqual(ctxMod.mergeRanges([{ start: 10, end: 20, hits: [15] }, { start: 18, end: 30, hits: [25] }, { start: 40, end: 41, hits: [40] }]).map((r) => [r.start, r.end, r.hits]), [[10, 30, [15, 25]], [40, 41, [40]]]);
+});
+
+function bigComponent() {
+  // A component in the middle of a long file.
+  const L = [];
+  for (let i = 1; i <= 100; i++) L.push(`// top ${i}`);
+  L.push('/** Login form. */');                         // 101
+  L.push('export function LoginForm({ onSubmit }) {');  // 102
+  L.push('  const [user, setUser] = useState("");');    // 103
+  L.push('  const submit = () => onSubmit(user);');     // 104
+  L.push('  return <form onSubmit={submit}>{user}</form>;'); // 105
+  L.push('}');                                          // 106
+  for (let i = 1; i <= 200; i++) L.push(`// bottom ${i}`);
+  L.push('export class Store {', '  save() {', '    persist(this);', '  }', '}'); // 307-311
+  fs.writeFileSync(path.join(root, 'src/Login.tsx'), L.join('\n'));
+}
+
+test('search_files: before/after lines around each hit (merged), whole function, whole file, single file', async () => {
+  makeRepo(); bigComponent();
+  const svc = new host.CodeIndexService(root);
+  await svc.rebuild();
+  try {
+  const around = await run('search_files', { query: 'useState', dir: 'src/Login.tsx', before: 2, after: 3 });
+  assert.match(around.output, /── src\/Login\.tsx:101-106 — match at line 103\n101\t\/\*\* Login form\. \*\/\n102\texport function LoginForm/);
+  assert.match(around.output, /106\t\}$/);
+
+  const merged = await run('search_files', { query: 'user', dir: 'src/Login.tsx', context: 1 });
+  assert.match(merged.output, /── src\/Login\.tsx:102-106 — matches at lines 103, 104, 105/, 'overlapping hits share one block');
+
+  const fn = await run('search_files', { query: 'onSubmit(user)', expand: 'function' });
+  assert.match(fn.output, /── src\/Login\.tsx:101-106 \(function LoginForm 102-106\) — match at line 104/);
+  assert.match(fn.output, /105\t {2}return <form/);
+
+  const cls = await run('search_files', { query: 'persist(this)', expand: 'class' });
+  assert.match(cls.output, /\(class Store 307-311\)/);
+
+  const whole = await run('search_files', { query: 'clearSession', expand: 'file' });
+  assert.match(whole.output, /── src\/auth\/service\.ts:1-10 \(whole file\)/);
+
+  const plain = await run('search_files', { query: 'useState' });
+  assert.match(plain.output, /103: const \[user, setUser\]/, 'no context options = plain hit lines');
+  } finally { svc.dispose(); }
+});
+
+test('read_file: symbol, Class.method, N lines around a line, whole function/class at a line, whole file, big intervals', async () => {
+  makeRepo(); bigComponent();
+  const sym = await run('read_file', { path: 'src/Login.tsx', symbol: 'LoginForm' });
+  assert.match(sym.output, /lines 101-106 of 311\)\nShowing: function LoginForm \(lines 102-106\)/);
+  assert.match(sym.output, /101\t\/\*\* Login form\. \*\/\n102\texport function LoginForm/);
+
+  const meth = await run('read_file', { path: 'src/auth/service.ts', symbol: 'AuthService.logout' });
+  assert.match(meth.output, /lines 6-8 of 10/);
+
+  const missing = await run('read_file', { path: 'src/auth/service.ts', symbol: 'nope' });
+  assert.equal(missing.ok, false);
+  assert.match(missing.output, /Definitions in this file:\n {2}L1-9: class AuthService/);
+
+  const around = await run('read_file', { path: 'src/Login.tsx', line: 104, before: 3, after: 2 });
+  assert.match(around.output, /lines 101-106 of 311\)\nShowing: 3 lines before and 2 after line 104/);
+
+  const fn = await run('read_file', { path: 'src/Login.tsx', start_line: 104, expand: 'function' });
+  assert.match(fn.output, /lines 101-106 of 311\)\nShowing: function LoginForm \(lines 102-106\), the function around line 104/);
+  const cls = await run('read_file', { path: 'src/Login.tsx', start_line: 309, expand: 'class' });
+  assert.match(cls.output, /lines 307-311 of 311/);
+  const none = await run('read_file', { path: 'src/Login.tsx', start_line: 200, expand: 'function' });
+  assert.match(none.output, /no enclosing function at line 200 — showing ±20 lines/);
+
+  const whole = await run('read_file', { path: 'src/Login.tsx', expand: 'file' });
+  assert.match(whole.output, /lines 1-311 of 311\)\nShowing: whole file/);
+  assert.doesNotMatch(whole.output, /Outline of lines after/);
+
+  // "500 lines before, 600 after" in a 3000-line file: works, cut at the budget with a continuation.
+  const L = []; for (let i = 1; i <= 3000; i++) L.push(`const value${i} = ${'x'.repeat(60)};`);
+  fs.writeFileSync(path.join(root, 'huge.js'), L.join('\n'));
+  const big = await run('read_file', { path: 'huge.js', line: 1500, before: 500, after: 600 });
+  assert.match(big.output, /lines 1000-2100 of 3000\)\nShowing: 500 lines before and 600 after line 1500/);
+  assert.match(big.output, /\nOutput limit reached at line \d+|\[Output limit reached at line (\d+)/);
+  const cut = Number(/Output limit reached at line (\d+)/.exec(big.output)[1]);
+  assert.ok(cut > 1500 && cut < 2100, String(cut));
+  assert.match(big.output, new RegExp(`"start_line":${cut + 1},"end_line":2100`));
+  const small = await run('read_file', { path: 'huge.js', line: 1500, before: 10, after: 10 });
+  assert.match(small.output, /lines 1490-1510 of 3000/);
+  assert.doesNotMatch(small.output, /Output limit/);
+});
+
+/* ---------------- ripgrep (VS Code's Find-in-Files engine) ---------------- */
+
+const RG_CANDIDATES = [process.env.KAIRO_TEST_RG, '/tmp/rgtest/node_modules/@vscode/ripgrep-linux-x64/bin/rg', ...(process.env.PATH || '').split(path.delimiter).map((d) => path.join(d, process.platform === 'win32' ? 'rg.exe' : 'rg'))].filter(Boolean);
+const RG = RG_CANDIDATES.find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } });
+
+test('search_files uses ripgrep while the index is not ready: .gitignore, skip dirs, lockfiles, globs, context', { skip: !RG && 'ripgrep binary not available' }, async () => {
+  makeRepo(); bigComponent();
+  tools.setRipgrepPath(RG);
+  try {
+    const a = await run('search_files', { query: 'REFRESHTOKEN' });
+    assert.match(a.output, /^2 matches in 2 files:/);
+    assert.match(a.output, /src\/auth\/service\.ts\n {2}2: async refreshToken\(user: string\) \{\s+⟨in method AuthService\.refreshToken 2-5⟩/);
+    assert.doesNotMatch(a.output, /node_modules|package-lock|ignored\//);
+    const g = await run('search_files', { query: 'return', glob: '*.py' });
+    assert.match(g.output, /^1 match in 1 file:\nsrc\/util\.py/);
+    const r = await run('search_files', { query: 'function (retry|Login)\\w*', regex: true });
+    assert.match(r.output, /2 matches in 2 files/);
+    const c = await run('search_files', { query: 'onSubmit(user)', expand: 'function' });
+    assert.match(c.output, /\(function LoginForm 102-106\)/);
+    // A JavaScript-only regex feature (lookahead) is not supported by ripgrep → the walk answers.
+    const la = await run('search_files', { query: 'refresh(?=Token)', regex: true });
+    assert.match(la.output, /2 matches in 2 files/);
+    const none = await run('search_files', { query: 'definitely absent text' });
+    assert.match(none.output, /No matches/);
+  } finally { tools.setRipgrepPath(undefined); }
+});
+
+test('without ripgrep or the index, the walk still finds pasted multi-line snippets', async () => {
+  makeRepo();
+  tools.setRipgrepPath(null);
+  try {
+    const r = await run('search_files', { query: 'const jwt = sign(user);\n        return jwt;', after: 1 });
+    assert.match(r.output, /ignoring whitespace/);
+    assert.match(r.output, /── src\/auth\/service\.ts:3-5/);
+  } finally { tools.setRipgrepPath(undefined); }
+});

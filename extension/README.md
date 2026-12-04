@@ -21,6 +21,10 @@ An AI coding agent for VS Code, powered by the local Studio Index Gateway (`http
   - `search_files` accepts pasted code even with different indentation, and finds the closest block when the code was changed a bit.
   - `search_code` ranks code by descriptive words.
   - It respects `.gitignore`. **Kairo: Rebuild Code Index** rebuilds it and shows its size.
+  - **Code in one call:**
+    - `search_files` can return lines around each match (`before`/`after`), or each match's whole function/component, class or file (`expand`). `dir` can be one file.
+    - `read_file` reads any interval: a definition by name (`symbol`), N lines around a line, the whole function or class around a line, or the whole file. Very large reads stop at about 50k characters and say exactly where to continue.
+  - **While the index is building** (the first seconds after startup), plain searches use ripgrep, the engine behind VS Code's Find in Files. VS Code ships it, so it works on every OS with no install and no terminal approval.
 - **Long chats** are archived automatically: the latest 7 requests stay in the conversation; older ones leave the context but stay searchable, and Kairo recalls them when needed.
 - **Task done?** After a request, Kairo asks whether the task is finished. **Yes** starts a new chat with a short summary of the old one.
 - **References and copying.** `path:line` references in replies open the file at that line. Messages and code blocks have a Copy button.

@@ -1,5 +1,6 @@
 import type { ChunkHit, CodeIndex, GrepResult, SymbolHit } from "./codeIndex";
 import type { CodeSymbol } from "./symbols";
+import { ContextOpts, OUTPUT_BUDGET, enclosingFor, hitRange, mergeRanges, renderRange } from "./context";
 
 /**
  * Tool output for the index searches. Written for the model: every result carries an exact
@@ -10,18 +11,36 @@ import type { CodeSymbol } from "./symbols";
 const range = (a: number, b: number) => (a === b ? `${a}` : `${a}-${b}`);
 export const symbolLabel = (s: CodeSymbol) => `${s.kind} ${s.container && s.kind === "method" ? `${s.container}.` : ""}${s.name}`;
 
-export async function formatGrep(index: CodeIndex, r: GrepResult, query: string, where: string): Promise<string> {
+/** Where formatGrep gets file text and symbols: the index, or the disk (ripgrep / walk fallback). */
+export interface TextSource {
+  content(rel: string): Promise<{ text: string; starts: Uint32Array } | null>;
+  symbols(rel: string, text: string): CodeSymbol[];
+}
+
+export function indexSource(index: CodeIndex): TextSource {
+  return { content: (rel) => index.content(rel), symbols: (rel) => index.symbolsOf(rel) };
+}
+
+export async function formatGrep(src: TextSource, r: GrepResult, query: string, where: string, ctx?: ContextOpts | null): Promise<string> {
   const shown = r.hits;
   const byFile = new Map<string, typeof shown>();
   for (const h of shown) { if (!byFile.has(h.rel)) byFile.set(h.rel, []); byFile.get(h.rel)!.push(h); }
 
   if (r.mode === "fuzzy") {
     const best = shown[0];
-    const content = await index.content(best.rel);
+    const content = await src.content(best.rel);
     const lines: string[] = [];
     if (content) {
       const text = content.text.split(/\r?\n/);
-      for (let l = best.line; l <= Math.min(best.endLine, best.line + 39); l++) lines.push(`${l}\t${text[l - 1] ?? ""}`);
+      let s0 = best.line, e0 = Math.min(best.endLine, best.line + 39);
+      if (ctx) {
+        const r0 = hitRange(text, src.symbols(best.rel, content.text), best.line, best.endLine, ctx);
+        s0 = r0.start; e0 = r0.end;
+      }
+      const budget = { left: OUTPUT_BUDGET };
+      const out = renderRange(text, { start: s0, end: e0 }, budget);
+      lines.push(out.text);
+      if (out.cutAt) lines.push(`…[output limit — continue with read_file start_line ${out.cutAt}]`);
     }
     const others = shown.slice(1).map((h) => `  ${h.rel}:${range(h.line, h.endLine)} (${Math.round((h.score || 0) * 100)}% of lines match)`);
     return `No exact match for that text${where}, even ignoring whitespace. Closest block: ${best.rel}:${range(best.line, best.endLine)} (${Math.round((best.score || 0) * 100)}% of lines match). Its current text:\n${lines.join("\n")}` +
@@ -34,17 +53,38 @@ export async function formatGrep(index: CodeIndex, r: GrepResult, query: string,
     r.mode === "words" ? `No exact match for the whole text${where}. ${r.total} line${r.total === 1 ? "" : "s"} in ${r.files} file${r.files === 1 ? "" : "s"} contain all of its words:` :
     `${r.total} match${r.total === 1 ? "" : "es"} in ${r.files} file${r.files === 1 ? "" : "s"}:`;
   const body: string[] = [];
+  const unexpanded: string[] = [];
+  const budget = { left: OUTPUT_BUDGET };
   for (const [rel, hits] of byFile) {
+    const content = await src.content(rel);
+    const symbols = content ? src.symbols(rel, content.text) : [];
+    if (ctx && content) {
+      // The code around each hit (or its whole function / class / file), merged per file.
+      const lines = content.text.split(/\r?\n/);
+      const ranges = mergeRanges(hits.map((h) => hitRange(lines, symbols, h.line, h.endLine, ctx)));
+      let first = true;
+      for (const rg of ranges) {
+        if (budget.left < 200) { for (const l of rg.hits || []) unexpanded.push(`${rel}:${l}`); continue; }
+        const hitLines = [...new Set(rg.hits || [])].sort((a, b) => a - b);
+        body.push(`${first ? `${rel}\n` : ""}── ${rel}:${range(rg.start, rg.end)}${rg.note ? ` (${rg.note})` : ""} — match${hitLines.length === 1 ? "" : "es"} at line${hitLines.length === 1 ? "" : "s"} ${hitLines.join(", ")}`);
+        first = false;
+        const out = renderRange(lines, rg, budget);
+        body.push(out.text);
+        if (out.cutAt) body.push(`…[output limit — continue with read_file {"path":"${rel}","start_line":${out.cutAt},"end_line":${rg.end}}]`);
+      }
+      continue;
+    }
     body.push(rel);
     let lastSym: CodeSymbol | undefined;
     for (const h of hits) {
-      const sym = index.enclosing(rel, h.line);
+      const sym = enclosingFor(symbols, h.line, h.line, "label");
       const label = sym && sym !== lastSym ? `   ⟨in ${symbolLabel(sym)} ${range(sym.line, sym.endLine)}⟩` : "";
       lastSym = sym;
       body.push(`  ${range(h.line, h.endLine)}: ${h.text}${label}`);
     }
   }
   let tail = "";
+  if (unexpanded.length) tail += `\n[Not expanded (output limit): ${unexpanded.slice(0, 30).join(", ")}${unexpanded.length > 30 ? ", …" : ""} — ask for fewer lines or narrow the search]`;
   const hidden = r.total - shown.length;
   if (hidden > 0) tail += `\n…${hidden} more match${hidden === 1 ? "" : "es"}${r.moreFiles.length ? ` (also in: ${r.moreFiles.slice(0, 12).join(", ")}${r.moreFiles.length > 12 ? ", …" : ""})` : ""} — narrow with dir/glob or a more specific query.`;
   if (r.timedOut) tail += `\n[search stopped early after scanning ${r.scanned} files — narrow with dir or glob]`;
@@ -105,6 +145,6 @@ export function formatChunks(hits: ChunkHit[], query: string): string {
 
 /** Outline of a file from its symbols, for read_file on long files. */
 export function formatOutline(symbols: CodeSymbol[], fromLine: number, max = 60): string {
-  const rows = symbols.filter((s) => s.endLine >= fromLine && s.kind !== "variable").slice(0, max);
+  const rows = symbols.filter((s) => s.line >= fromLine && s.kind !== "variable").slice(0, max);
   return rows.map((s) => `  L${range(s.line, s.endLine)}: ${s.kind === "section" ? s.signature : `${symbolLabel(s)}${s.signature.length < 100 ? ` — ${s.signature}` : ""}`}`).join("\n");
 }

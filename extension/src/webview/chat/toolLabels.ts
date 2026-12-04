@@ -5,9 +5,9 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
   const path = typeof a.path === "string" ? a.path : "";
   const short = (s: unknown, n = 70) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
   switch (name) {
-    case "read_file": return { label: `Reading ${path || "a file"}`, detail: a.start_line ? `lines ${a.start_line}–${a.end_line ?? "end"}` : "" };
+    case "read_file": return { label: `Reading ${path || "a file"}`, detail: a.symbol ? short(String(a.symbol)) : a.expand ? `whole ${a.expand}${a.start_line ? ` at line ${a.start_line}` : ""}` : a.start_line && (a.before || a.after) ? `around line ${a.start_line}` : a.start_line ? `lines ${a.start_line}–${a.end_line ?? "end"}` : "" };
     case "list_files": return { label: `Looking through ${path || "the workspace"}`, detail: a.recursive ? "including subfolders" : "" };
-    case "search_files": return { label: `Searching for “${short(a.query ?? a.pattern, 40)}”`, detail: a.dir || a.path || a.glob ? short(a.dir || a.path || a.glob) : "" };
+    case "search_files": return { label: `Searching for “${short(a.query ?? a.pattern, 40)}”`, detail: [a.dir || a.path || a.glob ? short(a.dir || a.path || a.glob) : "", a.expand ? `whole ${a.expand}` : a.before || a.after || a.context ? "with surrounding lines" : ""].filter(Boolean).join(" · ") };
     case "find_symbol": return { label: `Finding the definition of “${short(a.name ?? a.symbol ?? a.query, 40)}”`, detail: a.kind ? String(a.kind) : a.dir ? short(a.dir) : "" };
     case "search_code": return { label: `Searching the code for “${short(a.query, 40)}”`, detail: a.dir || a.glob ? short(a.dir || a.glob) : "" };
     case "find_edit_match": return { label: `Locating the edit in ${path || "a file"}`, detail: "" };
