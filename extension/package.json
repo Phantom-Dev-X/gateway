@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -56,6 +56,18 @@
       {
         "command": "kairo.openSettings",
         "title": "Kairo: Permissions & Settings"
+      },
+      {
+        "command": "kairo.analyzeWorkspace",
+        "title": "Kairo: Analyze Workspace (update map)"
+      },
+      {
+        "command": "kairo.exportWorkspaceMap",
+        "title": "Kairo: Export Workspace Map (.md)"
+      },
+      {
+        "command": "kairo.forgetWorkspaceMap",
+        "title": "Kairo: Forget Workspace Map"
       }
     ],
     "keybindings": [
@@ -84,12 +96,12 @@
           "enumItemLabels": [
             "Optus",
             "Sonnet",
-            "ICO"
+            "Haiku"
           ],
           "enumDescriptions": [
             "Optus — fast analysis & coordination (gateway group OPUS)",
             "Sonnet — reasoning & implementation (gateway group SONNET)",
-            "ICO — focused tasks & verification (gateway group HAIKU)"
+            "Haiku — focused tasks & verification (gateway group HAIKU)"
           ],
           "default": "OPUS",
           "description": "Default model for new requests."
@@ -157,11 +169,22 @@
           "minimum": 20,
           "description": "Disk budget for stored file versions. When exceeded, the oldest restore points are sealed first."
         },
+        "kairo.archive.keepRequests": {
+          "type": "number",
+          "default": 7,
+          "minimum": 1,
+          "description": "How many of the latest requests stay in the conversation Kairo sends to the model. Older requests are archived: they stay in the chat transcript and Kairo can search and read them on demand (recall_history)."
+        },
         "kairo.archive.thresholdTokens": {
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "description": "Archive the oldest turns of a chat when its conversation exceeds this many tokens (0 = automatic: half of the model's context window). Archived turns stay searchable by Kairo (recall_history)."
+          "description": "Safety limit: if even the kept requests exceed this many tokens, older ones among them are archived too (the newest request is always kept). 0 = automatic: 85% of the model's context window."
+        },
+        "kairo.workspaceMap.autoRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "After you have mapped the workspace, refresh the saved map quietly in the background when files are added or removed, or manifests and routes change."
         },
         "kairo.askTaskComplete": {
           "type": "boolean",

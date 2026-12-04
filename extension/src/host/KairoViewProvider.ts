@@ -3,6 +3,7 @@ import * as path from "path";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { HistoryService } from "./history";
+import { WorkspaceMapService } from "./workspaceMap";
 import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, rewindLength, turnViews, RewindPoint } from "./turns";
 import type { ChatMessage, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
@@ -48,6 +49,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private permissionChanging = false;
   /** Change history + archive (only with a workspace folder and extension storage). */
   private history?: HistoryService;
+  /** Saved workspace map (workspace intelligence). */
+  private map?: WorkspaceMapService;
   /** The request in progress (set between beginTurn and the matching chatEnd). */
   private openTurn: TurnInfo | null = null;
   private starting = false;
@@ -74,6 +77,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       getContextNotes: () => this.contextNotes(),
     });
     this.initHistory(storageUri);
+    this.initMap(storageUri);
     const current = this.chats.current();
     this.loop.restoreConversation(current.messages, current.imageRefs || []);
     this.disposables.push(vscode.workspace.onDidChangeConfiguration((e) => {
@@ -96,6 +100,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.loop.stop();
     this.history?.dispose();
+    this.map?.dispose();
     for (const d of this.disposables) d.dispose();
   }
 
@@ -174,6 +179,22 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  private initMap(storageUri?: vscode.Uri) {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder || !storageUri) return;
+    this.map = new WorkspaceMapService(path.join(storageUri.fsPath, "kairo-map"), folder.uri.fsPath, folder.name, this.gateway, (m) => this.post(m), config.mapAutoRefresh);
+    void this.map.ready.then(() => this.post({ type: "mapState", ...this.map!.view() }));
+  }
+
+  /** Workspace map commands (palette). */
+  async analyzeWorkspace() { if (this.map) { await vscode.commands.executeCommand(`${KairoViewProvider.viewType}.focus`); this.post({ type: "mapState", status: "mapping" }); void this.map.analyze(); } }
+  async exportWorkspaceMap() { await this.map?.exportMap(); }
+  async forgetWorkspaceMap() {
+    if (!this.map?.hasMap) { void vscode.window.showInformationMessage("There is no saved workspace map."); return; }
+    const ok = await vscode.window.showWarningMessage("Forget the saved workspace map? New chats will no longer use it until you analyze the workspace again.", { modal: true }, "Forget map");
+    if (ok === "Forget map") await this.map.forget();
+  }
+
   private absLen(chat: SavedChat = this.chats.current()) { return (chat.archivedCount || 0) + this.loop.historyLength; }
 
   private turnViews(chat: SavedChat) {
@@ -186,10 +207,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private contextNotes(): string {
     const chat = this.chats.current();
     const parts: string[] = [];
+    const map = this.map?.promptSection();
+    if (map) parts.push(map);
     if (chat.carryover) parts.push(`# Previous task (carried over)\n${chat.carryover}`);
     const segs = (this.history?.archive.forChat(chat.id) || []).filter((s) => !s.removed);
     if (segs.length) {
-      parts.push(`# Archived conversation\nEarlier requests of this chat were moved out of the conversation to save context:\n${segs.slice(-12).map((s) => `- ${s.id} · requests ${s.fromTurn}–${s.toTurn}: ${s.summary.slice(0, 260)}`).join("\n")}\nCall recall_history with a query or one of these ids when you need details from them.`);
+      const shown = segs.slice(-20);
+      const range = (s: { fromTurn: number; toTurn: number }) => (s.fromTurn === s.toTurn ? `request ${s.fromTurn}` : `requests ${s.fromTurn}–${s.toTurn}`);
+      parts.push(`# Archived conversation\nOnly the latest requests of this chat are in the conversation above. ${segs.length} older part${segs.length === 1 ? " was" : "s were"} archived${segs.length > shown.length ? ` (newest ${shown.length} listed)` : ""}:\n${shown.map((s) => `- ${s.id} · ${range(s)}: ${s.summary.replace(/\s+/g, " ").slice(0, 160)}`).join("\n")}\nWhen the user refers to something earlier that is not in the conversation, call recall_history with a query or one of these ids before answering. Do not guess.`);
     }
     return parts.join("\n\n");
   }
@@ -198,7 +223,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private async maybeArchive(chat: SavedChat) {
     if (!this.history) return;
     const messages = this.loop.conversationSnapshot().messages;
-    const cut = chooseArchiveCut(messages, archiveThreshold(config.historySettings().archiveThreshold, this.lastContextWindow));
+    const hs = config.historySettings();
+    const cut = chooseArchiveCut(messages, hs.keepRequests, archiveThreshold(hs.archiveThreshold, this.lastContextWindow));
     if (!cut) return;
     const part = messages.slice(0, cut);
     const from = (chat.archivedTurns || 0) + 1;
@@ -209,7 +235,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     chat.archivedTurns = to;
     const snap = this.loop.conversationSnapshot();
     this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
-    this.post({ type: "toast", text: `Archived ${to - from + 1} earlier request${to === from ? "" : "s"} to keep the context small` });
+    // Routine (one request sliding out of the window) stays quiet; a bigger move is worth a toast.
+    if (to - from >= 1) this.post({ type: "toast", text: `Archived ${to - from + 1} earlier requests — Kairo can still look them up` });
   }
 
   private async beginTurn(kind: TurnInfo["kind"], text: string): Promise<TurnInfo> {
@@ -491,11 +518,18 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         const state = await this.gateway.getState();
         if (state?.mode) this.mode = state.mode;
         this.postInit();
+        if (this.map) { await this.map.ready; this.post({ type: "mapState", ...this.map.view() }); }
         this.sendChatState();
         this.post({ type: "planCleared" });
         void this.refreshStatus();
         break;
       }
+      case "mapAnalyze":
+        if (!this.map) { this.post({ type: "toast", text: "Open a workspace folder to map it" }); break; }
+        void this.map.analyze();
+        break;
+      case "mapExport": await this.map?.exportMap(); break;
+      case "mapOpen": await this.map?.openMap(); break;
       case "send": {
         if (this.loop.awaitingPlanDecision) { this.post({ type: "chatEnd", error: "Please answer the plan question first (Finalize, Approve, or keep discussing)." }); return; }
         if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "chatEnd", error: "Open a workspace folder first." }); return; }

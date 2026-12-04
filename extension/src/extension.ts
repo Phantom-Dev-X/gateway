@@ -11,6 +11,9 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("kairo.newChat", () => provider?.newChat()),
     vscode.commands.registerCommand("kairo.attachActiveFile", () => provider?.attachActiveFile()),
     vscode.commands.registerCommand("kairo.stop", () => provider?.stopGeneration()),
+    vscode.commands.registerCommand("kairo.analyzeWorkspace", () => provider?.analyzeWorkspace()),
+    vscode.commands.registerCommand("kairo.exportWorkspaceMap", () => provider?.exportWorkspaceMap()),
+    vscode.commands.registerCommand("kairo.forgetWorkspaceMap", () => provider?.forgetWorkspaceMap()),
     vscode.commands.registerCommand("kairo.openSettings", () => vscode.commands.executeCommand("workbench.action.openSettings", "kairo")),
     { dispose: () => provider?.dispose() }
   );

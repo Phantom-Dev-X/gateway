@@ -256,13 +256,18 @@ test('turn math: transcript cuts, archive cut points and thresholds', () => {
   assert.equal(turns.rewindLength({ histStart: 4 }, 'after'), null);
   const big = 'x'.repeat(4000);
   const msgs = [];
-  for (let i = 0; i < 8; i++) msgs.push({ role: 'user', content: `q${i} ${big}` }, { role: 'assistant', content: big });
-  assert.equal(turns.chooseArchiveCut(msgs, 1e9), 0);
-  const cut = turns.chooseArchiveCut(msgs, 6000);
-  assert.ok(cut > 0 && msgs[cut].role === 'user');
-  assert.ok(msgs.slice(cut).filter(m => m.role === 'user').length >= 3, 'keeps the last 3 requests');
+  for (let i = 0; i < 10; i++) msgs.push({ role: 'user', content: `q${i} ${big}` }, { role: 'assistant', content: null, tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'read_file', arguments: '{}' } }] }, { role: 'tool', tool_call_id: `c${i}`, content: big });
+  const users = (from) => msgs.slice(from).filter(m => m.role === 'user').length;
+  // Keeps exactly the last 7 requests, cutting at a request boundary.
+  let cut = turns.chooseArchiveCut(msgs, 7);
+  assert.equal(msgs[cut].role, 'user'); assert.equal(users(cut), 7); assert.equal(cut, 9);
+  assert.equal(turns.chooseArchiveCut(msgs.slice(0, 21), 7), 0, '7 requests or fewer: nothing to archive');
+  // Safety limit: when even the kept requests are too big, archive more but always keep the newest.
+  cut = turns.chooseArchiveCut(msgs, 7, 6000);
+  assert.ok(users(cut) < 7 && users(cut) >= 1 && msgs[cut].role === 'user');
+  assert.equal(users(turns.chooseArchiveCut(msgs, 7, 10)), 1);
   assert.ok(estimateTokens(msgs.slice(cut)) < estimateTokens(msgs));
-  assert.equal(turns.archiveThreshold(0, 128000), 64000);
+  assert.equal(turns.archiveThreshold(0, 128000), 108800);
   assert.equal(turns.archiveThreshold(0), 48000);
   assert.equal(turns.archiveThreshold(30000, 128000), 30000);
   const carry = turns.buildCarryover('Fix login', msgs.slice(0, 2), [], ['src/a.ts'], 'chat1');

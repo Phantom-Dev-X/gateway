@@ -1,4 +1,4 @@
-import type { Attachment, ChatSummary, GatewayMode, LastUsage, Permissions, StagePlan, TurnView, UiHistEntry, UsageTotals } from "../../shared/protocol";
+import type { Attachment, ChatSummary, GatewayMode, LastUsage, MapStateView, Permissions, StagePlan, TurnView, UiHistEntry, UsageTotals } from "../../shared/protocol";
 import { DEFAULT_PERMISSIONS } from "../../shared/protocol";
 import { DEFAULT_MODEL, GatewayModel } from "../../shared/models";
 import { send, webviewState } from "./vscode";
@@ -28,6 +28,9 @@ export const state = {
   /** Rewind availability per request of the open chat. */
   turns: new Map<string, TurnView>(),
   askTaskComplete: true,
+  /** Saved workspace map (from the host) and mapping progress. */
+  map: { status: "none" } as MapStateView,
+  mapProgress: null as { phase: number; total: number; label: string } | null,
 };
 
 let persistTimer: ReturnType<typeof setTimeout> | undefined;

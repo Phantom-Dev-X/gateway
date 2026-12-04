@@ -238,6 +238,14 @@ export const TOOL_DEFS: ToolDef[] = [
       id: { type: "string", description: "Archived segment id to read in full." },
     }
   ),
+  fn(
+    "workspace_map",
+    "Read the saved workspace map: overview, folders and feature areas, entry points, routes and services, scripts and checks, conventions. " +
+      "A compact version is already in your instructions; call this for the full map or one section. Example: {\"section\":\"entry points\"}",
+    {
+      section: { type: "string", description: "Optional section name: overview, structure, entry points, apis, scripts, conventions." },
+    }
+  ),
 ];
 
 /** Example arguments shown when a model sends invalid or incomplete arguments. */
@@ -258,6 +266,7 @@ export const TOOL_EXAMPLES: Record<string, string> = {
   get_diff: '{"scope":"this_request"}',
   undo_changes: '{"scope":"this_request","path":"src/app.ts"}',
   recall_history: '{"query":"words to find"}',
+  workspace_map: '{"section":"entry points"}',
 };
 
 /**

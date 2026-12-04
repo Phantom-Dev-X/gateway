@@ -53,23 +53,29 @@ export function rewindLength(turn: TurnInfo, point: RewindPoint): number | null 
 }
 
 /**
- * How many leading messages to archive so the conversation fits again. Cuts only at the start of
- * a request (a user message) so tool exchanges stay whole, and always keeps the last `keepTurns`.
+ * How many leading messages to archive. The conversation keeps the last `keepRequests` requests
+ * live; everything older is archived (still searchable through recall_history). Only when even
+ * those requests exceed `limitTokens` are more of them archived, always keeping the newest one.
+ * Cuts happen only at the start of a request (a user message), so tool exchanges stay whole.
  */
-export function chooseArchiveCut(messages: ChatMessage[], thresholdTokens: number, keepTurns = 3): number {
-  if (estimateTokens(messages) <= thresholdTokens) return 0;
-  const starts = messages.map((m, i) => (m.role === "user" ? i : -1)).filter((i) => i > 0);
-  const candidates = starts.slice(0, Math.max(0, starts.length - keepTurns + 1));
-  if (!candidates.length) return 0;
-  const target = thresholdTokens * 0.6;
-  for (const cut of candidates) if (estimateTokens(messages.slice(cut)) <= target) return cut;
-  return candidates.at(-1)!;
+export function chooseArchiveCut(messages: ChatMessage[], keepRequests: number, limitTokens = Infinity): number {
+  const starts = messages.map((m, i) => (m.role === "user" ? i : -1)).filter((i) => i >= 0);
+  const keep = Math.max(1, Math.floor(keepRequests) || 1);
+  let cut = starts.length > keep ? starts[starts.length - keep] : 0;
+  if (estimateTokens(messages.slice(cut)) > limitTokens) {
+    for (const s of starts) {
+      if (s <= cut) continue;
+      cut = s;
+      if (estimateTokens(messages.slice(cut)) <= limitTokens * 0.8) break;
+    }
+  }
+  return cut;
 }
 
-/** Automatic threshold: half the model's context window, 48k tokens when unknown. */
+/** Emergency size limit for the live requests: the setting, or 85% of the model's context window (48k tokens when unknown). */
 export function archiveThreshold(setting: number, contextWindow?: number): number {
   if (setting > 0) return setting;
-  return contextWindow && contextWindow > 8000 ? Math.floor(contextWindow * 0.5) : 48000;
+  return contextWindow && contextWindow > 0 ? Math.floor(contextWindow * 0.85) : 48_000;
 }
 
 /** Short summary carried into the next chat when a task is marked complete. */

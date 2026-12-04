@@ -259,6 +259,32 @@ export class GatewayClient {
     return { content, reasoning, nativeReasoning, tool_calls, finish_reason, route, usage, contextWindow, modelName };
   }
 
+  /**
+   * One short non-streaming completion for background jobs (e.g. the workspace map overview).
+   * Returns the text without the gateway's routing label and without <think> blocks.
+   */
+  async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage }> {
+    const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ model, messages, stream: false, max_tokens: opts.maxTokens ?? 1500, gateway_preserve_prompt: true }),
+      signal: opts.signal,
+    });
+    if (!res.ok) throw new GatewayChatError(`Gateway error ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`, res.status === 429);
+    const data: any = await res.json();
+    const raw = data?.choices?.[0]?.message?.content;
+    const content = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.map((p: any) => p?.text || "").join("") : "";
+    const tag = /^\s*\*\[([^\]]*)\]\*\s*/.exec(content);
+    const route = tag ? parseGatewayRoute(tag[0]) : undefined;
+    const text = content.slice(tag ? tag[0].length : 0).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    const u = data?.usage;
+    return {
+      text,
+      model: res.headers.get("x-gateway-model") || route?.label,
+      usage: u ? { prompt: Number(u.prompt_tokens) || 0, completion: Number(u.completion_tokens) || 0, total: Number(u.total_tokens) || 0 } : undefined,
+    };
+  }
+
   /** Tokens used and remaining per provider and tier today. Null when the gateway is older or offline. */
   async usageReport(signal?: AbortSignal): Promise<UsageReport | null> {
     try {

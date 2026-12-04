@@ -33,6 +33,7 @@ export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
             <button class="menuitem" data-more="history">Task history</button>
             <button class="menuitem" data-more="files">Files &amp; diffs</button>
             <button class="menuitem" data-more="usage">Token usage</button>
+            <button class="menuitem" data-more="map">Workspace map</button>
             <button class="menuitem" data-more="settingsJson">Open settings.json</button>
           </div>
         </div>

@@ -6,19 +6,12 @@ The source of truth for the UI is `uploads/agent-workbench-chat.html` (Kairo con
 | # | Stage | Status |
 |---|-------|--------|
 | 1 | New extension architecture + Kairo UI | ✅ done (0.9.0) |
-| 2 | Workspace intelligence (consented map, export, reuse, background refresh) | next |
+| 2 | Workspace intelligence (consented map, export, reuse, background refresh) | ✅ done (0.11.0) |
 | 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | ✅ done (0.10.0) |
 | 4 | AI-accessible diffs + protection of human changes | ✅ mostly done (0.10.0), see notes |
 | 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | partly done (0.10.0): tokens, rewind, task completion |
 | 6 | Gateway indexing (file / block / symbol / summary indexes, fast search) | partly done: history/message/archive index in the extension |
 
----|-------|--------|
-| 1 | New extension architecture + Kairo UI | **this turn** |
-| 2 | Workspace intelligence (consented map, export, reuse, background refresh) | next |
-| 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | planned |
-| 4 | AI-accessible diffs + protection of human changes | planned |
-| 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | planned |
-| 6 | Gateway indexing (file / block / symbol / summary indexes, fast search) | gateway turn |
 
 ---
 
@@ -30,7 +23,7 @@ Structure (`extension/src`):
 extension.ts                 activation only: wires host services together
 shared/                      code used by BOTH the extension host and the webview
   protocol.ts                every host⇄webview message + chat/tool types (single source of truth)
-  models.ts                  model list (Optus, Sonnet, ICO) → gateway groups
+  models.ts                  model list (Optus, Sonnet, Haiku) → gateway groups
 host/                        VS Code side
   config.ts                  typed settings + permission policy
   paths.ts                   workspace path safety
@@ -66,7 +59,7 @@ Deliverables:
   - title bar (history, settings, more);
   - workspace bar (folder, git branch, "Files & diffs");
   - Build | Plan switch;
-  - model picker in order **Optus, Sonnet, ICO**;
+  - model picker in order **Optus, Sonnet, Haiku**;
   - context line;
   - "New session" button.
 - Conversation:
@@ -97,22 +90,18 @@ Deliverables:
 - History view (saved conversations), toast notifications, Stop button.
 - All existing tests ported to the new paths, plus new tests for the permission policy and the terminal.
 
-## Stage 2: Workspace intelligence
-- New chat: Kairo introduces itself and offers **Analyze workspace / Not now**. Nothing is read before approval.
-- Friendly progress shows real phases: folders, entry points, APIs and services, scripts and checks, writing the guide.
-- Workspace map in Markdown:
-  - structure and feature areas;
-  - entry points;
-  - APIs and services;
-  - scripts;
-  - tech stack;
-  - conventions.
-- Saved under `.kairo/workspace-map.md` and in workspace state.
-- **Export (.md)** button (save dialog).
-- Reused by every new chat: a compact version goes into the system prompt, so there is no re-analysis.
-- File watcher with debounce: a quiet background refresh, then a "Workspace map updated" toast. Manual **Update map** button too.
-- Short replies (A, B, Yes, No, ok, thanks…) never trigger analysis or a long tool run.
-- The prompt makes Kairo acknowledge the request naturally before long operations.
+## Stage 2: Workspace intelligence — ✅ done (0.11.0)
+- **Consent first.** A new chat's welcome card offers **Analyze workspace / Not now**. Nothing is scanned until the user presses Analyze (or runs *Kairo: Analyze Workspace*).
+- **Real progress.** Five phases reported by the host: folders → entry points → APIs and services → scripts and checks → writing the guide.
+- **Facts are local, the overview is optional** (`extension/src/workspace/`):
+  - `files.ts`: the shared workspace walker (skip dirs, `.gitignore`, binary filter). Stage 6 indexing reuses it.
+  - `scanner.ts`: folders and feature areas, packages/manifests, tech stack, entry points (manifest `main`/`bin`/VS Code `main`, server listen calls, framework conventions), HTTP routes (Express/Fastify/Koa/Flask/FastAPI/Next; comments stripped first), services, scripts, verify commands (test/compile/lint), conventions. A structural fingerprint ignores content-only edits.
+  - `mapWriter.ts`: an optional AI overview (Haiku, JSON-only, 60 s timeout). It is validated: folders that don't exist are dropped. Also renders the Markdown map, a compact (≤5,000 chars) prompt version and per-section lookup.
+- **Saved and reused** (`host/workspaceMap.ts`): `map.json` + `workspace-map.md` in VS Code workspace storage (`<storage>/kairo-map/`), never in the repo. Every chat gets the compact map in its system prompt; the `workspace_map` tool returns the full map or one section. Without a map, the tool tells the AI not to scan the whole workspace unless asked.
+- **Background refresh.** A file watcher (creates/deletes, manifest and code edits) waits for 30 s of quiet, refreshes at most every 2 min, and only reports when the structure actually changed ("Workspace map updated in the background"). The AI overview is rewritten in the background only on top-level changes, at most every 30 min. The setting is `kairo.workspaceMap.autoRefresh`.
+- **UI.** Card states: not mapped / mapping / ready (4 result tiles open the map) / saved ("I already have a saved map…"). Also **Export workspace map (.md)** (save dialog), **Update map**, More menu → *Workspace map*, and the commands *Analyze Workspace*, *Export Workspace Map*, *Forget Workspace Map*.
+- **Prompt.** Short replies (A, B, 2, yes, ok, thanks…) never start an analysis or a long tool run. Kairo says in one line what it is about to do before long operations.
+- **Tests.** `tests/workspace-map.test.cjs` (8 tests) covers the scanner, fingerprint, comment stripping, overview validation, rendering, the service lifecycle (save → reload → tool → forget), no-AI fallback and background-refresh semantics.
 
 ## 0.10.0 — what shipped (stages 3–5 + the "turns" request)
 - **Store** (`extension/src/store/`), in VS Code workspace storage (`<storage>/kairo-history/`, not inside the repo):

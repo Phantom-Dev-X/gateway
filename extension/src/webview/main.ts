@@ -16,6 +16,7 @@ import { showView, wireBackButtons, onViewChange } from "./core/views";
 import * as chat from "./chat/conversation";
 import { initComposer, addAttachment, clearAttachments } from "./chat/composer";
 import { showWelcome } from "./chat/welcome";
+import { onMapProgress, onMapState, openWorkspaceMap } from "./chat/workspaceMap";
 import { replay } from "./chat/replay";
 import { addQuestionCard, closeOpenQuestions } from "./cards/question";
 import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals } from "./cards/terminal";
@@ -79,6 +80,7 @@ function init() {
     else if (action === "history") { send({ type: "listChats" }); renderHistory(); showView("historyView"); }
     else if (action === "files") { renderFiles(); showView("filesView"); }
     else if (action === "usage") openUsage();
+    else if (action === "map") openWorkspaceMap();
     else if (action === "settingsJson") send({ type: "openSettingsJson" });
   });
   onViewChange((id) => { if (id === "filesView") renderFiles(); });
@@ -126,7 +128,7 @@ function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[],
   hideTaskPrompt();
   chat.clearConversation();
   if (entries.length) replay(entries, "EARLIER IN THIS TASK");
-  else showWelcome(sendMessage);
+  else showWelcome();
   renderFiles();
   chat.scrollDown(true);
 }
@@ -243,6 +245,8 @@ function onHost(msg: ToWebview) {
       if (msg.files) renderFiles();
       if (msg.askComplete && state.askTaskComplete && !state.busy) showTaskPrompt();
       break;
+    case "mapState": onMapState(msg); break;
+    case "mapProgress": onMapProgress(msg); break;
     case "restored": addRestoreNote(msg.text, msg.undoCp); refreshIfOpen(); break;
     case "composerFill": {
       const input = $<HTMLTextAreaElement>("#promptInput");

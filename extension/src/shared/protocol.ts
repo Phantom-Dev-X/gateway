@@ -142,6 +142,13 @@ export interface ChangeGroupView {
 export interface DiffRowView { left?: { n: number; text: string; removed?: boolean }; right?: { n: number; text: string; added?: boolean }; gap?: boolean }
 
 export interface UsageTotals { prompt: number; completion: number; total: number; requests: number; estimated: number }
+
+/** Workspace map state for the welcome card (counts come from the saved map). */
+export interface MapSummaryView {
+  createdAt: number; updatedAt: number; files: number; folders: number; areas: number; entryPoints: number; firstEntry?: string;
+  routes: number; services: number; scripts: number; testCommand?: string; stack: string[]; aiWritten: boolean;
+}
+export interface MapStateView { status: "none" | "mapping" | "ready"; summary?: MapSummaryView }
 export interface LastUsage { prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string }
 
 /* ------------------------------------------------------------------ */
@@ -197,6 +204,8 @@ export type ToWebview =
   | { type: "changes"; scope: "chat" | "workspace"; groups: ChangeGroupView[]; stats: { records: number; checkpoints: number; oldestRestorable: number | null } }
   | { type: "diff"; path: string; title: string; ids: string[]; rows: DiffRowView[]; binary?: boolean; tooLarge?: boolean; missing?: boolean; added: number; removed: number }
   | { type: "usageReport"; report: unknown | null; chat: UsageTotals; gatewayUrl: string }
+  | ({ type: "mapState"; background?: boolean; error?: string } & MapStateView)
+  | { type: "mapProgress"; phase: number; total: number; label: string }
   | { type: "chatList"; chats: ChatSummary[]; activeId: string };
 
 /* ------------------------------------------------------------------ */
@@ -234,4 +243,7 @@ export type FromWebview =
   | { type: "revertChanges"; ids: string[]; label: string }
   | { type: "clearUndoHistory" }
   | { type: "taskComplete"; turnId?: string }
-  | { type: "getUsage" };
+  | { type: "getUsage" }
+  | { type: "mapAnalyze" }
+  | { type: "mapExport" }
+  | { type: "mapOpen" };

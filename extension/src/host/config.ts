@@ -58,7 +58,7 @@ export async function setPermission(key: PermissionKey, value: boolean): Promise
   return permissions();
 }
 
-export interface HistorySettings { recordHumanEdits: boolean; maxCheckpoints: number; maxDays: number; maxBytes: number; archiveThreshold: number; askTaskComplete: boolean }
+export interface HistorySettings { recordHumanEdits: boolean; maxCheckpoints: number; maxDays: number; maxBytes: number; archiveThreshold: number; keepRequests: number; askTaskComplete: boolean }
 export function historySettings(): HistorySettings {
   const c = cfg();
   const num = (k: string, d: number, min: number) => { const v = Number(c.get<number>(k, d)); return Number.isFinite(v) ? Math.max(min, v) : d; };
@@ -68,6 +68,10 @@ export function historySettings(): HistorySettings {
     maxDays: num("history.maxDays", 30, 1),
     maxBytes: num("history.maxStorageMB", 300, 20) * 1024 * 1024,
     archiveThreshold: num("archive.thresholdTokens", 0, 0),
+    keepRequests: Math.round(num("archive.keepRequests", 7, 1)),
     askTaskComplete: c.get<boolean>("askTaskComplete", true),
   };
 }
+
+/** Refresh the saved workspace map quietly when the project structure changes. */
+export const mapAutoRefresh = (): boolean => cfg().get<boolean>("workspaceMap.autoRefresh", true);

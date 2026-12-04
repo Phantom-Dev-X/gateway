@@ -17,13 +17,14 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "fetch_url": return { label: "Reading a web page", detail: short(a.url) };
     case "recall_memory": return { label: "Recalling saved context", detail: short(a.query || a.id) };
     case "inspect_image": return { label: "Taking a closer look at an image", detail: short(a.question) };
-    case "ask_haiku": return { label: "Asking ICO for a quick check", detail: short(a.question || a.prompt) };
+    case "ask_haiku": return { label: "Asking Haiku for a quick check", detail: short(a.question || a.prompt) };
     case "ask_sonnet": return { label: "Consulting Sonnet", detail: short(a.question || a.prompt) };
     case "ask_opus": return { label: "Consulting Optus", detail: short(a.question || a.prompt) };
     case "ask_question": return { label: "Asking you a question", detail: "" };
     case "list_changes": return { label: a.scope === "human_since_ai" ? "Checking your recent edits" : "Reviewing the change history", detail: short(path || a.query || a.scope || "") };
     case "get_diff": return { label: `Looking at the diff${path ? ` of ${path}` : ""}`, detail: short(a.scope || (Array.isArray(a.change_ids) ? `${a.change_ids.length} change(s)` : "")) };
     case "undo_changes": return { label: `Undoing changes${path ? ` in ${path}` : ""}`, detail: short(a.reason || a.scope || "") };
+    case "workspace_map": return { label: "Checking the workspace map", detail: short(a.section) };
     case "recall_history": return { label: "Searching earlier conversation", detail: short(a.query || a.id) };
     default: return { label: name.replace(/_/g, " "), detail: path };
   }

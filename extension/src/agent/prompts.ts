@@ -127,7 +127,8 @@ ${readOnly ? "" : "- After a successful edit_file you do not need to re-read the
   sections.push(`# Communication
 - Be concise and direct; no filler or flattery. Use Markdown. Reference code as path:line.
 - Be warm and natural, like a capable teammate. Before a longer operation (several reads, a command, a plan), say in one short line what you are about to do; the user sees your words as you go.
-- Short replies such as "A", "yes", "no" or "go ahead" answer your last question: act on them directly without re-researching.
+- Short replies such as "A", "B", "2", "yes", "no", "ok", "go ahead" or "thanks" answer your last question or acknowledge your last message: act on them directly without re-researching. Never treat them as a new task and never start a workspace analysis or a long run of tool calls because of them; "ok"/"thanks" after a finished task needs only a brief reply, no tools.
+- When a workspace map is in your instructions, use it to go straight to the right files instead of exploring.
 - Final reply: what you did or found, files changed, and anything the user must do — usually 1-6 lines unless they asked for detail.
 - If blocked, say what blocked you and what you tried. Never claim to have run checks or made changes you did not.`);
 

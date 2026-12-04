@@ -184,3 +184,8 @@ button.usage:hover { color: #c5cfdf; background: rgba(255,255,255,.05); }
 .diffgrid.rows .codeline { white-space: pre-wrap; overflow: visible; min-width: 0; }
 .diffgrid.rows .codetext { min-width: 0; overflow-wrap: anywhere; }
 .task-check .task-q { flex-basis: 100%; }
+
+/* ---- workspace map card (real data) ---- */
+button.map-result { width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+button.map-result:hover { border-color: rgba(152,136,255,.28); background: rgba(152,136,255,.05); }
+.map-result small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

@@ -17,7 +17,7 @@ export interface ModelInfo {
 export const MODELS: readonly ModelInfo[] = [
   { id: "OPUS", label: "Optus", sigil: "OP", blurb: "Fast analysis & coordination" },
   { id: "SONNET", label: "Sonnet", sigil: "SN", blurb: "Reasoning & implementation" },
-  { id: "HAIKU", label: "ICO", sigil: "IC", blurb: "Focused tasks & verification" },
+  { id: "HAIKU", label: "Haiku", sigil: "HK", blurb: "Focused tasks & verification" },
 ];
 
 export const DEFAULT_MODEL: GatewayModel = "OPUS";
