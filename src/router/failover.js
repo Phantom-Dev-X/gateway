@@ -10,6 +10,7 @@ import { callGemini } from './adapters/gemini.js';
 import { tagOpenAICompletion } from './tagger.js';
 import { fitPayloadToContext } from '../utils/tokenSaver.js';
 import { getInputBudget, getModelLimits, isContextOverflowError } from './modelLimits.js';
+import { recordRateLimits } from '../utils/usageLedger.js';
 
 const TRANSIENT_COOLDOWN_MS = 60 * 1000;
 const CIRCUIT_WINDOW_MS = 60 * 1000;
@@ -299,11 +300,15 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         }
         resetCircuit(candidate.providerId);
         resetCircuit(modelCooldownKey);
+        const responseHeaders = result.isStream ? result.response?.headers : result.headers;
+        if (responseHeaders) recordRateLimits(candidate.providerId, keyRecord.id, responseHeaders);
         return {
           ok: true,
           group,
           candidate,
           provider,
+          keyId: keyRecord.id,
+          limits,
           isStream: result.isStream,
           response: result.response,
           data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName, stagePlan ? 'build' : undefined),
@@ -353,6 +358,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         continue;
       }
       if (failure.kind === 'rate_limit') {
+        if (result.headers) recordRateLimits(candidate.providerId, keyRecord.id, result.headers);
         markKeyStatus(keyRecord.id, 'Rate-Limited', result.error, 60 * 1000);
         continue;
       }

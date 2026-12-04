@@ -34,6 +34,8 @@ export interface PromptOptions {
   environment?: string;
   /** User setting: plans that change files are approved automatically. */
   autoPlans?: boolean;
+  /** Archived-conversation index and carried-over task summary (host supplied). */
+  contextNotes?: string;
 }
 
 export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: string, autoCommandsOrOpts: boolean | PromptOptions = false): string {
@@ -150,6 +152,8 @@ ${readOnly ? "" : "- After a successful edit_file you do not need to re-read the
   sections.push(`# Mode\n- ${modeLines.join("\n- ")}`);
 
   const memory = [
+    `Every file change (yours and the user's) is recorded. Use list_changes / get_diff to review what changed (e.g. get_diff scope "this_request" before you finish, or scope "human_since_ai" to see the user's edits), and undo_changes to revert your own mistakes. Never overwrite the user's edits: if a tool says a file changed since you read it, re-read and keep their changes.`,
+    `Long conversations are archived (arc_… ids, listed under "Archived conversation"). Use recall_history to search or read them instead of guessing.`,
     `If a tool result or message mentions an archived id (snap_…, mem_…), call recall_memory with that id when you need the content.`,
     `Large attachments may be indexed: use recall_memory query "file:<fileId> all" for a full read, or "file:<fileId> <phrase>" to search; batch several chunk requests in one response.`,
   ];
@@ -161,6 +165,7 @@ ${readOnly ? "" : "- After a successful edit_file you do not need to re-read the
   sections.push(`# Gateway memory\n- ${memory.join("\n- ")}`);
 
   if (opts.environment) sections.push(opts.environment);
+  if (opts.contextNotes && opts.contextNotes.trim()) sections.push(opts.contextNotes.trim());
   if (extra && extra.trim()) sections.push(`# User's custom instructions (follow these)\n${extra.trim()}`);
   return sections.join("\n\n");
 }

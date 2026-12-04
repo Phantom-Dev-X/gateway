@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 import { GatewayClient, GatewayChatError } from "../gateway/client";
 export { GatewayChatError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
-import { executeTool, isMutating, prepareToolCall, TOOLS } from "../tools";
+import { executeTool, forgetSeen, isMutating, prepareToolCall, TOOLS } from "../tools";
 import { buildSystemPrompt, collectEnvironment } from "./prompts";
 import { stripGatewayTag } from "../gateway/reasoning";
 export { buildSystemPrompt } from "./prompts";
@@ -106,6 +106,8 @@ export interface AgentLoopDeps {
   getExtraPrompt?: () => string;
   getPermissions?: () => Permissions;
   getVisionProvider?: () => VisionProvider;
+  /** Extra context for the system prompt: archived-conversation index, carried-over task summary. */
+  getContextNotes?: () => string;
 }
 
 export class AgentLoop {
@@ -141,6 +143,7 @@ export class AgentLoop {
   private getExtraPrompt: () => string;
   private getPermissions: () => Permissions;
   private getVisionProvider: () => VisionProvider;
+  private getContextNotes: () => string;
   /** Terminal commands the user allowed for the rest of this session ("Allow this session"). */
   private sessionAllowedCommands = new Set<string>();
   private pendingTerminalCommand: string | null = null;
@@ -153,6 +156,26 @@ export class AgentLoop {
     this.getExtraPrompt = deps.getExtraPrompt ?? (() => "");
     this.getPermissions = deps.getPermissions ?? (() => ({ ...DEFAULT_PERMISSIONS }));
     this.getVisionProvider = deps.getVisionProvider ?? (() => "groq");
+    this.getContextNotes = deps.getContextNotes ?? (() => "");
+  }
+
+  /** Messages in the model conversation (after normalizeHistory this matches the saved chat). */
+  get historyLength(): number { return this.history.length; }
+
+  /** Drop interrupted tool exchanges so the in-memory history equals what is saved. */
+  normalizeHistory() {
+    if (this.busy) return;
+    this.history = this.conversationSnapshot().messages;
+  }
+
+  /** The oldest `count` messages (for archiving), without removing them. */
+  peekHistory(count: number): ChatMessage[] { return JSON.parse(JSON.stringify(this.history.slice(0, count))); }
+
+  /** Remove the oldest `count` messages after they were archived. */
+  dropOldest(count: number) {
+    if (this.busy) throw new Error("Cannot archive while the agent is working.");
+    this.history = this.history.slice(count);
+    forgetSeen(); // archived reads are out of context: whole-file overwrites need a fresh read
   }
 
   private getAutoApproveShellCommands(): boolean { return this.getPermissions().autoTerminal; }
@@ -188,6 +211,7 @@ export class AgentLoop {
   restoreConversation(messages: ChatMessage[], imageRefs: [string, string][]) {
     if (this.busy || this.planRunning) throw new Error("Stop the current operation before switching chats.");
     this.history = JSON.parse(JSON.stringify(messages || []));
+    forgetSeen(); // a different (or rewound) conversation has not necessarily read the current files
     this.imageRefs = new Map(Array.isArray(imageRefs) ? imageRefs : []);
     this.executedToolCallIdsByTurn.clear();
     // Pending questions and finalized/partially run plans are never silently resumed.
@@ -198,6 +222,7 @@ export class AgentLoop {
   clear() {
     this.stop();
     this.history = [];
+    forgetSeen();
     this.finalizedPlan = null;
     this.stageCheckpoint = null;
     this.resumeNotBefore = 0;
@@ -454,7 +479,7 @@ export class AgentLoop {
       this.hasDraftPlan = false;
       if (this.finalizedPlan) { this.finalizedPlan = null; this.post({ type: "planCleared" }); }
     }
-    if (!opts?.quiet) this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection })) });
+    if (!opts?.quiet) this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection })), turnId: opts?.internal ? undefined : turnId });
 
     const mode = opts?.forceMode ?? this.getMode();
     let environment = "";
@@ -469,6 +494,7 @@ export class AgentLoop {
         hasImages,
         environment,
         autoPlans: this.getAutoApprovePlans(),
+        contextNotes: this.getContextNotes(),
       }),
     };
     // Only offer tools that can actually be used in this mode, so the model can't pick a blocked one.
@@ -557,7 +583,14 @@ export class AgentLoop {
           (route) => { if (!opts?.quiet) this.post({ type: "modelInUse", group: route.group, label: route.label }); }
         );
         closeThinking();
-        if (result.usage) this.post({ type: "usage", ...result.usage });
+        // Token usage of this response (estimated from text when the provider reports nothing).
+        {
+          const u = result.usage;
+          const estimate = !u;
+          const prompt = u?.prompt ?? Math.ceil(JSON.stringify(messages).length / 4);
+          const completion = u?.completion ?? Math.ceil((assistantText.length + String((result as any).reasoning || "").length + JSON.stringify(result.tool_calls || []).length) / 4);
+          this.post({ type: "usage", prompt, completion, total: u?.total ?? prompt + completion, estimated: estimate, contextWindow: result.contextWindow, model: result.modelName || result.route?.label, group: result.route?.group });
+        }
         // Learn how this model thinks: native reasoners aren't asked for a second <think> block;
         // a response with no thinking at all makes the next reminder firmer.
         const native = !!(result as any).nativeReasoning;
@@ -719,6 +752,8 @@ export class AgentLoop {
             const res = await this.runTerminal(tc.id, tc.arguments, signal);
             shownInCard = !res.noCard;
             toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
+          } else if (tc.name === "undo_changes" && !this.getPermissions().autoEdits && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "edit"))) {
+            toolOk = false; userRejected = true; toolOutput = "The user declined undoing these changes. Nothing was reverted.";
           } else if (READ_TOOLS.has(tc.name) && gateTool(tc.name, {}, this.getPermissions()).action === "ask" && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "read"))) {
             toolOk = false; userRejected = true; toolOutput = "The user declined this read. Ask what they would like instead, or continue without it.";
           } else if (tc.name === "ask_question") {

@@ -1,10 +1,22 @@
 import type { Memento } from "vscode";
 import type { ChatMessage, ChatSummary, UiHistEntry } from "../shared/protocol";
 import { randomUUID } from "crypto";
+import type { TurnInfo, ChatUsage } from "./turns";
 
 export interface SavedChat {
   id: string; title: string; updatedAt: number; entries: UiHistEntry[];
   messages: ChatMessage[]; imageRefs: [string, string][];
+  /** Requests and their rewind points. */
+  turns?: TurnInfo[];
+  /** Messages moved to the archive (absolute positions start after them). */
+  archivedCount?: number;
+  /** Requests whose messages were archived. */
+  archivedTurns?: number;
+  usage?: ChatUsage;
+  /** Summary of the previous task, added to the system prompt of this chat. */
+  carryover?: string;
+  /** When the user marked the task complete. */
+  completedAt?: number;
 }
 export type { ChatSummary } from "../shared/protocol";
 
@@ -25,6 +37,9 @@ export class ChatStore {
     if (!this.activeId) this.create();
   }
   current(): SavedChat { return this.chats.find(c => c.id === this.activeId)!; }
+  all(): SavedChat[] { return this.chats; }
+  get(id: string): SavedChat | undefined { return this.chats.find(c => c.id === id); }
+  touch(id: string): void { const c = this.get(id); if (c) c.updatedAt = Date.now(); }
   list(): ChatSummary[] {
     return this.chats.filter(c => c.entries.length || c.messages.length).slice().sort((a,b) => b.updatedAt-a.updatedAt).map(c => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, count: c.entries.length }));
   }

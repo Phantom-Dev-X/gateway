@@ -102,7 +102,13 @@ export type StagePhase = "working" | "editing" | "checking" | "completed" | "wai
 /* ------------------------------------------------------------------ */
 
 export type UiHistEntry =
-  | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[] }
+  | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
+  /** End of a request: the rewind point "after this reply" and its changed-file count. */
+  | { kind: "turnEnd"; turnId: string; files: number }
+  /** Files were restored or reverted; undoCp restores the state before that. */
+  | { kind: "restore"; text: string; undoCp?: string }
+  /** Summary carried over from the previous (completed) task. */
+  | { kind: "carryover"; title: string; summary: string }
   | { kind: "assistant"; text: string; model?: string }
   | { kind: "thinking"; text: string; seconds?: number }
   | { kind: "error"; text: string }
@@ -116,6 +122,27 @@ export type UiHistEntry =
 export type TerminalStatus = "pending" | "running" | "done" | "failed" | "rejected" | "auto";
 
 export interface ChatSummary { id: string; title: string; updatedAt: number; count: number }
+
+/** Rewind availability of one request (files can only be restored while history is not sealed). */
+export interface TurnView { id: string; n: number; files: number; canBefore: boolean; canAfter: boolean; finished: boolean }
+
+export type RewindMode = "both" | "chat" | "files";
+
+/** Change history grouped by request (Kairo) or editing session (you). */
+export interface ChangeGroupView {
+  key: string;
+  kind: "ai" | "human" | "external" | "restore";
+  title: string;
+  turnId?: string;
+  start: number;
+  end: number;
+  files: { path: string; added: number; removed: number; ids: string[]; created: boolean; deleted: boolean }[];
+}
+
+export interface DiffRowView { left?: { n: number; text: string; removed?: boolean }; right?: { n: number; text: string; added?: boolean }; gap?: boolean }
+
+export interface UsageTotals { prompt: number; completion: number; total: number; requests: number; estimated: number }
+export interface LastUsage { prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string }
 
 /* ------------------------------------------------------------------ */
 /* Host → webview                                                      */
@@ -135,11 +162,11 @@ export type ToWebview =
   | { type: "chatStart" }
   | { type: "chatEnd"; error?: string }
   | { type: "clear" }
-  | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean }[] }
+  | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
   /** Which gateway model is answering (from the gateway's routing label). */
   | { type: "modelInUse"; group?: string; label: string }
   /** Token usage of one model response, when the provider reports it. */
-  | { type: "usage"; prompt: number; completion: number; total: number }
+  | { type: "usage"; prompt: number; completion: number; total: number; estimated?: boolean; contextWindow?: number; model?: string; group?: string }
   | { type: "assistantDelta"; text: string }
   | { type: "assistantDone" }
   | { type: "thinkingDelta"; text: string }
@@ -162,7 +189,14 @@ export type ToWebview =
   | { type: "discussPlanResult"; ok: boolean; message: string }
   | { type: "planFinished" }
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
-  | { type: "chatLoaded"; id: string; entries: UiHistEntry[] }
+  | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; usage?: UsageTotals; askTaskComplete?: boolean }
+  | { type: "turns"; turns: TurnView[] }
+  | { type: "turnEnd"; turnId: string; files: number; failed: boolean; askComplete: boolean }
+  | { type: "restored"; text: string; undoCp?: string }
+  | { type: "composerFill"; text: string }
+  | { type: "changes"; scope: "chat" | "workspace"; groups: ChangeGroupView[]; stats: { records: number; checkpoints: number; oldestRestorable: number | null } }
+  | { type: "diff"; path: string; title: string; ids: string[]; rows: DiffRowView[]; binary?: boolean; tooLarge?: boolean; missing?: boolean; added: number; removed: number }
+  | { type: "usageReport"; report: unknown | null; chat: UsageTotals; gatewayUrl: string }
   | { type: "chatList"; chats: ChatSummary[]; activeId: string };
 
 /* ------------------------------------------------------------------ */
@@ -191,4 +225,13 @@ export type FromWebview =
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel; stageModels?: GatewayModel[] }
   | { type: "openFile"; path: string; line?: number }
-  | { type: "openSettingsJson" };
+  | { type: "openSettingsJson" }
+  | { type: "rewind"; turnId: string; point: "before" | "after"; mode: RewindMode }
+  | { type: "restoreCheckpoint"; cpId: string }
+  | { type: "listChanges"; scope: "chat" | "workspace" }
+  | { type: "getDiff"; ids: string[]; path: string; title: string }
+  | { type: "openNativeDiff"; ids: string[]; path: string }
+  | { type: "revertChanges"; ids: string[]; label: string }
+  | { type: "clearUndoHistory" }
+  | { type: "taskComplete"; turnId?: string }
+  | { type: "getUsage" };

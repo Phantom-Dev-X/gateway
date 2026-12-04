@@ -1,4 +1,4 @@
-import type { Attachment, ChatSummary, GatewayMode, Permissions, StagePlan, UiHistEntry } from "../../shared/protocol";
+import type { Attachment, ChatSummary, GatewayMode, LastUsage, Permissions, StagePlan, TurnView, UiHistEntry, UsageTotals } from "../../shared/protocol";
 import { DEFAULT_PERMISSIONS } from "../../shared/protocol";
 import { DEFAULT_MODEL, GatewayModel } from "../../shared/models";
 import { send, webviewState } from "./vscode";
@@ -22,7 +22,12 @@ export const state = {
   planRunning: false,
   /** A plan card / draft / finalized plan needs the user's decision before new messages. */
   awaitingPlan: false,
-  tokens: { prompt: 0, completion: 0, total: 0 },
+  /** Token totals of the open chat (saved per chat by the host). */
+  tokens: { prompt: 0, completion: 0, total: 0, requests: 0, estimated: 0 } as UsageTotals,
+  lastUsage: null as LastUsage | null,
+  /** Rewind availability per request of the open chat. */
+  turns: new Map<string, TurnView>(),
+  askTaskComplete: true,
 };
 
 let persistTimer: ReturnType<typeof setTimeout> | undefined;

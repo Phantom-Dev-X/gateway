@@ -4,6 +4,10 @@ import { renderMarkdown } from "../core/markdown";
 import { record, state } from "../core/state";
 import { modelLabel } from "../../shared/models";
 import { describeTool } from "./toolLabels";
+import { copyButton, rewindButton } from "./messageActions";
+
+/** Raw markdown of each assistant bubble, for the copy button. */
+const rawText = new WeakMap<HTMLElement, string>();
 
 /**
  * The chat transcript: user/assistant bubbles, the thinking indicator, Kairo's working notes
@@ -37,24 +41,29 @@ export function dateDivider(text: string) {
 
 /* ---------------- messages ---------------- */
 
-export function addUser(text: string, attachments: { name: string; selection?: boolean }[] = [], doRecord = true) {
+export function addUser(text: string, attachments: { name: string; selection?: boolean }[] = [], doRecord = true, turnId?: string) {
   const row = el("div", "msg user");
   const atts = attachments.length ? `<div class="msg-attachments">${attachments.map((a) => `<span>${a.selection ? "✂ " : "📎 "}${esc(a.name)}</span>`).join("")}</div>` : "";
-  row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="sender">You</span><span class="time">${timeLabel()}</span></div><div class="userbubble"></div>${atts}</div><div class="avatar">${ICON.user}</div>`;
+  row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="msgactions"></span><span class="sender">You</span><span class="time">${timeLabel()}</span></div><div class="userbubble"></div>${atts}</div><div class="avatar">${ICON.user}</div>`;
   ($(".userbubble", row) as HTMLElement).textContent = text;
+  const actions = $(".msgactions", row);
+  actions.appendChild(copyButton(() => text));
+  if (turnId) { const r = rewindButton(turnId, "before"); r.hidden = !state.turns.has(turnId); actions.appendChild(r); }
   append(row, true);
-  if (doRecord) record({ kind: "user", text, attachments });
+  if (doRecord) record({ kind: "user", text, attachments, ...(turnId ? { turnId } : {}) });
   return row;
 }
 
 function assistantShell(chip: string) {
   const row = el("div", "msg assistant");
-  row.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span><span class="time">${timeLabel()}</span>${chip ? `<span class="modechip">${esc(chip)}</span>` : ""}</div><div class="bubble"></div></div>`;
+  row.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span><span class="time">${timeLabel()}</span>${chip ? `<span class="modechip">${esc(chip)}</span>` : ""}<span class="msgactions"></span></div><div class="bubble"></div></div>`;
+  $(".msgactions", row).appendChild(copyButton(() => rawText.get(row) ?? (live?.row === row ? live.text : ""), "Copy answer"));
   return row;
 }
 
 export function addAssistantStatic(text: string, chip = "", doRecord = true) {
   const row = assistantShell(chip);
+  rawText.set(row, text);
   ($(".bubble", row) as HTMLElement).innerHTML = renderMarkdown(text);
   append(row);
   if (doRecord) record({ kind: "assistant", text, model: chip || undefined });
@@ -97,6 +106,7 @@ export function finishAssistant() {
   live = null;
   row.classList.remove("streaming");
   if (!text.trim()) { row.remove(); return; }
+  rawText.set(row, text);
   ($(".bubble", row) as HTMLElement).innerHTML = renderMarkdown(text);
   record({ kind: "assistant", text, model: $(".modechip", row)?.textContent || undefined });
 }

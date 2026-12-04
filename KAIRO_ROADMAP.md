@@ -5,6 +5,14 @@ The source of truth for the UI is `uploads/agent-workbench-chat.html` (Kairo con
 
 | # | Stage | Status |
 |---|-------|--------|
+| 1 | New extension architecture + Kairo UI | ✅ done (0.9.0) |
+| 2 | Workspace intelligence (consented map, export, reuse, background refresh) | next |
+| 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | ✅ done (0.10.0) |
+| 4 | AI-accessible diffs + protection of human changes | ✅ mostly done (0.10.0), see notes |
+| 5 | Reliability & insight (retry/resume, task history, tokens/cost, code references) | partly done (0.10.0): tokens, rewind, task completion |
+| 6 | Gateway indexing (file / block / symbol / summary indexes, fast search) | partly done: history/message/archive index in the extension |
+
+---|-------|--------|
 | 1 | New extension architecture + Kairo UI | **this turn** |
 | 2 | Workspace intelligence (consented map, export, reuse, background refresh) | next |
 | 3 | Workspace-wide change history (AI + human, sessions, checkpoints, Changes view, diff UI) | planned |
@@ -105,6 +113,50 @@ Deliverables:
 - File watcher with debounce: a quiet background refresh, then a "Workspace map updated" toast. Manual **Update map** button too.
 - Short replies (A, B, Yes, No, ok, thanks…) never trigger analysis or a long tool run.
 - The prompt makes Kairo acknowledge the request naturally before long operations.
+
+## 0.10.0 — what shipped (stages 3–5 + the "turns" request)
+- **Store** (`extension/src/store/`), in VS Code workspace storage (`<storage>/kairo-history/`, not inside the repo):
+  - `blobStore`: content-addressed (sha256), gzip snapshots;
+  - `changeStore`: an append-only change log (AI / human / restore / external, with chat, request, task and time) and checkpoints;
+  - `searchIndex`: an in-memory BM25 index (identifier splitting, prefix matches) over change records, chat messages and archive segments;
+  - `archiveStore`: archived conversation segments (full text in blobs plus an extractive summary);
+  - `diff`: side-by-side rows and unified diffs (`diff@8`).
+- **Recording:**
+  - every Kairo write reports exact before/after bytes;
+  - editor saves are recorded (`kairo.history.recordHumanEdits`), and consecutive saves of a file merge into one record;
+  - files a terminal command touched are recorded through a watcher;
+  - untracked disk edits are detected as drift and recorded as "external" before a restore overwrites them.
+- **Requests (turns):** each request gets a "before" and an "after" checkpoint.
+  - Rewind to before/after any request: **chat and files**, **chat only** or **files only**.
+  - Files return to the exact bytes of that moment, including created and deleted files.
+  - Your later edits are listed and can be kept ("Keep my edits").
+  - Every restore can be undone.
+  - Rewound requests go to the archive and stay searchable.
+- **Retention:** checkpoints beyond `kairo.history.maxCheckpoints` / `maxDays` / `maxStorageMB` are *sealed*.
+  - Sealed checkpoints are no longer restorable, and their blobs are freed.
+  - Completed tasks become sealable an hour after "Task done".
+  - "Clear undo history" seals everything.
+- **AI tools:** `list_changes`, `get_diff` (per file, change ids, request, workspace, `human_since_ai`), `undo_changes` (approval-gated like edits) and `recall_history` (archive plus other chats).
+- **Protection:**
+  - `write_file` refuses to overwrite a file the model has not read, or one that changed since it read it;
+  - `edit_file` applies to the current content and tells the model the file changed;
+  - reverts skip files that were edited again later.
+- **Long chats:** before each request, when the conversation passes `kairo.archive.thresholdTokens` (default: half the model's context window), the oldest requests are archived (the last 3 are kept). The system prompt then lists the archive segments for `recall_history`.
+- **End of turn:** "Is this task done?" (`kairo.askTaskComplete`). "Yes" marks the chat complete and starts a new chat with a carried-over summary.
+- **Messages:** one-tap copy on user and Kairo messages, plus a rewind menu on each request.
+- **Tokens:** a per-response and per-chat usage label with context fill, and a Token usage view.
+  - Remaining tokens today come from the gateway, per provider (summed over keys) and per tier.
+  - Values are provider-reported where possible, or budgets set with `PUT /api/usage/budgets/:provider`.
+- **Gateway:**
+  - `src/utils/usageLedger.js` records usage per provider and key, with rate-limit headers;
+  - `GET /api/usage`;
+  - `X-Gateway-Context-Window` / `X-Gateway-Model` headers.
+- **Not yet:**
+  - an "unreviewed" filter;
+  - the post-task plan-vs-diff self-check;
+  - cost (the gateway's providers are free tiers);
+  - a usage panel in the gateway dashboard;
+  - symbol/semantic workspace indexes (stage 6 proper).
 
 ## Stage 3: Workspace-wide change history
 - Persistent store in `.kairo/history/`:

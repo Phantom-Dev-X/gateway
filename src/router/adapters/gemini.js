@@ -216,6 +216,7 @@ function createGeminiToOpenAISSEStream(upstreamBody, modelId) {
   const encoder = new TextEncoder();
   let buffer = '';
   let toolIndex = 0;
+  let lastUsage = null;
 
   return new ReadableStream({
     async pull(controller) {
@@ -223,6 +224,14 @@ function createGeminiToOpenAISSEStream(upstreamBody, modelId) {
         while (true) {
           const { done, value } = await reader.read();
           if (done) {
+            if (lastUsage) {
+              const usageChunk = { id: completionId, object: 'chat.completion.chunk', created, model: modelId, choices: [], usage: {
+                prompt_tokens: lastUsage.promptTokenCount ?? 0,
+                completion_tokens: (lastUsage.candidatesTokenCount ?? 0) + (lastUsage.thoughtsTokenCount ?? 0),
+                total_tokens: lastUsage.totalTokenCount ?? 0
+              } };
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+            }
             controller.enqueue(encoder.encode('data: [DONE]\n\n'));
             controller.close();
             return;
@@ -244,6 +253,7 @@ function createGeminiToOpenAISSEStream(upstreamBody, modelId) {
               continue;
             }
 
+            if (parsed?.usageMetadata) lastUsage = parsed.usageMetadata;
             const candidate = parsed?.candidates?.[0];
             if (!candidate) continue;
 

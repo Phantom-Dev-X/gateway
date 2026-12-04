@@ -5,6 +5,7 @@ import { GROUP_DESCRIPTIONS } from '../config/providers.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
 import { appendGatewayLog } from '../utils/debugLog.js';
 import { createStreamExtrasRecorder, rememberCompletionExtras, restoreToolCallExtras } from '../utils/toolCallExtras.js';
+import { recordUsage, estimateTokensFromText } from '../utils/usageLedger.js';
 
 const router = express.Router();
 
@@ -86,8 +87,16 @@ router.post('/chat/completions', async (req, res) => {
     durationMs: Date.now() - start
   });
 
+  // Which model answered and how big its context is, for clients that show context usage.
+  const usageBase = { providerId: result.provider?.id, keyId: result.keyId, modelId: result.candidate?.modelId, group: result.group };
+  if (result.limits?.contextWindow) res.setHeader('X-Gateway-Context-Window', String(result.limits.contextWindow));
+  if (result.candidate?.modelId) res.setHeader('X-Gateway-Model', `${result.provider?.name || ''} / ${result.candidate.modelId}`);
+
   if (!result.isStream) {
     rememberCompletionExtras(result.data);
+    const u = result.data?.usage;
+    if (u && (u.prompt_tokens || u.completion_tokens)) recordUsage({ ...usageBase, prompt: u.prompt_tokens, completion: u.completion_tokens });
+    else recordUsage({ ...usageBase, prompt: estimateTokensFromText(JSON.stringify(savedPayload.messages || [])), completion: estimateTokensFromText(JSON.stringify(result.data?.choices || [])), estimated: true });
     return res.json(result.data);
   }
 
@@ -100,9 +109,21 @@ router.post('/chat/completions', async (req, res) => {
 
   const tagPayload = createOpenAIStreamTagger(result.group, `${result.provider.name} / ${result.candidate.modelId}`, stagePlan ? 'build' : undefined);
   const recordExtras = createStreamExtrasRecorder();
+  // Usage: the provider's usage chunk when it sends one, otherwise an estimate from the streamed text.
+  let reportedUsage = null;
+  let streamedChars = 0;
   const transformPayload = (payloadStr) => {
     if (payloadStr !== '[DONE]') {
-      try { recordExtras(JSON.parse(payloadStr)); } catch { /* non-JSON keep-alive */ }
+      try {
+        const chunk = JSON.parse(payloadStr);
+        recordExtras(chunk);
+        if (chunk?.usage && (chunk.usage.prompt_tokens || chunk.usage.completion_tokens)) reportedUsage = chunk.usage;
+        const d = chunk?.choices?.[0]?.delta;
+        if (d) {
+          streamedChars += (d.content?.length || 0) + (d.reasoning_content?.length || 0) + (d.reasoning?.length || 0);
+          for (const tc of d.tool_calls || []) streamedChars += (tc.function?.arguments?.length || 0) + (tc.function?.name?.length || 0);
+        }
+      } catch { /* non-JSON keep-alive */ }
     }
     return tagPayload(payloadStr);
   };
@@ -146,6 +167,8 @@ router.post('/chat/completions', async (req, res) => {
     res.write(`data: ${JSON.stringify({ error: { message: err?.message || 'Stream interrupted' } })}\n\n`);
   } finally {
     res.end();
+    if (reportedUsage) recordUsage({ ...usageBase, prompt: reportedUsage.prompt_tokens, completion: reportedUsage.completion_tokens });
+    else recordUsage({ ...usageBase, prompt: estimateTokensFromText(JSON.stringify(savedPayload.messages || [])), completion: Math.ceil(streamedChars / 4), estimated: true });
   }
 });
 

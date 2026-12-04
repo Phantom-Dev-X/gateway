@@ -1,6 +1,6 @@
 import { $, $$ } from "./dom";
 
-export type ViewId = "chatView" | "stageView" | "executionView" | "settingsView" | "filesView" | "diffView" | "historyView";
+export type ViewId = "chatView" | "stageView" | "executionView" | "settingsView" | "filesView" | "diffView" | "historyView" | "usageView";
 
 const listeners: ((id: ViewId) => void)[] = [];
 

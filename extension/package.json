@@ -1,8 +1,8 @@
 {
   "name": "kairo",
   "displayName": "Kairo",
-  "description": "Kairo \u2014 an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.9.0",
+  "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
+  "version": "0.10.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -87,9 +87,9 @@
             "ICO"
           ],
           "enumDescriptions": [
-            "Optus \u2014 fast analysis & coordination (gateway group OPUS)",
-            "Sonnet \u2014 reasoning & implementation (gateway group SONNET)",
-            "ICO \u2014 focused tasks & verification (gateway group HAIKU)"
+            "Optus — fast analysis & coordination (gateway group OPUS)",
+            "Sonnet — reasoning & implementation (gateway group SONNET)",
+            "ICO — focused tasks & verification (gateway group HAIKU)"
           ],
           "default": "OPUS",
           "description": "Default model for new requests."
@@ -121,7 +121,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Always ask before risky commands (recursive deletes, git reset --hard, force push, curl | sh, sudo, publishing\u2026), even when terminal auto-approve is on."
+          "description": "Always ask before risky commands (recursive deletes, git reset --hard, force push, curl | sh, sudo, publishing…), even when terminal auto-approve is on."
         },
         "kairo.visionProvider": {
           "type": "string",
@@ -133,6 +133,40 @@
           "default": "groq",
           "scope": "application",
           "description": "Vision provider for uploaded images. Images are sent to this provider for descriptions and optional re-inspection. Requires an active key configured in the gateway. OpenRouter uses openrouter/free. Cloudflare uses Workers AI Llama 3.2 11B Vision and requires an account ID."
+        },
+        "kairo.history.recordHumanEdits": {
+          "type": "boolean",
+          "default": true,
+          "description": "Record your own file saves in Kairo's change history (consecutive saves are grouped), so they can be reviewed, diffed and protected from being overwritten."
+        },
+        "kairo.history.maxCheckpoints": {
+          "type": "number",
+          "default": 200,
+          "minimum": 10,
+          "description": "How many restore points (two per request) stay restorable. Older history is sealed and can no longer be restored."
+        },
+        "kairo.history.maxDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "description": "Restore points older than this many days are sealed."
+        },
+        "kairo.history.maxStorageMB": {
+          "type": "number",
+          "default": 300,
+          "minimum": 20,
+          "description": "Disk budget for stored file versions. When exceeded, the oldest restore points are sealed first."
+        },
+        "kairo.archive.thresholdTokens": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Archive the oldest turns of a chat when its conversation exceeds this many tokens (0 = automatic: half of the model's context window). Archived turns stay searchable by Kairo (recall_history)."
+        },
+        "kairo.askTaskComplete": {
+          "type": "boolean",
+          "default": true,
+          "description": "After each answer, offer “Task done? Start a new chat”, which carries a summary of this task into the new chat."
         }
       }
     }
@@ -145,6 +179,7 @@
     "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {
+    "diff": "^8.0.4",
     "marked": "^15.0.7"
   },
   "devDependencies": {

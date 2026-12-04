@@ -1,52 +1,131 @@
 import { $, esc, pad2 } from "../core/dom";
 import { ICON } from "../core/icons";
-import { state } from "../core/state";
 import { send } from "../core/vscode";
-import type { UiHistEntry } from "../../shared/protocol";
-
-const EDIT_TOOLS = new Set(["edit_file", "write_file", "save_image"]);
-
-interface Group { request: string; files: Map<string, { path: string; edits: number; created: boolean }> }
+import { showView } from "../core/views";
+import { toast } from "../core/toast";
+import type { ChangeGroupView, DiffRowView, ToWebview } from "../../shared/protocol";
 
 /**
- * Changed files grouped by the request that caused them (from this chat's transcript).
- * The workspace-wide, persistent change history with diffs replaces this in a later stage.
+ * Files & diffs: the persistent change history (Kairo's edits grouped by request, your saves
+ * grouped by editing session), side-by-side diffs, revert and "clear undo history".
  */
-function groups(entries: UiHistEntry[]): Group[] {
-  const out: Group[] = [];
-  let current: Group | null = null;
-  for (const e of entries) {
-    if (e.kind === "user") { current = { request: e.text, files: new Map() }; out.push(current); continue; }
-    if (e.kind !== "tool" || !e.ok || !EDIT_TOOLS.has(e.name)) continue;
-    let path = "";
-    try { path = String(JSON.parse(e.args || "{}").path || ""); } catch { /* truncated args */ }
-    if (!path) continue;
-    if (!current) { current = { request: "Earlier work", files: new Map() }; out.push(current); }
-    const f = current.files.get(path) || { path, edits: 0, created: e.name !== "edit_file" };
-    f.edits++;
-    current.files.set(path, f);
-  }
-  return out.filter((g) => g.files.size);
+
+let scope: "chat" | "workspace" = "chat";
+let groups: ChangeGroupView[] = [];
+let currentDiff: { ids: string[]; path: string; title: string } | null = null;
+
+const KIND: Record<ChangeGroupView["kind"], { chip: string; who: string }> = {
+  ai: { chip: "KAIRO", who: "AI" },
+  human: { chip: "YOU", who: "You" },
+  restore: { chip: "RESTORE", who: "Restore" },
+  external: { chip: "OUTSIDE", who: "Outside VS Code" },
+};
+
+function when(ts: number): string {
+  const d = new Date(ts);
+  const today = new Date();
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return d.toDateString() === today.toDateString() ? t : `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${t}`;
 }
 
+/** Ask the host for fresh history; the view renders when it arrives. */
 export function renderFiles() {
-  const gs = groups(state.entries);
-  const total = new Set(gs.flatMap((g) => [...g.files.keys()])).size;
-  $("#filesMeta").textContent = `${total} FILE${total === 1 ? "" : "S"}`;
-  $("#fileCountLabel").textContent = total ? `${total} changed file${total === 1 ? "" : "s"}` : "Files & diffs";
+  send({ type: "listChanges", scope });
+}
+
+export function onChanges(msg: Extract<ToWebview, { type: "changes" }>) {
+  scope = msg.scope;
+  groups = msg.groups;
+  const files = new Set(groups.flatMap((g) => g.files.map((f) => f.path)));
+  const aiFiles = new Set(groups.filter((g) => g.kind === "ai").flatMap((g) => g.files.map((f) => f.path)));
+  $("#filesMeta").textContent = `${files.size} FILE${files.size === 1 ? "" : "S"}`;
+  if (scope === "chat") $("#fileCountLabel").textContent = aiFiles.size ? `${aiFiles.size} changed file${aiFiles.size === 1 ? "" : "s"}` : "Files & diffs";
+  const tabs = `<div class="scope-tabs"><button class="${scope === "chat" ? "active" : ""}" data-scope="chat">This chat</button><button class="${scope === "workspace" ? "active" : ""}" data-scope="workspace">Whole workspace</button></div>`;
   const body = $("#filesBody");
-  if (!gs.length) {
-    body.innerHTML = `<div class="file-summary"><strong>Changes grouped by request</strong><span>Each request keeps its own file changes</span></div><div class="empty-state"><strong>No file changes yet</strong>When Kairo edits files in this conversation, they appear here grouped by the request that caused them.</div>`;
+  if (!groups.length) {
+    body.innerHTML = tabs + `<div class="empty-state"><strong>No recorded changes${scope === "chat" ? " in this chat" : ""}</strong>${scope === "chat" ? "Files Kairo edits appear here, grouped by the request that caused them." : "Kairo records its own edits, your saves and files created by commands."}</div>` + footerNote(msg.stats);
     return;
   }
-  body.innerHTML = `<div class="file-summary"><strong>Changes grouped by request</strong><span>Click a file to open it</span></div>` +
-    gs.map((g, i) => `<section class="change-group"><div class="change-group-head"><span class="change-group-number">${pad2(i + 1)}</span><div><strong>Request ${i + 1}</strong><small>“${esc(g.request.replace(/\s+/g, " ").slice(0, 110))}”</small></div><span class="change-group-count">${g.files.size} file${g.files.size === 1 ? "" : "s"}</span></div><div class="change-group-files">${[...g.files.values()].map((f) => `<div class="fileitem" data-open="${esc(f.path)}"><div class="fileicon">${ICON.file}</div><div class="fileinfo"><strong>${esc(f.path)}</strong><small>${f.created ? "Written" : "Modified"} · ${f.edits} edit${f.edits === 1 ? "" : "s"} · AI</small></div></div>`).join("")}</div></section>`).join("") +
-    `<p class="reviewnote">The same file can appear under more than one request. Workspace-wide history with side-by-side diffs and restore points is coming in the next Kairo update.</p>`;
+  body.innerHTML = tabs +
+    `<div class="file-summary"><strong>${scope === "chat" ? "Changes grouped by request" : "Workspace change history"}</strong><span>Click a file for its diff</span></div>` +
+    groups.map((g, i) => {
+      const k = KIND[g.kind];
+      const revertable = g.kind === "ai" || g.kind === "human";
+      return `<section class="change-group kind-${g.kind}"><div class="change-group-head"><span class="change-group-number">${pad2(i + 1)}</span><div><strong>${esc(g.kind === "ai" ? `“${g.title.replace(/\s+/g, " ").slice(0, 110)}”` : g.title)}</strong><small>${k.chip} · ${esc(when(g.start))}${g.end - g.start > 60000 ? `–${esc(when(g.end))}` : ""}</small></div>` +
+        `<span class="change-group-count">${g.files.length} file${g.files.length === 1 ? "" : "s"}</span>${revertable ? `<button class="turn-btn" data-revert-group="${i}" title="Revert these changes">${ICON.rewind}<span>Revert</span></button>` : ""}</div>` +
+        `<div class="change-group-files">${g.files.map((f, j) => `<div class="fileitem" data-group="${i}" data-file="${j}"><div class="fileicon">${ICON.file}</div><div class="fileinfo"><strong>${esc(f.path)}</strong><small>${f.created ? "Created" : f.deleted ? "Deleted" : "Modified"} · ${k.who}${f.ids.length > 1 ? ` · ${f.ids.length} changes` : ""}</small></div><div class="filestats"><span class="plus">+${f.added}</span> <span class="minus">−${f.removed}</span></div></div>`).join("")}</div></section>`;
+    }).join("") + footerNote(msg.stats);
+}
+
+function footerNote(stats: { records: number; checkpoints: number; oldestRestorable: number | null }) {
+  const oldest = stats.oldestRestorable ? ` · oldest from ${esc(when(stats.oldestRestorable))}` : "";
+  return `<p class="reviewnote">${stats.checkpoints} restore point${stats.checkpoints === 1 ? "" : "s"} available${oldest}. Old history is sealed automatically (Settings › Kairo › History); sealed points can no longer be restored. <button class="linkbtn" data-clear-undo>Clear undo history</button></p>`;
+}
+
+/* ---------------- diff view ---------------- */
+
+function openDiff(ids: string[], path: string, title: string) {
+  currentDiff = { ids, path, title };
+  $("#diffBody").innerHTML = `<div class="empty-state"><strong>Loading diff…</strong></div>`;
+  showView("diffView");
+  send({ type: "getDiff", ids, path, title });
+}
+
+function cell(r: DiffRowView, side: "left" | "right") {
+  if (r.gap) return `<div class="codeline gapline ${side}"><span class="linenumber">⋯</span></div>`;
+  const c = r[side];
+  if (!c) return `<div class="codeline blank ${side}"><span class="linenumber"></span></div>`;
+  const cls = (c as any).removed ? " removed" : (c as any).added ? " added" : "";
+  return `<div class="codeline${cls} ${side}"><span class="linenumber">${c.n}</span><span class="codetext">${esc(c.text) || " "}</span></div>`;
+}
+
+/** Row-major grid: both sides of a row share a grid row, so wrapped long lines stay aligned. */
+function rowsHtml(rows: DiffRowView[]) {
+  return rows.map((r) => cell(r, "left") + cell(r, "right")).join("");
+}
+
+export function onDiff(msg: Extract<ToWebview, { type: "diff" }>) {
+  if (!currentDiff || currentDiff.path !== msg.path) currentDiff = { ids: msg.ids, path: msg.path, title: msg.title };
+  const head = `<div class="diff-toolbar"><div class="diff-context"><span id="diffTaskLabel">${esc(msg.title.slice(0, 90))}</span><span class="diffname">${esc(msg.path)}</span></div><div class="diff-actions"><span class="filestats"><span class="plus">+${msg.added}</span> <span class="minus">−${msg.removed}</span></span><button class="turn-btn" data-native-diff>Open in editor</button><button class="turn-btn" data-revert-file>${ICON.rewind}<span>Revert file</span></button></div></div>`;
+  let grid: string;
+  if (msg.missing) grid = `<div class="empty-state"><strong>Not available</strong>These changes are no longer in the history (sealed by retention).</div>`;
+  else if (msg.binary) grid = `<div class="empty-state"><strong>Binary file</strong>Open it in the editor to compare.</div>`;
+  else if (msg.tooLarge) grid = `<div class="empty-state"><strong>File too large for the inline diff</strong>Use “Open in editor”.</div>`;
+  else if (!msg.rows.length) grid = `<div class="empty-state"><strong>No differences</strong>The file ended up as it started.</div>`;
+  else grid = `<div class="diffgrid rows"><div class="diffcoltitle left">ORIGINAL</div><div class="diffcoltitle">CHANGED</div>${rowsHtml(msg.rows)}</div>`;
+  $("#diffBody").innerHTML = head + grid;
 }
 
 export function initFiles() {
   $("#filesBody").addEventListener("click", (e) => {
-    const item = (e.target as HTMLElement).closest<HTMLElement>("[data-open]");
-    if (item?.dataset.open) send({ type: "openFile", path: item.dataset.open });
+    const t = e.target as HTMLElement;
+    const tab = t.closest<HTMLElement>("[data-scope]");
+    if (tab) { scope = tab.dataset.scope === "workspace" ? "workspace" : "chat"; renderFiles(); return; }
+    if (t.closest("[data-clear-undo]")) { send({ type: "clearUndoHistory" }); return; }
+    const rg = t.closest<HTMLElement>("[data-revert-group]");
+    if (rg) {
+      e.stopPropagation();
+      const g = groups[Number(rg.dataset.revertGroup)];
+      if (g) send({ type: "revertChanges", ids: g.files.flatMap((f) => f.ids), label: g.kind === "ai" ? `“${g.title.slice(0, 60)}”` : "your edits" });
+      return;
+    }
+    const item = t.closest<HTMLElement>("[data-file]");
+    if (item) {
+      const g = groups[Number(item.dataset.group)];
+      const f = g?.files[Number(item.dataset.file)];
+      if (f) openDiff(f.ids, f.path, g.kind === "ai" ? g.title : KIND[g.kind].who === "You" ? "Your edits" : g.title);
+    }
   });
+  $("#diffBody").addEventListener("click", (e) => {
+    const t = e.target as HTMLElement;
+    if (!currentDiff) return;
+    if (t.closest("[data-native-diff]")) send({ type: "openNativeDiff", ids: currentDiff.ids, path: currentDiff.path });
+    else if (t.closest("[data-revert-file]")) send({ type: "revertChanges", ids: currentDiff.ids, label: currentDiff.path });
+  });
+}
+
+/** After a restore/revert, refresh whatever history view is open. */
+export function refreshIfOpen() {
+  if ($("#filesView")?.classList.contains("active")) renderFiles();
+  else if ($("#diffView")?.classList.contains("active") && currentDiff) { toast("Files changed — reopen the diff to refresh"); }
 }

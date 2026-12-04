@@ -24,7 +24,10 @@ import { addPlanProposal, addDraft, closeOpenPlans } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions } from "./views/settings";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting } from "./views/planViews";
-import { initFiles, renderFiles } from "./views/files";
+import { initFiles, renderFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
+import { initUsage, renderUsageLabel, renderUsageView } from "./views/usage";
+import { addTurnFooter, showTaskPrompt, hideTaskPrompt, addRestoreNote, refreshTurnControls, openUsage, closeRewindMenu } from "./chat/messageActions";
+import type { TurnView, UsageTotals } from "../shared/protocol";
 import { initHistory, renderHistory } from "./views/history";
 import { describeTool } from "./chat/toolLabels";
 
@@ -35,6 +38,8 @@ let lastRequest: { text: string } | null = null;
 const toolArgs = new Map<string, string>();
 
 function sendMessage(text: string) {
+  hideTaskPrompt();
+  closeRewindMenu();
   lastRequest = { text };
   send({ type: "send", text, attachments: [...state.attachments], model: state.model });
   clearAttachments();
@@ -55,6 +60,7 @@ function init() {
   initPlanViews();
   initFiles();
   initHistory();
+  initUsage();
   wireBackButtons();
   chat.initScroll();
   initComposer(sendMessage);
@@ -72,9 +78,11 @@ function init() {
     if (action === "newChat") newSession();
     else if (action === "history") { send({ type: "listChats" }); renderHistory(); showView("historyView"); }
     else if (action === "files") { renderFiles(); showView("filesView"); }
+    else if (action === "usage") openUsage();
     else if (action === "settingsJson") send({ type: "openSettingsJson" });
   });
   onViewChange((id) => { if (id === "filesView") renderFiles(); });
+  $("#usageLabel").addEventListener("click", openUsage);
 
   // File references and code copy buttons anywhere in the conversation.
   document.addEventListener("click", (e) => {
@@ -101,10 +109,21 @@ function closeTurn() {
   closeOpenPlans();
 }
 
-function loadChat(id: string, entries: typeof state.entries) {
+function setTurns(turns: TurnView[] | undefined) {
+  state.turns = new Map((turns || []).map((t) => [t.id, t]));
+}
+
+const zeroUsage = (): UsageTotals => ({ prompt: 0, completion: 0, total: 0, requests: 0, estimated: 0 });
+
+function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[], usage?: UsageTotals) {
   state.chatId = id;
   state.entries = [...entries];
   state.awaitingPlan = false;
+  setTurns(turns);
+  state.tokens = { ...zeroUsage(), ...(usage || {}) };
+  state.lastUsage = null;
+  renderUsageLabel();
+  hideTaskPrompt();
   chat.clearConversation();
   if (entries.length) replay(entries, "EARLIER IN THIS TASK");
   else showWelcome(sendMessage);
@@ -112,13 +131,6 @@ function loadChat(id: string, entries: typeof state.entries) {
   chat.scrollDown(true);
 }
 
-function renderUsage() {
-  const u = state.tokens;
-  const label = $("#usageLabel");
-  label.hidden = !u.total;
-  label.textContent = u.total ? `${u.total.toLocaleString()} tokens` : "";
-  label.title = `This session — input ${u.prompt.toLocaleString()} · output ${u.completion.toLocaleString()}. Cost isn't reported by the gateway.`;
-}
 
 /* ---------------- host → webview ---------------- */
 
@@ -144,7 +156,7 @@ function onHost(msg: ToWebview) {
       break;
     case "chatStart": chat.showThinking(); break;
     case "userMessage":
-      if (!state.planRunning) { chat.addUser(msg.text, msg.attachments); chat.showThinking(); }
+      if (!state.planRunning) { hideTaskPrompt(); chat.addUser(msg.text, msg.attachments, true, msg.turnId); chat.showThinking(); }
       break;
     case "modelInUse":
       chat.setRouteChip(msg.group);
@@ -152,7 +164,9 @@ function onHost(msg: ToWebview) {
       break;
     case "usage":
       state.tokens.prompt += msg.prompt; state.tokens.completion += msg.completion; state.tokens.total += msg.total;
-      renderUsage();
+      state.tokens.requests++; if (msg.estimated) state.tokens.estimated += msg.total;
+      state.lastUsage = { prompt: msg.prompt, completion: msg.completion, total: msg.total, estimated: msg.estimated, contextWindow: msg.contextWindow, model: msg.model, group: msg.group };
+      renderUsageLabel();
       break;
     case "thinkingDelta": chat.notesDelta(msg.text); break;
     case "thinkingDone": chat.notesDone(); break;
@@ -209,15 +223,37 @@ function onHost(msg: ToWebview) {
       break;
     case "clear":
       closeTurn();
-      state.tokens = { prompt: 0, completion: 0, total: 0 };
-      renderUsage();
+      state.tokens = zeroUsage();
+      state.lastUsage = null;
+      hideTaskPrompt();
+      renderUsageLabel();
       renderActiveModel();
       break;
     case "attachedFile":
       addAttachment({ name: msg.name, path: msg.path, content: msg.preview, selection: msg.selection, kind: msg.kind });
       toast(`Attached ${msg.name}`);
       break;
-    case "chatLoaded": loadChat(msg.id, msg.entries); break;
+    case "chatLoaded":
+      if (typeof msg.askTaskComplete === "boolean") state.askTaskComplete = msg.askTaskComplete;
+      loadChat(msg.id, msg.entries, msg.turns, msg.usage);
+      break;
+    case "turns": setTurns(msg.turns); refreshTurnControls(); break;
+    case "turnEnd":
+      addTurnFooter(msg.turnId, msg.files);
+      if (msg.files) renderFiles();
+      if (msg.askComplete && state.askTaskComplete && !state.busy) showTaskPrompt();
+      break;
+    case "restored": addRestoreNote(msg.text, msg.undoCp); refreshIfOpen(); break;
+    case "composerFill": {
+      const input = $<HTMLTextAreaElement>("#promptInput");
+      input.value = msg.text;
+      input.dispatchEvent(new Event("input"));
+      input.focus();
+      break;
+    }
+    case "changes": onChanges(msg); break;
+    case "diff": onDiff(msg); break;
+    case "usageReport": renderUsageView(msg); break;
     case "chatList":
       state.chats = msg.chats;
       state.chatId = msg.activeId || state.chatId;

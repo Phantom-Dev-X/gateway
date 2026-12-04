@@ -49,7 +49,46 @@ export { canonicalToolName } from "./definitions";
 export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "run_command", "save_image"]);
 
 export function isMutating(name: string): boolean {
-  return MUTATING_TOOLS.has(name);
+  return MUTATING_TOOLS.has(name) || name === "undo_changes";
+}
+
+/* ---------------- change recording + protection of your edits ---------------- */
+
+/** Told about every file Kairo's tools write, so the change history can record it. */
+export interface FileWriteObserver {
+  /** Called just before writing (so save events for this path are not mistaken for your edits). */
+  begin(abs: string): void;
+  /** Called after the attempt with the exact before/after bytes (null = absent). */
+  end(abs: string, before: Buffer | null, after: Buffer | null, tool: string, ok: boolean): void | Promise<void>;
+  /** run_command is starting / finished (the host watches the workspace in between). */
+  commandStart?(): void;
+  commandEnd?(command: string): Promise<void>;
+}
+
+/** Tools implemented by the host (change history, archive recall). */
+export type ExtraToolHandler = (args: any) => Promise<ToolResult>;
+const extraTools = new Map<string, ExtraToolHandler>();
+export function registerExtraTool(name: string, handler: ExtraToolHandler) { extraTools.set(name, handler); }
+let writeObserver: FileWriteObserver | null = null;
+export function setFileWriteObserver(o: FileWriteObserver | null) { writeObserver = o; }
+
+/** SHA-256 of each file as Kairo last saw it (read or written), to notice edits made in between. */
+const seenHashes = new Map<string, string>();
+const sha = (s: string | Buffer) => crypto.createHash("sha256").update(s).digest("hex");
+export function rememberSeen(abs: string, content: string | Buffer | null) {
+  if (content === null) seenHashes.delete(abs); else seenHashes.set(abs, sha(content));
+}
+export function forgetSeen(abs?: string) { if (abs) seenHashes.delete(abs); else seenHashes.clear(); }
+
+async function observedWrite<T extends ToolResult>(abs: string, tool: string, before: Buffer | null, run: () => Promise<T>): Promise<T> {
+  writeObserver?.begin(abs);
+  let result: T | undefined;
+  try { result = await run(); return result; }
+  finally {
+    const after = result?.ok ? await fs.readFile(abs).catch(() => null) : before;
+    if (result?.ok) rememberSeen(abs, after);
+    try { await writeObserver?.end(abs, before, after, tool, !!result?.ok); } catch { /* history must never break a write */ }
+  }
 }
 
 function trunc(s: string, max: number): string {
@@ -82,6 +121,7 @@ async function read_file(args: any): Promise<ToolResult> {
   if (BINARY_EXT.test(abs)) return { ok: false, output: `${args.path} is a binary file and cannot be read as text.` };
   const text = await fs.readFile(abs, "utf8");
   if (text.includes("\0")) return { ok: false, output: `${args.path} looks like a binary file and cannot be read as text.` };
+  rememberSeen(abs, text);
   const lines = text.split(/\r?\n/);
   const total = lines.length;
   const ranged = args.start_line !== undefined || args.end_line !== undefined;
@@ -316,14 +356,19 @@ async function edit_file(args: any): Promise<ToolResult> {
   const next = text.slice(0, first) + replacement + text.slice(first + target.length);
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
   if (doc.isDirty || doc.getText() !== text) return { ok: false, output: "Editor or file changed since read; save and re-read before editing." };
-  const edit = new vscode.WorkspaceEdit();
-  // Full-document replace keeps applyEdit reliable across line endings.
-  const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
-  edit.replace(doc.uri, fullRange, next);
-  const applied = await vscode.workspace.applyEdit(edit);
-  if (!applied) return { ok: false, output: "applyEdit failed" };
-  await doc.save();
-  return { ok: true, output: `Edited ${toWorkspaceRelative(abs)} (${target.length} → ${replacement.length} chars)` };
+  // Only the target is replaced, so edits made since Kairo's last read are kept — but say so.
+  const seen = seenHashes.get(abs);
+  const changedSinceRead = seen !== undefined && seen !== sha(text);
+  return observedWrite(abs, "edit_file", Buffer.from(text, "utf8"), async () => {
+    const edit = new vscode.WorkspaceEdit();
+    // Full-document replace keeps applyEdit reliable across line endings.
+    const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+    edit.replace(doc.uri, fullRange, next);
+    const applied = await vscode.workspace.applyEdit(edit);
+    if (!applied) return { ok: false, output: "applyEdit failed" };
+    await doc.save();
+    return { ok: true, output: `Edited ${toWorkspaceRelative(abs)} (${target.length} → ${replacement.length} chars)${changedSinceRead ? ". Note: this file was changed (probably by the user) after you last read it; their changes were kept. Re-read it before further edits." : ""}` };
+  });
 }
 
 async function write_file(args: any): Promise<ToolResult> {
@@ -334,18 +379,28 @@ async function write_file(args: any): Promise<ToolResult> {
   const content: string = args.content ?? "";
   const opened = vscode.workspace.textDocuments.find(d => d.uri.fsPath === abs);
   if (opened?.isDirty) return { ok: false, output: "File has unsaved editor changes. Save or revert them before writing." };
-  await fs.mkdir(path.dirname(abs), { recursive: true });
-  await fs.writeFile(abs, content, "utf8");
-  // Refresh open editors if any
-  const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === abs);
-  if (doc) {
-    const edit = new vscode.WorkspaceEdit();
-    const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
-    edit.replace(doc.uri, fullRange, content);
-    await vscode.workspace.applyEdit(edit);
-    await doc.save();
+  // Overwriting an existing file replaces everything, so never do it blind: the model must have
+  // seen the current version, or edits made since then (usually the user's) would be lost.
+  const existing = await fs.readFile(abs).catch(() => null);
+  if (existing) {
+    const seen = seenHashes.get(abs);
+    if (seen === undefined) return { ok: false, output: `${toWorkspaceRelative(abs)} already exists. Read it first (read_file), then use edit_file for changes — write_file would replace the whole file.` };
+    if (seen !== sha(existing)) return { ok: false, output: `${toWorkspaceRelative(abs)} changed after you last read it (probably edited by the user). Re-read it and keep their changes; prefer edit_file.` };
   }
-  return { ok: true, output: `Wrote ${toWorkspaceRelative(abs)} (${content.length} chars)` };
+  return observedWrite(abs, "write_file", existing, async () => {
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.writeFile(abs, content, "utf8");
+    // Refresh open editors if any
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === abs);
+    if (doc) {
+      const edit = new vscode.WorkspaceEdit();
+      const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+      edit.replace(doc.uri, fullRange, content);
+      await vscode.workspace.applyEdit(edit);
+      await doc.save();
+    }
+    return { ok: true, output: `Wrote ${toWorkspaceRelative(abs)} (${content.length} chars)` };
+  });
 }
 
 async function list_files(args: any): Promise<ToolResult> {
@@ -638,8 +693,12 @@ export async function executeTool(
         return await list_files(args);
       case "search_files":
         return await search_files(args);
-      case "run_command":
-        return await run_command(args, signal, onOutput);
+      case "run_command": {
+        // Files a command creates/changes are recorded by the host's file watcher meanwhile.
+        writeObserver?.commandStart?.();
+        try { return await run_command(args, signal, onOutput); }
+        finally { await writeObserver?.commandEnd?.(String(args.command || "")); }
+      }
       case "ask_question": {
         const answer = await askQuestion(String(args.question ?? ""), Array.isArray(args.options) ? args.options.map(String) : undefined);
         return { ok: true, output: answer };
@@ -657,9 +716,11 @@ export async function executeTool(
         if (!extensions[mime]?.includes(ext)) return { ok: false, output: "File extension must match the stored image format." };
         const bytes = Buffer.from(await res.arrayBuffer());
         if (!bytes.length || bytes.length > 5 * 1024 * 1024) return { ok: false, output: "Invalid image size." };
-        await fs.mkdir(path.dirname(abs), { recursive: true });
-        await fs.writeFile(abs, bytes, { flag: "wx" });
-        return { ok: true, output: `Saved original image to ${toWorkspaceRelative(abs)} (${bytes.length} bytes).` };
+        return await observedWrite(abs, "save_image", null, async () => {
+          await fs.mkdir(path.dirname(abs), { recursive: true });
+          await fs.writeFile(abs, bytes, { flag: "wx" });
+          return { ok: true, output: `Saved original image to ${toWorkspaceRelative(abs)} (${bytes.length} bytes).` };
+        });
       }
       case "inspect_image": {
         if (!/^image_[a-f0-9]{64}$/.test(String(args.imageId || ""))) return { ok: false, output: "Invalid image ID." };
@@ -670,8 +731,11 @@ export async function executeTool(
         const data: any = await res.json().catch(() => ({}));
         return { ok: res.ok, output: res.ok ? JSON.stringify(data) : `Image inspection failed: ${data.error || res.statusText}` };
       }
-      default:
+      default: {
+        const handler = extraTools.get(name);
+        if (handler) return await handler(args);
         return { ok: false, output: `Unknown tool: ${name}` };
+      }
     }
   } catch (e: any) {
     return { ok: false, output: e?.message ? String(e.message) : String(e) };

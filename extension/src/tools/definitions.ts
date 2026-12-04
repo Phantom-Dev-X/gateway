@@ -196,6 +196,48 @@ export const TOOL_DEFS: ToolDef[] = [
     },
     ["imageId", "question", "reason"]
   ),
+  fn(
+    "list_changes",
+    "List recorded file changes from the workspace change history (persists across chats and restarts). Each line has a change id, time, source (kairo/user/external/restore), path, +/- lines and the request that caused it. " +
+      "Use to see what you changed in this request or chat, what changed in a file over time, or what the USER edited since your last change (scope human_since_ai) before continuing work on those files. " +
+      "Example: {\"scope\":\"human_since_ai\"} or {\"scope\":\"file\",\"path\":\"src/app.ts\"}",
+    {
+      scope: { type: "string", enum: ["this_request", "this_chat", "workspace", "human_since_ai", "file"], description: "Which changes. Default this_chat." },
+      path: { ...PATH, description: "File path (required for scope=file, optional filter otherwise)." },
+      query: { type: "string", description: "Optional search words (matches paths and request text)." },
+      limit: { type: "integer", description: "Max entries (default 30, max 100)." },
+    }
+  ),
+  fn(
+    "get_diff",
+    "Get a unified diff from the change history. By change id(s), or by scope: this_request (everything you changed in the current request), this_chat, human_since_ai (the user's edits since your last change), or a path's changes since a checkpoint. " +
+      "Use to review your own work before finishing, to see exactly what the user changed, or to check for unintended changes. Example: {\"scope\":\"this_request\"} or {\"change_ids\":[\"ch_abc\"]}",
+    {
+      change_ids: { type: "array", items: { type: "string" }, description: "Change ids from list_changes." },
+      scope: { type: "string", enum: ["this_request", "this_chat", "human_since_ai"], description: "Diff a whole scope instead of ids." },
+      path: { ...PATH, description: "Limit to one file." },
+    }
+  ),
+  fn(
+    "undo_changes",
+    "Revert recorded changes (yours or the user's) to their previous content. A file is reverted only if it still holds exactly what those changes produced — later edits are never overwritten (they are reported as conflicts). Needs the user's approval unless edits are auto-approved. " +
+      "Use when your change was wrong or the user asks to undo something. Example: {\"scope\":\"this_request\",\"path\":\"src/app.ts\"} or {\"change_ids\":[\"ch_abc\"]}",
+    {
+      change_ids: { type: "array", items: { type: "string" }, description: "Change ids to revert." },
+      scope: { type: "string", enum: ["this_request", "last_request"], description: "Revert everything Kairo changed in the current or the previous request." },
+      path: { ...PATH, description: "Limit to one file." },
+      reason: { type: "string", description: "Short reason shown to the user." },
+    }
+  ),
+  fn(
+    "recall_history",
+    "Search or read archived earlier parts of conversations. Long chats are archived to save context; the archive index is listed in your instructions. " +
+      "Use when you need a detail from earlier (a decision, an error message, code discussed) that is no longer in the conversation. Example: {\"query\":\"login validation error\"} or {\"id\":\"arc_abc\"}",
+    {
+      query: { type: "string", description: "Words to search for (this chat first, then other chats)." },
+      id: { type: "string", description: "Archived segment id to read in full." },
+    }
+  ),
 ];
 
 /** Example arguments shown when a model sends invalid or incomplete arguments. */
@@ -212,6 +254,10 @@ export const TOOL_EXAMPLES: Record<string, string> = {
   fetch_url: '{"url":"https://example.com"}',
   recall_memory: '{"id":"snap_abc123"}',
   find_edit_match: '{"path":"src/app.ts","target":"repeated text","candidate":1}',
+  list_changes: '{"scope":"this_request"}',
+  get_diff: '{"scope":"this_request"}',
+  undo_changes: '{"scope":"this_request","path":"src/app.ts"}',
+  recall_history: '{"query":"words to find"}',
 };
 
 /**

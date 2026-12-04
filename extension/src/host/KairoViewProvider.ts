@@ -1,5 +1,11 @@
 import * as vscode from "vscode";
+import * as path from "path";
+import { randomUUID } from "crypto";
 import { execFile } from "child_process";
+import { HistoryService } from "./history";
+import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, rewindLength, turnViews, RewindPoint } from "./turns";
+import type { ChatMessage, RewindMode } from "../shared/protocol";
+import type { SavedChat } from "./chatStore";
 import { GatewayClient } from "../gateway/client";
 import { AgentLoop } from "../agent/loop";
 import { ChatStore } from "./chatStore";
@@ -40,11 +46,19 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private pollTimer?: ReturnType<typeof setInterval>;
   private disposables: vscode.Disposable[] = [];
   private permissionChanging = false;
+  /** Change history + archive (only with a workspace folder and extension storage). */
+  private history?: HistoryService;
+  /** The request in progress (set between beginTurn and the matching chatEnd). */
+  private openTurn: TurnInfo | null = null;
+  private starting = false;
+  private lastContextWindow?: number;
+  private turnsSincePrune = 0;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly globalState: vscode.Memento,
-    private readonly workspaceState: vscode.Memento = globalState
+    private readonly workspaceState: vscode.Memento = globalState,
+    storageUri?: vscode.Uri
   ) {
     this.chats = new ChatStore(this.workspaceState);
     this.model = config.defaultModel();
@@ -57,7 +71,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       getExtraPrompt: config.customInstructions,
       getPermissions: config.permissions,
       getVisionProvider: config.visionProvider,
+      getContextNotes: () => this.contextNotes(),
     });
+    this.initHistory(storageUri);
     const current = this.chats.current();
     this.loop.restoreConversation(current.messages, current.imageRefs || []);
     this.disposables.push(vscode.workspace.onDidChangeConfiguration((e) => {
@@ -79,6 +95,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   dispose() {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.loop.stop();
+    this.history?.dispose();
     for (const d of this.disposables) d.dispose();
   }
 
@@ -132,8 +149,292 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   private sendChatState() {
     const current = this.chats.current();
-    this.post({ type: "chatLoaded", id: current.id, entries: current.entries });
+    this.post({ type: "chatLoaded", id: current.id, entries: current.entries, turns: this.turnViews(current), usage: current.usage || emptyUsage(), askTaskComplete: config.historySettings().askTaskComplete });
     this.post({ type: "chatList", chats: this.chats.list(), activeId: current.id });
+  }
+
+  /* ---------------- change history, turns, rewind ---------------- */
+
+  private initHistory(storageUri?: vscode.Uri) {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!root || !storageUri) return;
+    try {
+      this.history = new HistoryService(path.join(storageUri.fsPath, "kairo-history"), root, {
+        currentChatId: () => this.chats.current().id,
+        currentTurnId: () => this.openTurn?.id,
+        previousTurnId: () => (this.chats.current().turns || []).filter((t) => t.id !== this.openTurn?.id).at(-1)?.id,
+        historyLen: () => this.absLen(),
+        chats: () => this.chats.all(),
+        note: (text, undoCp) => this.post({ type: "restored", text, undoCp }),
+      });
+      void this.history.ready.then(() => this.prune()).catch((err) => console.error("Kairo history:", err));
+    } catch (err) {
+      console.error("Kairo history unavailable:", err);
+      this.history = undefined;
+    }
+  }
+
+  private absLen(chat: SavedChat = this.chats.current()) { return (chat.archivedCount || 0) + this.loop.historyLength; }
+
+  private turnViews(chat: SavedChat) {
+    return turnViews(chat.turns || [], (cp) => !!this.history?.isRestorable(cp));
+  }
+
+  private postTurns() { this.post({ type: "turns", turns: this.turnViews(this.chats.current()) }); }
+
+  /** System-prompt context: the carried-over task summary and the archive index of this chat. */
+  private contextNotes(): string {
+    const chat = this.chats.current();
+    const parts: string[] = [];
+    if (chat.carryover) parts.push(`# Previous task (carried over)\n${chat.carryover}`);
+    const segs = (this.history?.archive.forChat(chat.id) || []).filter((s) => !s.removed);
+    if (segs.length) {
+      parts.push(`# Archived conversation\nEarlier requests of this chat were moved out of the conversation to save context:\n${segs.slice(-12).map((s) => `- ${s.id} · requests ${s.fromTurn}–${s.toTurn}: ${s.summary.slice(0, 260)}`).join("\n")}\nCall recall_history with a query or one of these ids when you need details from them.`);
+    }
+    return parts.join("\n\n");
+  }
+
+  /** Move the oldest requests to the archive when the conversation is too big for the model. */
+  private async maybeArchive(chat: SavedChat) {
+    if (!this.history) return;
+    const messages = this.loop.conversationSnapshot().messages;
+    const cut = chooseArchiveCut(messages, archiveThreshold(config.historySettings().archiveThreshold, this.lastContextWindow));
+    if (!cut) return;
+    const part = messages.slice(0, cut);
+    const from = (chat.archivedTurns || 0) + 1;
+    const to = (chat.archivedTurns || 0) + Math.max(1, part.filter((m) => m.role === "user").length);
+    await this.history.archive.archive(chat.id, part, from, to, { fromMsg: chat.archivedCount || 0 });
+    this.loop.dropOldest(cut);
+    chat.archivedCount = (chat.archivedCount || 0) + cut;
+    chat.archivedTurns = to;
+    const snap = this.loop.conversationSnapshot();
+    this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
+    this.post({ type: "toast", text: `Archived ${to - from + 1} earlier request${to === from ? "" : "s"} to keep the context small` });
+  }
+
+  private async beginTurn(kind: TurnInfo["kind"], text: string): Promise<TurnInfo> {
+    const chat = this.chats.current();
+    this.loop.normalizeHistory();
+    try { await this.maybeArchive(chat); } catch (err) { console.error("Kairo archive:", err); }
+    const turns = (chat.turns ||= []);
+    const turn: TurnInfo = { id: randomUUID(), n: (turns.at(-1)?.n ?? chat.archivedTurns ?? 0) + 1, text: text.slice(0, 2000), kind, ts: Date.now(), histStart: this.absLen(chat) };
+    if (this.history) {
+      try {
+        await this.history.ready;
+        await this.history.settle();
+        turn.cpBefore = this.history.changes.checkpoint({ chatId: chat.id, turnId: turn.id, phase: "before", label: text.replace(/\s+/g, " ").slice(0, 80) || "Request", historyLen: turn.histStart }).id;
+        this.history.changes.setContext({ chatId: chat.id, turnId: turn.id, task: text });
+      } catch (err) { console.error("Kairo checkpoint:", err); }
+    }
+    turns.push(turn);
+    this.openTurn = turn;
+    return turn;
+  }
+
+  /** chatEnd of the open request: record the "after" restore point and tell the webview. */
+  private async finishTurn(error?: string) {
+    const turn = this.openTurn;
+    if (!turn) return;
+    this.openTurn = null;
+    const chat = this.chats.current();
+    this.loop.normalizeHistory();
+    turn.histEnd = this.absLen(chat);
+    turn.endTs = Date.now();
+    turn.failed = !!error;
+    if (this.history) {
+      try {
+        await this.history.settle();
+        turn.files = new Set(this.history.changes.list({ turnId: turn.id, source: "ai", limit: 2000 }).map((r) => r.path)).size;
+        turn.cpAfter = this.history.changes.checkpoint({ chatId: chat.id, turnId: turn.id, phase: "after", label: `After: ${turn.text.replace(/\s+/g, " ").slice(0, 70)}`, historyLen: turn.histEnd }).id;
+      } catch (err) { console.error("Kairo checkpoint:", err); }
+      this.history.changes.setContext(null);
+    }
+    const snap = this.loop.conversationSnapshot();
+    this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
+    this.saveChats();
+    const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !this.loop.awaitingPlanDecision;
+    this.post({ type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete });
+    this.postTurns();
+    if (++this.turnsSincePrune >= 10) { this.turnsSincePrune = 0; void this.prune(); }
+  }
+
+  private async prune() {
+    if (!this.history) return;
+    try {
+      const res = await this.history.prune((chatId) => this.chats.get(chatId)?.completedAt);
+      if (res.sealedCheckpoints) this.postTurns();
+    } catch (err) { console.error("Kairo prune:", err); }
+  }
+
+  private guardIdle(action: string): boolean {
+    if (this.loop.isBusy || this.openTurn || this.starting) { void vscode.window.showWarningMessage(`Stop the current task before ${action}.`); return false; }
+    if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage(`Resume or discuss the paused plan before ${action}.`); return false; }
+    return true;
+  }
+
+  /** Rewind to before/after a request: chat, files, or both. Your own edits are never replaced silently. */
+  private async rewind(turnId: string, point: RewindPoint, mode: RewindMode) {
+    if (!this.guardIdle("rewinding")) return;
+    const chat = this.chats.current();
+    const turn = chat.turns?.find((t) => t.id === turnId);
+    if (!turn) { this.post({ type: "toast", text: "This request has no restore point" }); return; }
+    const wantChat = mode !== "files", wantFiles = mode !== "chat";
+    const cpId = point === "before" ? turn.cpBefore : turn.cpAfter;
+    let plan: Awaited<ReturnType<HistoryService["planRestore"]>> | null = null;
+    if (wantFiles) {
+      if (!this.history || !cpId) { this.post({ type: "toast", text: "No file restore point for that moment" }); return; }
+      plan = await this.history.planRestore(cpId);
+      if (!plan) { this.post({ type: "toast", text: "That restore point is missing" }); return; }
+      if ("sealed" in plan) { void vscode.window.showInformationMessage("Files from that point can no longer be restored — older history was pruned (Settings › Kairo › History). You can still rewind the chat only."); return; }
+    }
+    const histLen = wantChat ? rewindLength(turn, point) : null;
+    if (wantChat && histLen === null) { this.post({ type: "toast", text: "That request did not finish — rewind to before it instead" }); return; }
+    const filePlan = plan && !("sealed" in plan) ? plan : null;
+    const later = (chat.turns || []).filter((t) => (point === "before" ? t.n >= turn.n : t.n > turn.n)).length;
+    const list = (xs: string[]) => xs.slice(0, 6).join(", ") + (xs.length > 6 ? ` and ${xs.length - 6} more` : "");
+    const detail: string[] = [];
+    if (wantChat) detail.push(later ? `${later} request${later === 1 ? "" : "s"} will be removed from this chat. Kairo keeps them in its archive, so they stay searchable.` : "The chat is already at this point.");
+    if (filePlan) detail.push(filePlan.targets.length ? `${filePlan.targets.length} file${filePlan.targets.length === 1 ? "" : "s"} will be restored: ${list(filePlan.targets.map((t) => t.path))}. You can undo the file restore afterwards.` : "Files already match this point.");
+    if ((!wantChat || !later) && (!filePlan || !filePlan.targets.length)) { this.post({ type: "toast", text: "Already at this point" }); return; }
+    const buttons = ["Rewind"];
+    if (filePlan?.humanPaths.length) {
+      detail.push(`Your own edits made after that point are in: ${list(filePlan.humanPaths)}. “Rewind” replaces them as well (undo is available); “Keep my edits” leaves those files untouched.`);
+      buttons.push("Keep my edits");
+    }
+    const where = point === "before" ? `before request ${turn.n}` : `after request ${turn.n}`;
+    const what = mode === "both" ? "chat and files" : mode === "chat" ? "the chat" : "files";
+    const choice = await vscode.window.showWarningMessage(`Rewind ${what} to ${where}?`, { modal: true, detail: detail.join("\n\n") }, ...buttons);
+    if (!choice) return;
+    let restoredNote: { text: string; undoCp?: string } | null = null;
+    if (filePlan && this.history && cpId) {
+      const finalPlan = choice === "Keep my edits" ? await this.history.planRestore(cpId, true) : filePlan;
+      if (finalPlan && !("sealed" in finalPlan) && finalPlan.targets.length) {
+        const res = await this.history.applyRestore(finalPlan);
+        let text = `Restored ${res.restored.length} file${res.restored.length === 1 ? "" : "s"} to ${where}.`;
+        if (finalPlan.skipped.length) text += ` Kept your edits in ${list(finalPlan.skipped)}.`;
+        if (res.failed.length) text += ` Not restored: ${res.failed.map((f) => `${f.path} (${f.error})`).join("; ")}.`;
+        restoredNote = { text, undoCp: res.undo.id };
+      }
+    }
+    if (wantChat && histLen !== null) {
+      const original = chat.entries.find((e) => e.kind === "user" && e.turnId === turn.id);
+      await this.rewindChat(chat, turn, point, histLen);
+      if (restoredNote) chat.entries.push({ kind: "restore", ...restoredNote });
+      this.saveChats();
+      this.sendChatState();
+      if (point === "before" && original && original.kind === "user") this.post({ type: "composerFill", text: original.text });
+    } else if (restoredNote) {
+      this.post({ type: "restored", ...restoredNote });
+    }
+    this.postTurns();
+  }
+
+  private async rewindChat(chat: SavedChat, turn: TurnInfo, point: RewindPoint, target: number) {
+    const base = chat.archivedCount || 0;
+    const snap = this.loop.conversationSnapshot();
+    let messages: ChatMessage[] = snap.messages;
+    let removed: ChatMessage[] = [];
+    if (target >= base) {
+      removed = messages.slice(target - base);
+      messages = messages.slice(0, target - base);
+    } else if (this.history) {
+      // The target is inside archived messages: bring that part back from the archive.
+      const segs = this.history.archive.forChat(chat.id).filter((s) => s.fromMsg !== undefined && !s.removed).sort((a, b) => a.fromMsg! - b.fromMsg!);
+      const seg = segs.find((s) => s.fromMsg! <= target && target < s.toMsg!) || segs.find((s) => s.fromMsg! >= target);
+      if (seg) {
+        const back = segs.filter((s) => s.fromMsg! >= seg.fromMsg!);
+        const restored: ChatMessage[] = [];
+        for (const s of back) restored.push(...((await this.history.archive.messages(s.id)) || []));
+        const all = [...restored, ...messages];
+        const keep = Math.max(0, target - seg.fromMsg!);
+        removed = all.slice(keep);
+        messages = all.slice(0, keep);
+        await this.history.archive.deleteChat(chat.id, (s) => back.includes(s));
+        chat.archivedCount = seg.fromMsg;
+        chat.archivedTurns = seg.fromTurn - 1;
+      }
+    }
+    if (removed.length && this.history) {
+      await this.history.archive.archive(chat.id, removed, turn.n, chat.turns?.at(-1)?.n ?? turn.n, { removed: true }).catch(() => undefined);
+    }
+    this.loop.restoreConversation(messages, snap.imageRefs);
+    this.chats.setConversation(chat.id, messages, snap.imageRefs);
+    chat.turns = (chat.turns || []).filter((t) => (point === "before" ? t.n < turn.n : t.n <= turn.n));
+    const entries = cutEntries(chat.entries, turn.id, point);
+    if (entries) this.chats.setEntries(chat.id, entries);
+  }
+
+  /** Undo a file restore / revert (restores the checkpoint taken just before it). */
+  private async restoreCheckpoint(cpId: string) {
+    if (!this.guardIdle("restoring files") || !this.history) return;
+    const plan = await this.history.planRestore(cpId);
+    if (!plan) { this.post({ type: "toast", text: "That restore point is missing" }); return; }
+    if ("sealed" in plan) { this.post({ type: "toast", text: "That restore point was pruned" }); return; }
+    if (!plan.targets.length) { this.post({ type: "toast", text: "Files already match" }); return; }
+    let keep = false;
+    if (plan.humanPaths.length) {
+      const c = await vscode.window.showWarningMessage("Undo the restore?", { modal: true, detail: `You edited ${plan.humanPaths.join(", ")} since then. “Undo” replaces those edits too; “Keep my edits” skips those files.` }, "Undo", "Keep my edits");
+      if (!c) return;
+      keep = c === "Keep my edits";
+    }
+    const finalPlan = keep ? await this.history.planRestore(cpId, true) : plan;
+    if (!finalPlan || "sealed" in finalPlan) return;
+    const res = await this.history.applyRestore(finalPlan);
+    this.post({ type: "restored", text: `Undid it: ${res.restored.length} file${res.restored.length === 1 ? "" : "s"} put back.${res.failed.length ? ` Failed: ${res.failed.map((f) => `${f.path} (${f.error})`).join("; ")}.` : ""}`, undoCp: res.undo.id });
+    this.postTurns();
+  }
+
+  private async revertChanges(ids: string[], label: string) {
+    if (!this.guardIdle("reverting") || !this.history) return;
+    const files = [...new Set(ids.map((id) => this.history!.changes.get(id)?.path).filter(Boolean))] as string[];
+    if (!files.length) { this.post({ type: "toast", text: "Those changes are no longer in the history" }); return; }
+    const ok = await vscode.window.showWarningMessage(`Revert ${label}?`, { modal: true, detail: `${files.length} file${files.length === 1 ? "" : "s"}: ${files.slice(0, 8).join(", ")}${files.length > 8 ? "…" : ""}. A file that was edited again later is left as it is. You can undo this.` }, "Revert");
+    if (ok !== "Revert") return;
+    const res = await this.history.revert(ids, label);
+    if (res.reverted.length) this.post({ type: "restored", text: `Reverted ${label}: ${res.reverted.join(", ")}.${res.conflicts.length ? ` Kept (edited later): ${res.conflicts.map((c) => c.path).join(", ")}.` : ""}`, undoCp: res.undo?.id });
+    else void vscode.window.showWarningMessage(`Nothing was reverted: ${res.conflicts.map((c) => `${c.path} — ${c.reason}`).join("; ")}`);
+    this.postTurns();
+  }
+
+  private async sendChanges(scope: "chat" | "workspace") {
+    if (!this.history) { this.post({ type: "changes", scope, groups: [], stats: { records: 0, checkpoints: 0, oldestRestorable: null } }); return; }
+    await this.history.ready;
+    await this.history.settle();
+    this.post({ type: "changes", scope, groups: this.history.groups(scope), stats: this.history.changes.stats() });
+  }
+
+  private async sendDiff(ids: string[], rel: string, title: string) {
+    if (!this.history) return;
+    await this.history.settle();
+    const recs = ids.map((id) => this.history!.changes.get(id)).filter((r) => r && r.path === rel);
+    const view = await this.history.changes.sideBySide(ids, rel);
+    const added = view.rows.filter((r) => r.right?.added).length, removed = view.rows.filter((r) => r.left?.removed).length;
+    this.post({ type: "diff", path: rel, title, ids, ...view, missing: view.missing || !recs.length, added, removed });
+  }
+
+  /** "Task done": mark this chat complete and continue in a new chat that carries a summary. */
+  private async completeTask() {
+    if (!this.guardIdle("starting a new task")) return;
+    const chat = this.chats.current();
+    if (!chat.messages.length && !chat.entries.length) return;
+    chat.completedAt = Date.now();
+    const files = this.history ? [...new Set(this.history.changes.list({ chatId: chat.id, source: "ai", limit: 2000 }).map((r) => r.path))] : [];
+    const archived = (this.history?.archive.forChat(chat.id) || []).filter((s) => !s.removed).map((s) => s.summary);
+    const carryover = buildCarryover(chat.title, chat.messages, archived, files, chat.id);
+    this.loop.clear();
+    const next = this.chats.create();
+    next.carryover = carryover;
+    next.entries = [{ kind: "carryover", title: chat.title, summary: carryover }];
+    this.loop.restoreConversation([], []);
+    this.sendChatState();
+    this.saveChats();
+    void this.prune();
+  }
+
+  private async sendUsage() {
+    const chat = this.chats.current();
+    const report = await this.gateway.usageReport();
+    this.post({ type: "usageReport", report, chat: chat.usage || emptyUsage(), gatewayUrl: this.gateway.url });
   }
 
   private async refreshStatus() {
@@ -150,6 +451,13 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       const snapshot = this.loop.conversationSnapshot();
       this.chats.setConversation(this.chats.current().id, snapshot.messages, snapshot.imageRefs);
       this.saveChats();
+      if (this.openTurn) void this.finishTurn(msg.error);
+    } else if (msg.type === "usage") {
+      const chat = this.chats.current();
+      const u = (chat.usage ||= emptyUsage());
+      u.prompt += msg.prompt; u.completion += msg.completion; u.total += msg.total; u.requests++;
+      if (msg.estimated) u.estimated += msg.total;
+      if (msg.contextWindow) this.lastContextWindow = msg.contextWindow;
     }
     void this.view?.webview.postMessage(msg);
   }
@@ -191,10 +499,36 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "send": {
         if (this.loop.awaitingPlanDecision) { this.post({ type: "chatEnd", error: "Please answer the plan question first (Finalize, Approve, or keep discussing)." }); return; }
         if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "chatEnd", error: "Open a workspace folder first." }); return; }
+        if (this.loop.isBusy || this.openTurn || this.starting) { this.post({ type: "toast", text: "Kairo is still working" }); return; }
         if (isGatewayModel(msg.model)) this.model = msg.model;
-        void this.loop.send(String(msg.text ?? ""), [...(msg.attachments || [])], this.model);
+        const text = String(msg.text ?? "");
+        this.starting = true;
+        let turn: TurnInfo;
+        try { turn = await this.beginTurn("send", text); } finally { this.starting = false; }
+        void this.loop.send(text, [...(msg.attachments || [])], this.model, { turnId: turn.id });
         break;
       }
+      case "rewind": await this.rewind(msg.turnId, msg.point === "after" ? "after" : "before", msg.mode === "chat" || msg.mode === "files" ? msg.mode : "both"); break;
+      case "restoreCheckpoint": await this.restoreCheckpoint(String(msg.cpId)); break;
+      case "listChanges": await this.sendChanges(msg.scope === "workspace" ? "workspace" : "chat"); break;
+      case "getDiff": await this.sendDiff(Array.isArray(msg.ids) ? msg.ids.map(String) : [], String(msg.path), String(msg.title || "")); break;
+      case "openNativeDiff":
+        try { await this.history?.openNativeDiff(Array.isArray(msg.ids) ? msg.ids.map(String) : [], String(msg.path)); }
+        catch (err: any) { this.post({ type: "toast", text: String(err?.message || err) }); }
+        break;
+      case "revertChanges": await this.revertChanges(Array.isArray(msg.ids) ? msg.ids.map(String) : [], String(msg.label || "these changes").slice(0, 120)); break;
+      case "clearUndoHistory": {
+        if (!this.history || !this.guardIdle("clearing undo history")) break;
+        const ok = await vscode.window.showWarningMessage("Clear undo history?", { modal: true, detail: "All restore points up to now are sealed: files can no longer be restored to them (chat rewind still works). Stored file versions are deleted to free space." }, "Clear");
+        if (ok !== "Clear") break;
+        const res = await this.history.clearUndoHistory();
+        this.post({ type: "toast", text: `Undo history cleared (${res.sealedCheckpoints} restore points)` });
+        this.postTurns();
+        await this.sendChanges("chat");
+        break;
+      }
+      case "taskComplete": await this.completeTask(); break;
+      case "getUsage": await this.sendUsage(); break;
       case "stop": this.loop.stop(); break;
       case "newChat": this.newChat(); break;
       case "listChats": this.post({ type: "chatList", chats: this.chats.list(), activeId: this.chats.current().id }); break;
@@ -216,6 +550,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         if (answer !== "Delete") break;
         const active = this.chats.current().id === msg.id;
         this.chats.delete(msg.id);
+        void this.history?.archive.deleteChat(msg.id);
         if (active) this.loop.restoreConversation([], []);
         this.sendChatState();
         this.saveChats();
@@ -259,10 +594,16 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         if (isGatewayModel(msg.model)) this.model = msg.model;
         void this.loop.finalizePlan(this.model);
         break;
-      case "executePlan":
+      case "executePlan": {
+        if (this.loop.isBusy || this.openTurn || this.starting) break;
         if (isGatewayModel(msg.model)) this.model = msg.model;
+        let title = "the plan";
+        try { title = JSON.parse(this.loop.plan || "{}").title || title; } catch { /* untitled */ }
+        this.starting = true;
+        try { await this.beginTurn("plan", `Execute plan: ${title}`); } finally { this.starting = false; }
         void this.loop.executePlan(this.model, Array.isArray(msg.stageModels) ? msg.stageModels.filter(isGatewayModel) : undefined);
         break;
+      }
       case "openFile": await this.openFile(msg.path, msg.line); break;
       case "openSettingsJson": await vscode.commands.executeCommand("workbench.action.openSettings", "kairo"); break;
     }

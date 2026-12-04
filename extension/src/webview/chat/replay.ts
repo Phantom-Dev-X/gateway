@@ -3,13 +3,17 @@ import { addAssistantStatic, addError, addNote, addNotesStatic, addToolStatic, a
 import { addQuestionStatic } from "../cards/question";
 import { addTerminalStatic } from "../cards/terminal";
 import { addDraftStatic, addPlanStatic } from "../cards/plan";
+import { addCarryover, addRestoreNote, addTurnFooter } from "./messageActions";
 
 /** Re-render a saved transcript (nothing is re-recorded). Add a case here for each new entry kind. */
 export function replay(entries: UiHistEntry[], title = "EARLIER") {
   if (entries.length) dateDivider(title);
   for (const e of entries) {
     switch (e.kind) {
-      case "user": addUser(e.text, e.attachments || [], false); break;
+      case "user": addUser(e.text, e.attachments || [], false, e.turnId); break;
+      case "turnEnd": addTurnFooter(e.turnId, e.files, false); break;
+      case "restore": addRestoreNote(e.text, e.undoCp, false); break;
+      case "carryover": addCarryover(e.title, e.summary); break;
       case "assistant": addAssistantStatic(e.text, e.model || "", false); break;
       case "thinking": addNotesStatic(e.text, e.seconds); break;
       case "tool": addToolStatic(e.name, e.ok, e.args); break;

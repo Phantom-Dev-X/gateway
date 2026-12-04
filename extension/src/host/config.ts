@@ -57,3 +57,17 @@ export async function setPermission(key: PermissionKey, value: boolean): Promise
   await cfg().update(PERMISSION_SETTINGS[key], value, vscode.ConfigurationTarget.Global);
   return permissions();
 }
+
+export interface HistorySettings { recordHumanEdits: boolean; maxCheckpoints: number; maxDays: number; maxBytes: number; archiveThreshold: number; askTaskComplete: boolean }
+export function historySettings(): HistorySettings {
+  const c = cfg();
+  const num = (k: string, d: number, min: number) => { const v = Number(c.get<number>(k, d)); return Number.isFinite(v) ? Math.max(min, v) : d; };
+  return {
+    recordHumanEdits: c.get<boolean>("history.recordHumanEdits", true),
+    maxCheckpoints: num("history.maxCheckpoints", 200, 10),
+    maxDays: num("history.maxDays", 30, 1),
+    maxBytes: num("history.maxStorageMB", 300, 20) * 1024 * 1024,
+    archiveThreshold: num("archive.thresholdTokens", 0, 0),
+    askTaskComplete: c.get<boolean>("askTaskComplete", true),
+  };
+}

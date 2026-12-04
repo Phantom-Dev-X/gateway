@@ -5,6 +5,18 @@ import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoni
 export interface GatewayRoute { group: string; label: string }
 export interface TokenUsage { prompt: number; completion: number; total: number }
 
+/** Remaining quota as reported by the gateway's GET /api/usage (see src/utils/usageLedger.js). */
+export interface UsageReport {
+  date: string;
+  updatedAt: number;
+  providers: {
+    id: string; name: string; budget: number | null;
+    keys: { keyId: string; label: string; status: string; usedToday: { total: number; requests: number; estimatedTokens: number }; remainingToday: number | null; limitToday: number | null; source: string; perMinute: { remaining: number | null; limit: number | null; resetAt: number | null } | null }[];
+    totals: { usedToday: number; requestsToday: number; remainingToday: number | null; keysCounted: number; keysTotal: number; source: string; perMinute: { remaining: number; limit: number | null } | null };
+  }[];
+  tiers: { group: string; providers: string[]; usedToday: number; remainingToday: number | null; providersCounted: number; providersTotal: number }[];
+}
+
 /** "*[BUILD | SONNET -> Groq / qwen3]*" → { group: "SONNET", label: "Groq / qwen3" } */
 export function parseGatewayRoute(tag: string): GatewayRoute | undefined {
   const m = /\[(?:PLAN|BUILD) \| ([A-Z]+) -> ([^\]]*)\]/.exec(tag);
@@ -128,6 +140,10 @@ export class GatewayClient {
     finish_reason: string | null;
     route?: GatewayRoute;
     usage?: TokenUsage;
+    /** Context window of the model that answered (X-Gateway-Context-Window). */
+    contextWindow?: number;
+    /** "Provider / modelId" of the model that answered (X-Gateway-Model). */
+    modelName?: string;
   }> {
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
@@ -145,6 +161,8 @@ export class GatewayClient {
       throw new GatewayChatError(`Gateway error ${res.status}: ${String(info?.message || errText).slice(0, 500)}`, rateLimited);
     }
 
+    const contextWindow = Number(res.headers.get("x-gateway-context-window")) || undefined;
+    const modelName = res.headers.get("x-gateway-model") || undefined;
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     const splitter = new ThinkTagSplitter();
@@ -238,7 +256,17 @@ export class GatewayClient {
       }))
       .filter((t) => t.name);
 
-    return { content, reasoning, nativeReasoning, tool_calls, finish_reason, route, usage };
+    return { content, reasoning, nativeReasoning, tool_calls, finish_reason, route, usage, contextWindow, modelName };
+  }
+
+  /** Tokens used and remaining per provider and tier today. Null when the gateway is older or offline. */
+  async usageReport(signal?: AbortSignal): Promise<UsageReport | null> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/usage`, { signal, headers: { Accept: "application/json" } });
+      if (!res.ok) return null;
+      const data = await res.json() as UsageReport;
+      return Array.isArray(data?.providers) ? data : null;
+    } catch { return null; }
   }
 
   async completeTurn(turnId: string): Promise<void> {

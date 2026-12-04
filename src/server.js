@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import openaiRoutes from './routes/openai.js';
 import anthropicRoutes from './routes/anthropic.js';
 import adminRoutes from './routes/admin.js';
+import { flushUsage } from './utils/usageLedger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,6 +40,10 @@ app.use('/api', adminRoutes);
 
 // Static Visual Dashboard
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Save the usage ledger on shutdown (it is otherwise written every few seconds, not per request).
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { flushUsage(); process.exit(0); });
+process.once('beforeExit', flushUsage);
 
 app.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Studio Index AI Gateway is live at http://localhost:${PORT}`);

@@ -87,6 +87,9 @@ export function applyReasoningParams(body, providerId, modelId = '') {
  * Calls any OpenAI-compatible chat/completions endpoint while preserving
  * tools, tool_choice, tool_calls, and tool role messages.
  */
+/** OpenAI-compatible providers known to accept stream_options.include_usage. */
+const STREAM_USAGE_PROVIDERS = new Set(['groq', 'openrouter', 'cerebras', 'kilo']);
+
 export async function callOpenAICompat({
   provider,
   apiKey,
@@ -120,6 +123,8 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
 
   // Avoid passing unsupported client-only fields
   delete upstreamBody.stream_options;
+  // Ask for a final usage chunk where the provider supports it (feeds the usage ledger).
+  if (stream && STREAM_USAGE_PROVIDERS.has(provider.id)) upstreamBody.stream_options = { include_usage: true };
 
   if (provider.id === 'cohere' && upstreamBody.tool_choice === 'auto') {
     delete upstreamBody.tool_choice;
@@ -171,6 +176,7 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
       return {
         ok: false,
         status: res.status,
+        headers: res.headers,
         error: errorText || `HTTP ${res.status}`
       };
     }
@@ -189,6 +195,7 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
       ok: true,
       status: res.status,
       isStream: false,
+      headers: res.headers,
       data
     };
   } catch (err) {

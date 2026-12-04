@@ -4,6 +4,7 @@ import { executeGroupChat } from '../router/failover.js';
 import { formatModelTag } from '../router/tagger.js';
 import { writeDebugLog } from '../utils/debugLog.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
+import { recordUsage, estimateTokensFromText } from '../utils/usageLedger.js';
 
 const router = express.Router();
 
@@ -292,7 +293,14 @@ router.post('/messages', async (req, res) => {
     });
   }
 
+  const usageBase = { providerId: result.provider?.id, keyId: result.keyId, modelId: result.candidate?.modelId, group: result.group };
+  if (result.limits?.contextWindow) res.setHeader('X-Gateway-Context-Window', String(result.limits.contextWindow));
+  if (result.candidate?.modelId) res.setHeader('X-Gateway-Model', `${result.provider?.name || ''} / ${result.candidate.modelId}`);
+
   if (!result.isStream) {
+    const u = result.data?.usage;
+    if (u && (u.prompt_tokens || u.completion_tokens)) recordUsage({ ...usageBase, prompt: u.prompt_tokens, completion: u.completion_tokens });
+    else recordUsage({ ...usageBase, prompt: estimateTokensFromText(JSON.stringify(savedPayload.messages || [])), completion: estimateTokensFromText(JSON.stringify(result.data?.choices || [])), estimated: true });
     return res.json(openAIToAnthropicResponse(result.data, requestedModel));
   }
 
@@ -323,6 +331,8 @@ router.post('/messages', async (req, res) => {
   let nextBlockIndex = 0;
   const openToolBlocks = new Map();
   let finishReason = 'end_turn';
+  let reportedUsage = null;
+  let streamedChars = 0;
 
   const reader = result.response.body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -337,6 +347,7 @@ router.post('/messages', async (req, res) => {
       return;
     }
 
+    if (parsed?.usage && (parsed.usage.prompt_tokens || parsed.usage.completion_tokens)) reportedUsage = parsed.usage;
     const choice = parsed?.choices?.[0];
     if (!choice) return;
     if (choice.finish_reason) {
@@ -345,6 +356,8 @@ router.post('/messages', async (req, res) => {
 
     const delta = choice.delta || {};
 
+    if (typeof delta.content === 'string') streamedChars += delta.content.length;
+    for (const tc of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) streamedChars += String(tc?.function?.arguments || '').length;
     if (typeof delta.content === 'string' && delta.content.length > 0) {
       if (textBlockIndex === null) {
         textBlockIndex = nextBlockIndex++;
@@ -433,7 +446,7 @@ router.post('/messages', async (req, res) => {
     sendAnthropicEvent(res, 'message_delta', {
       type: 'message_delta',
       delta: { stop_reason: finishReason, stop_sequence: null },
-      usage: { output_tokens: 0 }
+      usage: { output_tokens: reportedUsage?.completion_tokens ?? Math.ceil(streamedChars / 4) }
     });
     sendAnthropicEvent(res, 'message_stop', { type: 'message_stop' });
   } catch (err) {
@@ -443,6 +456,8 @@ router.post('/messages', async (req, res) => {
     });
   } finally {
     res.end();
+    if (reportedUsage) recordUsage({ ...usageBase, prompt: reportedUsage.prompt_tokens, completion: reportedUsage.completion_tokens });
+    else recordUsage({ ...usageBase, prompt: estimateTokensFromText(JSON.stringify(savedPayload.messages || [])), completion: Math.ceil(streamedChars / 4), estimated: true });
   }
 });
 

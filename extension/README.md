@@ -9,8 +9,14 @@ An AI coding agent for VS Code, powered by the local Studio Index Gateway (`http
 - **Plan flow.** Describe the task in Plan mode. Kairo investigates and shows its findings and a draft. **Finalize Plan** splits the draft into stages; choose a model for each stage, then press **Approve Plan**. The execution view then shows overall and per-stage progress, the current activity and a log. Stages run in order; each changed JS file gets a syntax check, and a final read-only review covers everything.
 - **Terminal.** Every command appears on a card before it runs. Choose **Run once**, **Allow this session** or **Reject**, and the real output streams into the card. Destructive commands such as `rm -rf`, `git reset --hard` and force pushes always ask while *Always confirm destructive actions* is on.
 - **Questions.** When Kairo needs a decision it asks with options plus a custom answer. Both the question and your answer stay in the chat history.
-- **History.** Conversations are saved per workspace and survive restarts. Open them from the history button. **Files & diffs** lists the files changed in the current chat, grouped by request.
-- **References.** `path:line` references in replies open the file at that line. Code blocks have a Copy button. Token usage appears next to the composer when the provider reports it.
+- **History.** Conversations are saved per workspace and survive restarts. Open them from the history button.
+- **Changed files.** Lists every recorded change, for this chat or the whole workspace, grouped by request (Kairo) or editing session (you). Click a file for a side-by-side diff. **Revert** undoes a group or a file but leaves files that were edited again later. Every revert and restore can be undone.
+- **Rewind.** Each request has a rewind menu: go back to before or after it, for **chat and files**, **chat only** or **files only**. Files come back exactly as they were at that moment. If you edited them since, Kairo lists those files and offers **Keep my edits**. Old restore points are pruned by the history settings; pruned points can rewind the chat only.
+- **Kairo and your edits.** Kairo can list and diff recorded changes (including the edits you made since its last change), undo its own changes, and search archived conversation. It will not overwrite a file you changed since it last read it.
+- **Long chats** are archived automatically: the oldest requests leave the context but stay searchable, and Kairo recalls them when needed.
+- **Task done?** After a request, Kairo asks whether the task is finished. **Yes** starts a new chat with a short summary of the old one.
+- **References and copying.** `path:line` references in replies open the file at that line. Messages and code blocks have a Copy button.
+- **Tokens.** The label next to the composer shows the last response's tokens and how full the context is. Click it for this chat's totals and the tokens left today per provider (summed over its keys) and per model tier, as reported by the gateway.
 
 ## Settings (user settings only)
 
@@ -24,6 +30,14 @@ An AI coding agent for VS Code, powered by the local Studio Index Gateway (`http
 | `kairo.confirmDestructive` | `true` | Always confirm risky commands |
 | `kairo.customInstructions` | `""` | Extra instructions added to every request |
 | `kairo.visionProvider` | `groq` | `groq`, `openrouter` or `cloudflare` for image descriptions |
+| `kairo.history.recordHumanEdits` | `true` | Record your saves in the change history |
+| `kairo.history.maxCheckpoints` | `200` | Restore points kept before older ones are sealed |
+| `kairo.history.maxDays` | `30` | Age after which restore points are sealed |
+| `kairo.history.maxStorageMB` | `300` | Disk budget for stored file versions |
+| `kairo.archive.thresholdTokens` | `0` | Archive old requests above this size (0 = half the model's context) |
+| `kairo.askTaskComplete` | `true` | Ask "Is this task done?" after a request |
+
+History lives in VS Code's workspace storage, not in your repository. Gateway budgets for providers that report no limits: `PUT http://localhost:4000/api/usage/budgets/<provider>` with `{"tokensPerDay": 1000000}`.
 
 Permissions are read from **user** settings only, so a cloned repository's `.vscode/settings.json` cannot switch approvals off. Mutations need a trusted workspace. Turning on terminal auto-approve, or turning off destructive confirmation, asks for confirmation first.
 
@@ -35,7 +49,9 @@ Permissions are read from **user** settings only, so a cloned repository's `.vsc
 src/
   extension.ts           activation + commands
   shared/                protocol (host ⇄ webview messages), models
-  host/                  view provider, config, chat store, attachments, webview HTML, paths
+  host/                  view provider, config, chat store, attachments, webview HTML, paths,
+                         history (change history + AI history tools), turns (rewind/archive math)
+  store/                 blob store, change log + checkpoints, search index, archive, diff
   gateway/               HTTP/SSE client, reasoning parser
   agent/                 agent loop, prompts, plans, permission gate, stage checkpoints
   tools/                 tool definitions, executors, shell runner
