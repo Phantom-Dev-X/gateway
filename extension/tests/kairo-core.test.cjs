@@ -150,12 +150,20 @@ test('"Allow this session" skips the prompt for the same safe command next time'
 });
 
 test('a command blocked in Plan mode is reported in the work log instead of vanishing', async () => {
-  const { agent, events } = terminalAgent('echo nope', { autoTerminal: true });
+  const { agent, events, toolMsg } = terminalAgent('git commit -am wip', { autoTerminal: true });
   await agent.send('run it', [], 'SONNET', { forceMode: 'plan' });
   assert.equal(events.some(e => e.type === 'terminalRequest'), false);
   const end = events.find(e => e.type === 'toolEnd' && e.name === 'run_command');
-  assert.equal(end.ok, false); assert.match(end.summary, /read-only/);
+  assert.equal(end.ok, false); assert.match(toolMsg(), /Plan mode: this command was not run because it changes git state/);
   assert.ok(events.some(e => e.type === 'toolStart' && e.callId === end.callId), 'row starts before it ends');
+});
+
+test('Plan mode runs inspection commands under the normal terminal settings', async () => {
+  const { agent, events, toolMsg } = terminalAgent('echo inspected', { autoTerminal: true });
+  await agent.send('check', [], 'SONNET', { forceMode: 'plan' });
+  const req = events.find(e => e.type === 'terminalRequest');
+  assert.equal(req.status, 'auto');
+  assert.match(toolMsg(), /inspected/);
 });
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));

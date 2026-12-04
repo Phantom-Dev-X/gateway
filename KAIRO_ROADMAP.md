@@ -270,6 +270,14 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.6
+
+- Plan mode can run commands. Three tiers, decided per call:
+  - inspection commands (git status/log/diff/show/ls-files/check-ignore/branch/blame, ls/dir/cat/grep/find/wc, `--version`, `tsc --noEmit`, `node --check`, `npm ls/outdated/why`; every segment of a chain must be one) run under the normal terminal settings;
+  - commands that change files, git state or packages (git add/commit/rm/reset/pull/push/checkout/stash…, rm/mv/cp/mkdir, `>` redirects, `sed -i`, tee, installs, `find -delete`, `xargs rm`, kill…) are refused with the reason, and the model is told to put them in the plan. `npm run X` / pnpm / yarn / bun are checked against what script X runs, so `npm run git` (reset --hard) is refused;
+  - anything else (tests, `node x.js`, scripts, `git remote -v`) can run arbitrary code, so Plan mode always asks first, even with auto-approve on ("Allow this session" still works).
+- Plan prompt says so; Build mode prompt unchanged (11,977 chars).
+
 ## 0.16.5
 
 - New read-only `git_info` tool (all modes, including Plan mode): status, tracked (ls-files), ignored (check-ignore with the matching rule), log, diff, show, branches. Runs git directly with no shell, only these subcommands, validated refs/paths after `--`, no optional index locks, no external diff drivers, never `remote -v`. Plans about git no longer have to be guessed from the user's wording.

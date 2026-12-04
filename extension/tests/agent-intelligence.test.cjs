@@ -206,7 +206,8 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
     assert.ok(build.includes(needle), `missing: ${needle}`);
   }
   const plan = prompts.buildSystemPrompt('proj', 'plan', '', {});
-  assert.match(plan, /PLAN MODE \(read-only\)/);
+  assert.match(plan, /PLAN MODE \(no changes\)/);
+  assert.match(plan, /run_command for commands that only look at things/);
   assert.ok(!plan.includes('# Editing standards'));
   assert.ok(!plan.includes('inspect_image'), 'image guidance only when images are attached');
   // Kept compact for small-TPM free tiers (rough 4 chars/token: ~3k tokens).

@@ -223,3 +223,26 @@ test('git_info answers tracked / ignored / status / log read-only, and refuses u
   assert.equal((await gitInfo({ action: 'status' }, os.tmpdir())).ok, false);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('Plan mode runs inspection commands and refuses ones that change things (including package scripts)', () => {
+  const { planModeCommandBlock } = load('src/tools/shell.ts', 'plan-cmds');
+  const scripts = { git: 'git reset --hard && git pull', test: 'node --test tests/', build: 'node esbuild.mjs', clean: 'rm -rf out' };
+  for (const ok of ['git status', 'git log --oneline -5', 'git diff --stat', 'git ls-files data', 'git check-ignore -v data/mode.json', 'git branch -a', 'git tag -l', 'git config --get user.name',
+    'npm test', 'npm run build', 'npx tsc --noEmit', 'node --version', 'ls -la data', 'dir', 'cat package.json', 'grep -rn "a > b" src', 'npm test 2>&1', 'git status > /dev/null', 'git fetch --dry-run']) {
+    assert.equal(planModeCommandBlock(ok, scripts), null, ok);
+  }
+  for (const bad of ['git add .', 'git commit -m x', 'git rm --cached data/mode.json', 'git reset --hard', 'git pull', 'git push', 'git checkout main', 'git stash', 'git branch -D old', 'git tag v1',
+    'git config user.name x', 'rm -rf node_modules', 'ls && rm x', 'mv a b', 'mkdir x', 'echo hi > a.txt', 'git log >> log.txt', 'sed -i s/a/b/ f', 'npm install', 'pnpm add zod', 'pip install x',
+    'Remove-Item x', 'npm run git', 'npm run clean', 'yarn clean', 'find . -name "*.tmp" -delete', 'cat list | xargs rm', 'curl -o x https://e.x', 'echo x | tee f']) {
+    assert.ok(planModeCommandBlock(bad, scripts), bad);
+  }
+  assert.match(planModeCommandBlock('npm run git', scripts), /"git" script .* changes git state/);
+});
+
+test('Plan mode command tiers: inspection runs, arbitrary code asks, changes are refused', () => {
+  const { planModeCommandCheck } = load('src/tools/shell.ts', 'plan-tiers');
+  const scripts = { git: 'git reset --hard && git pull', test: 'node --test tests/' };
+  for (const c of ['git status && git log --oneline -3', 'git ls-files data | wc -l', 'npx tsc --noEmit', 'node --version', 'ls data', 'npm ls zod']) assert.equal(planModeCommandCheck(c, scripts).action, 'run', c);
+  for (const c of ['node evil.js', 'npm test', 'python script.py', 'git remote add x y', 'git remote -v', 'npx something']) assert.equal(planModeCommandCheck(c, scripts).action, 'ask', c);
+  for (const c of ['npm run git', 'git rm --cached x', 'rm -rf out']) assert.equal(planModeCommandCheck(c, scripts).action, 'block', c);
+});

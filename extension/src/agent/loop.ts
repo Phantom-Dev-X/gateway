@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import * as fs from "fs/promises";
 import { randomUUID } from "crypto";
+import * as fsSync from "fs";
+import { planModeCommandCheck, PlanCommandCheck } from "../tools/shell";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
@@ -63,6 +65,15 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
 }
 
 /** Tools whose progress is shown by their own card instead of a tool row. */
+/** Plan mode: may this command run, must the user OK it, or is it refused? Reads package.json scripts. */
+function planCommandCheck(rawArgs: string): PlanCommandCheck {
+  let command = "";
+  try { command = String(JSON.parse(rawArgs || "{}").command ?? ""); } catch { return { action: "run" }; /* runTerminal reports bad args */ }
+  let scripts: Record<string, string> | undefined;
+  try { scripts = JSON.parse(fsSync.readFileSync(resolveWorkspacePath("package.json"), "utf8")).scripts; } catch { scripts = undefined; }
+  return planModeCommandCheck(command, scripts);
+}
+
 const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan", "run_command"]);
 const FILE_WRITE_TOOLS = ["edit_file", "write_file", "save_image"];
 
@@ -537,7 +548,8 @@ export class AgentLoop {
     };
     const toolsForTurn = TOOLS.filter((t) => {
       const n = t.function.name;
-      if (readOnlyTools && isMutating(n)) return false;
+      // Plan mode may run commands that only look at things (checked per call below).
+      if (readOnlyTools && isMutating(n) && !(n === "run_command" && mode === "plan" && !opts?.reviewOnly)) return false;
       if (n === "offer_plan_finalization" && (mode !== "plan" || opts?.stage || opts?.reviewOnly)) return false;
       if (n === "propose_plan" && !planFirst) return false;
       if ((n === "inspect_image" || n === "save_image") && !hasImages) return false;
@@ -774,9 +786,10 @@ export class AgentLoop {
           let shownInCard = false;
           let toolOutput: string;
           let toolOk = true;
+          const planCheck: PlanCommandCheck | null = mode === "plan" && tc.name === "run_command" ? planCommandCheck(tc.arguments) : null;
           let userRejected = false;
 
-          // Plan and final review are always read-only; shell auto-approval is explicit opt-in.
+          // Plan mode makes no changes (inspection commands only); final review is read-only; shell auto-approval is explicit opt-in.
           let outsideScope = false;
           if (opts?.stage && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
             try {
@@ -800,7 +813,10 @@ export class AgentLoop {
             toolOk = false; toolOutput = "Mutations and commands are forbidden during final review.";
           } else if (!vscode.workspace.isTrusted && isMutating(tc.name)) {
             toolOk = false; toolOutput = "Workspace is not trusted; action blocked.";
-          } else if (mode === "plan" && isMutating(tc.name)) {
+          } else if (planCheck?.action === "block") {
+            toolOk = false;
+            toolOutput = `Plan mode: this command was not run because it ${planCheck.reason}. Plan mode can run commands that only look at things (git status/log/diff/ls-files, tests, type checks, listings, versions). Put this command in the plan as a step instead.`;
+          } else if (mode === "plan" && isMutating(tc.name) && tc.name !== "run_command") {
             toolOk = false;
             toolOutput = "Plan mode is read-only: edits and shell commands are blocked. Approve a plan or switch to Build mode first.";
           } else if (tc.name === "offer_plan_finalization") {
@@ -833,7 +849,7 @@ export class AgentLoop {
             if (!approved || signal.aborted) { toolOk = false; userRejected = true; toolOutput = "Screenshot analysis was not approved; the page was not sent to Gemini."; }
             else { const res = await this.runTool(tc.name, tc.arguments); toolOk = res.ok; toolOutput = res.output; }
           } else if (tc.name === "run_command") {
-            const res = await this.runTerminal(tc.id, tc.arguments, signal);
+            const res = await this.runTerminal(tc.id, tc.arguments, signal, planCheck?.action === "ask" ? planCheck.reason : undefined);
             shownInCard = !res.noCard;
             toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
           } else if (tc.name === "undo_changes" && !this.getPermissions().autoEdits && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "edit"))) {
@@ -1044,15 +1060,17 @@ export class AgentLoop {
    * auto-approved, then stream the real output into the card. Risky commands always ask when
    * "Always confirm destructive actions" is on.
    */
-  private async runTerminal(callId: string, rawArgs: string, signal: AbortSignal): Promise<{ ok: boolean; output: string; rejected?: boolean; noCard?: boolean }> {
+  private async runTerminal(callId: string, rawArgs: string, signal: AbortSignal, mustAsk?: string): Promise<{ ok: boolean; output: string; rejected?: boolean; noCard?: boolean }> {
     let command = "";
     try { command = String(JSON.parse(rawArgs || "{}").command ?? ""); } catch { /* reported below */ }
     if (!command.trim()) return { ok: false, noCard: true, output: "run_command needs \"command\"." };
-    const gate = gateTool("run_command", { command }, this.getPermissions());
+    const baseGate = gateTool("run_command", { command }, this.getPermissions());
+    // Plan mode: commands that could run arbitrary code always ask (Allow this session still works).
+    const gate = mustAsk && baseGate.action === "run" ? { action: "ask" as const, kind: "terminal" as const, risk: undefined, why: mustAsk } : { ...baseGate, why: undefined as string | undefined };
     const sessionOk = gate.action === "ask" && !gate.risk && this.sessionAllowedCommands.has(command);
     const ask = gate.action === "ask" && !sessionOk;
     const cwd = (() => { try { return toWorkspaceRelative(resolveWorkspacePath(".")) || "."; } catch { return "."; } })();
-    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? gate.risk : undefined });
+    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined });
     if (ask) {
       this.pendingTerminalCommand = command;
       const decision = await this.waitApproval(callId, "run_command", rawArgs);

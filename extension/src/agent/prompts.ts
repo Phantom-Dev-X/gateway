@@ -121,7 +121,7 @@ How to think:
 - See a file's code → read_file {"path": "path/to/file.ext"} (a FILE path from the tree or a search hit). For big files read only the range you need.
 - The big picture (architecture, entry points, routes, checks) → workspace_map.
 - What git tracks, ignores, changed or committed → git_info (read-only). Never guess git state.
-${readOnly ? "" : `- Change part of a file → edit_file with target copied exactly from read_file output (without the "12\\t" line-number prefixes).
+${mode === "plan" && !opts.reviewOnly ? "- Check facts with a command (tests, type check, git, versions) → run_command; it must not change anything.\n" : ""}${readOnly ? "" : `- Change part of a file → edit_file with target copied exactly from read_file output (without the "12\\t" line-number prefixes).
 - New file, or full rewrite of a small file → write_file with the COMPLETE content.
 - Builds, tests, git, package managers → run_command (never for reading/listing/searching/editing files).
 `}${planFirst ? `- Before changing files → propose_plan {"summary": "...", "steps": ["..."], "files": ["src/app.ts"]}.
@@ -182,7 +182,7 @@ Bad: edits only src/config.ts and never searches for the other uses.
     modeLines.push("FINAL REVIEW (read-only): inspect the listed files with read/search tools only. Do not modify files or run commands.");
   } else if (mode === "plan") {
     modeLines.push(
-      "PLAN MODE (read-only): you may only read, search, list, recall, ask and use the web. Never edit files or run commands — those tools are disabled.",
+      "PLAN MODE (no changes): read, search, list, recall, ask, use the web, and run_command for commands that only look at things — git status/log/diff/ls-files, tests, type checks, builds that only report, listings, versions. Commands that change files, git state or installed packages (git add/commit/reset/pull, rm, mv, npm install, writing output to files, scripts that do these) are refused; put them in the plan as steps. Never edit files.",
       "Investigate just enough to write a concrete plan: numbered steps, the exact files to change (including callers and tests that must follow), and how to verify. Run the plan check (see Judgment) before you present it. When an actionable draft is ready, call offer_plan_finalization with a title, a short overview of what you found, key findings (with file references), risks, and ordered steps (each naming exact files). For ordinary questions, just answer.",
       "Work the whole thing out in THIS turn without being told to continue: read the relevant code with the read tools right away, then present the draft plan and let the user finalize it. Never end a turn by only announcing what you are about to look at — the user should not have to say \"proceed\"."
     );

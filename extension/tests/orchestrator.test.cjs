@@ -123,14 +123,17 @@ test('opt-in automatic shell commands run without a separate approval in an appr
   // This command did not produce a tracked file edit; the stage must not advance.
   assert.equal(gateway.calls.some(c => c.complete), false);
 });
-test('plan mode stays read-only even if auto commands are enabled', async () => {
+test('plan mode never runs arbitrary code without asking, even if auto commands are enabled', async () => {
   const { agent, events } = setup('command', true);
   fs.writeFileSync(path.join(root, 'evil.js'), "require('fs').writeFileSync('must-not-run', 'bad')");
-  const result = await agent.send('plan only', [], 'SONNET');
+  const pending = agent.send('plan only', [], 'SONNET');
+  for (let i = 0; i < 100 && !events.some(e => e.type === 'approvalRequest'); i++) await new Promise(r => setTimeout(r, 5));
+  const req = events.find(e => e.type === 'terminalRequest');
+  assert.equal(req.status, 'pending', 'auto-approve does not apply to scripts in Plan mode');
+  assert.match(req.reason, /Plan mode/);
+  agent.approve(req.callId, false);
+  await pending;
   assert.equal(fs.existsSync(path.join(root, 'must-not-run')), false);
-  assert.equal(events.some(e => e.type === 'approvalRequest'), false);
-  assert.equal(result.failed, true);
-  assert.ok(events.some(e => e.type === 'toolEnd' && /Plan mode is read-only/.test(e.summary || '')));
 });
 
 test('image attachments become placeholders instead of raw image data in model context', async () => {
@@ -145,9 +148,11 @@ test('image attachments become placeholders instead of raw image data in model c
   assert.match(sent.messages.find(m => m.role === "user").content, new RegExp(imageId));
   assert.ok(!JSON.stringify(sent.messages).includes(raw));
   assert.ok(sent.tools.some(t => t.function.name === 'inspect_image'));
-  // Plan mode is read-only, so file-writing tools are not offered at all (they would be blocked anyway).
+  // Plan mode makes no changes, so file-writing tools are not offered at all (they would be blocked anyway).
   assert.ok(!sent.tools.some(t => t.function.name === 'save_image'));
-  assert.ok(!sent.tools.some(t => ['write_file', 'edit_file', 'run_command'].includes(t.function.name)));
+  assert.ok(!sent.tools.some(t => ['write_file', 'edit_file'].includes(t.function.name)));
+  // Plan mode may run commands that change nothing (checked per call), so run_command is offered.
+  assert.ok(sent.tools.some(t => t.function.name === 'run_command'));
   // The extension manages its own prompt and asks for streamed reasoning.
   assert.equal(sent.gateway_preserve_prompt, true);
   assert.equal(sent.gateway_reasoning, true);

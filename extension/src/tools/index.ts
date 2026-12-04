@@ -56,7 +56,7 @@ export interface ToolResult {
 export const TOOLS = TOOL_DEFS;
 export { canonicalToolName } from "./definitions";
 
-/** Tools that mutate files or run commands (need approval in Plan mode). */
+/** Tools that mutate files or run commands (Plan mode allows run_command only for commands that change nothing). */
 export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "run_command", "save_image"]);
 
 export function isMutating(name: string): boolean {
