@@ -81,6 +81,23 @@ export function flattenTextContent(body) {
 }
 
 /**
+ * Cloudflare Workers AI requires every message to have content that is a string or an array
+ * (its schema: messages[].content oneOf [string, array], required). Assistant messages that only
+ * call tools carry content: null in the OpenAI format, which Cloudflare rejects with a misleading
+ * "Type mismatch of '/messages/N/content', 'array' not in 'string'". Send "" instead.
+ */
+export function fillMissingContent(body) {
+  if (!Array.isArray(body?.messages)) return 0;
+  let changed = 0;
+  body.messages = body.messages.map((m) => {
+    if (!m || (typeof m.content === 'string' || Array.isArray(m.content))) return m;
+    changed++;
+    return { ...m, content: '' };
+  });
+  return changed;
+}
+
+/**
  * Provider-specific request fields that make reasoning ("thinking") come back in
  * the response so clients can stream it. Only fields documented by each provider
  * are added; anything unknown is left alone. Returns the list of added keys so a
@@ -191,6 +208,7 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
 
   // Text-only content arrays become strings (some providers reject arrays).
   flattenTextContent(upstreamBody);
+  if (provider.id === 'cloudflare') fillMissingContent(upstreamBody);
 
   // Avoid passing unsupported client-only fields
   delete upstreamBody.stream_options;

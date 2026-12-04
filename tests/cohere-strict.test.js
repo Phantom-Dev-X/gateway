@@ -77,3 +77,24 @@ test('request capture: shape shows string vs array per message; long strings are
   assert.equal(s.tools, 1);
   assert.match(shorten({ a: 'x'.repeat(5000) }).a, /…\[\+3500 chars\]$/);
 });
+
+test('Cloudflare: null/missing message content becomes "" (its schema requires string or array)', async () => {
+  const { fillMissingContent } = await import('../src/router/adapters/openaiCompat.js');
+  const body = { messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: null, tool_calls: [{ id: 'a' }] }, { role: 'assistant', tool_calls: [{ id: 'b' }] }, { role: 'tool', tool_call_id: 'a', content: 'r' }] };
+  assert.equal(fillMissingContent(body), 2);
+  assert.deepEqual(body.messages.map(m => m.content), ['hi', '', '', 'r']);
+  assert.equal(body.messages[1].tool_calls[0].id, 'a', 'tool calls kept');
+});
+
+test('callOpenAICompat sends Cloudflare only string content (null → "", arrays flattened); other providers keep null', async () => {
+  const { callOpenAICompat } = await import('../src/router/adapters/openaiCompat.js');
+  const realFetch = global.fetch; const sent = {};
+  global.fetch = async (url, init) => { sent[url.includes('cloudflare') ? 'cf' : 'other'] = JSON.parse(init.body); return new Response('{"choices":[{"message":{"content":"ok"}}]}', { status: 200, headers: { 'content-type': 'application/json' } }); };
+  try {
+    const payload = { model: 'OPUS', messages: [{ role: 'system', content: [{ type: 'text', text: 's' }] }, { role: 'assistant', content: null, tool_calls: [{ id: 't', type: 'function', function: { name: 'x', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 't', content: 'r' }] };
+    await callOpenAICompat({ provider: { id: 'cloudflare', baseUrl: 'https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1/chat/completions', adapter: 'openai' }, apiKey: 'k', accountId: 'a', modelId: '@cf/openai/gpt-oss-120b', payload, options: { preservePrompt: true } });
+    await callOpenAICompat({ provider: { id: 'groq', baseUrl: 'https://api.groq.com/openai/v1/chat/completions', adapter: 'openai' }, apiKey: 'k', modelId: 'm', payload, options: { preservePrompt: true } });
+    assert.ok(sent.cf.messages.every(m => typeof m.content === 'string'), JSON.stringify(sent.cf.messages));
+    assert.equal(sent.other.messages[1].content, null);
+  } finally { global.fetch = realFetch; }
+});
