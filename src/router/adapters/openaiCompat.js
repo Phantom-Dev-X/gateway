@@ -62,15 +62,19 @@ function compactForGroq(body) {
  * ("Type mismatch of '/messages/0/content', 'array' not in 'string'").
  * Arrays with images or files are left as they are (the provider must support them).
  */
+const MEDIA_PART = /image|audio|video|file|document/i;
 export function flattenTextContent(body) {
   if (!Array.isArray(body?.messages)) return 0;
   let changed = 0;
   body.messages = body.messages.map((m) => {
     if (!m || !Array.isArray(m.content)) return m;
-    const textOnly = m.content.every((p) => typeof p === 'string' || (p && (p.type === 'text' || p.type === 'input_text') && typeof p.text === 'string'));
-    if (!textOnly) return m;
+    // Media parts need the array form; anything else (text, cache markers, reasoning parts) is text or droppable.
+    if (m.content.some((p) => p && typeof p === 'object' && MEDIA_PART.test(String(p.type || '')))) return m;
     changed++;
-    return { ...m, content: m.content.map((p) => (typeof p === 'string' ? p : p.text)).join('\n\n') };
+    const text = m.content
+      .map((p) => (typeof p === 'string' ? p : p && /^(text|input_text|output_text)$/.test(String(p.type || 'text')) && typeof p.text === 'string' ? p.text : ''))
+      .filter(Boolean);
+    return { ...m, content: text.join('\n\n') };
   });
   return changed;
 }

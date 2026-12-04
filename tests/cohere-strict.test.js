@@ -57,9 +57,11 @@ test('text-only content arrays are flattened to strings (Cloudflare rejects arra
     { role: 'assistant', content: 'ok' },
     { role: 'tool', tool_call_id: 't1', content: [{ type: 'text', text: 'file contents' }] },
     { role: 'user', content: img },
+    { role: 'assistant', content: [{ type: 'reasoning', reasoning: 'hmm' }, { type: 'text', text: 'done', cache_control: { type: 'ephemeral' } }] },
   ];
   const body = { messages: original };
-  assert.equal(flattenTextContent(body), 3);
+  assert.equal(flattenTextContent(body), 4);
+  assert.equal(body.messages[5].content, 'done', 'reasoning parts dropped, cache markers ignored');
   assert.equal(body.messages[0].content, 'You are Roo.');
   assert.equal(body.messages[1].content, 'Fix the bug.\n\n<environment_details>x</environment_details>');
   assert.equal(body.messages[2].content, 'ok');
