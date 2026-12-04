@@ -21,4 +21,5 @@ data/gateway-logs.json
 data/mode.json
 data/memory-archive.json
 data/last-claude-error.json
+data/captures/
 workspace-map.md

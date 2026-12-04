@@ -4,6 +4,7 @@ import { createOpenAIStreamTagger } from '../router/tagger.js';
 import { GROUP_DESCRIPTIONS } from '../config/providers.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
 import { appendGatewayLog } from '../utils/debugLog.js';
+import { newCaptureId, saveCapture, discardCapture } from '../utils/requestCapture.js';
 import { createStreamExtrasRecorder, rememberCompletionExtras, restoreToolCallExtras } from '../utils/toolCallExtras.js';
 import { recordUsage, estimateTokensFromText } from '../utils/usageLedger.js';
 
@@ -41,9 +42,13 @@ router.post('/chat/completions', async (req, res) => {
   const wantReasoning = body.gateway_reasoning === true;
   const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, ...providerBody } = body;
   if (Array.isArray(providerBody.messages)) providerBody.messages = restoreToolCallExtras(providerBody.messages);
+  const captureId = newCaptureId();
   let savedPayload;
   try { savedPayload = applySmartTokenSaver(providerBody, { ...(stagePlan ? { modeOverride: 'build' } : {}), preservePrompt }); }
-  catch (err) { return res.status(400).json({ error: { message: err.message, type: 'invalid_request_error' } }); }
+  catch (err) {
+    saveCapture(captureId, { endpoint: '/v1/chat/completions', requestedModel, status: 400, summary: err.message, incoming: body });
+    return res.status(400).json({ error: { message: err.message, type: 'invalid_request_error' } });
+  }
 
   const result = await executeGroupChat({
     requestedModel,
@@ -51,11 +56,13 @@ router.post('/chat/completions', async (req, res) => {
     stream,
     stagePlan,
     turnId,
-    options: { reasoning: wantReasoning, preservePrompt }
+    options: { reasoning: wantReasoning, preservePrompt, captureId }
   });
 
   if (!result.ok) {
+    const captureFile = saveCapture(captureId, { endpoint: '/v1/chat/completions', requestedModel, status: result.requestInvalid ? 400 : result.contextTooLarge ? 413 : 503, summary: result.summaryMessage, incoming: body });
     appendGatewayLog({
+      capture: captureFile || undefined,
       endpoint: '/v1/chat/completions',
       ok: false,
       requestedModel,
@@ -73,6 +80,7 @@ router.post('/chat/completions', async (req, res) => {
       }
     });
   }
+  discardCapture(captureId);
 
   appendGatewayLog({
     endpoint: '/v1/chat/completions',

@@ -1,4 +1,5 @@
 import { resolveProviderUrl } from '../../config/providers.js';
+import { recordUpstreamFailure } from '../../utils/requestCapture.js';
 const DEFAULT_TIMEOUT_MS = 45000;
 
 function truncateDescriptions(node, maxLen = 120) {
@@ -261,6 +262,7 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
 
     if (!res.ok) {
       const errorText = await res.text().catch(() => res.statusText);
+      recordUpstreamFailure(options.captureId, { providerId: provider.id, modelId, status: res.status, error: errorText, body: upstreamBody });
       return {
         ok: false,
         status: res.status,

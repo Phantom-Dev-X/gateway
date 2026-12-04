@@ -69,3 +69,11 @@ test('text-only content arrays are flattened to strings (Cloudflare rejects arra
   assert.equal(body.messages[4].content, img, 'image content untouched');
   assert.ok(Array.isArray(original[0].content), 'the caller\'s payload is not mutated (failover retries reuse it)');
 });
+
+test('request capture: shape shows string vs array per message; long strings are shortened', async () => {
+  const { shapeOf, shorten } = await import('../src/utils/requestCapture.js');
+  const s = shapeOf({ model: 'OPUS', tools: [{}], messages: [{ role: 'system', content: [{ type: 'text', text: 'a' }] }, { role: 'user', content: 'hi' }, { role: 'assistant', content: null, tool_calls: [{}] }, { role: 'tool', tool_call_id: 'x', content: 'r' }] });
+  assert.deepEqual(s.messages, ['0 system: ARRAY[text]', '1 user: string(2)', '2 assistant: null tool_calls:1', '3 tool: string(1) tool_call_id']);
+  assert.equal(s.tools, 1);
+  assert.match(shorten({ a: 'x'.repeat(5000) }).a, /…\[\+3500 chars\]$/);
+});

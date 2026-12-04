@@ -26,6 +26,7 @@ import {
 import { completeTurnState, testProviderKey, testProviderModelRequest } from '../router/failover.js';
 import { getProviderModels } from '../router/modelLimits.js';
 import { readDebugLog, readGatewayLogs } from '../utils/debugLog.js';
+import { listCaptures, readCapture } from '../utils/requestCapture.js';
 import { getTokenStats } from '../utils/tokenSaver.js';
 import { getArchiveStats, recallMemory } from '../utils/memoryArchive.js';
 import { getMode, setMode } from '../utils/modeState.js';
@@ -526,6 +527,16 @@ router.post('/groups/:groupName/models', (req, res) => {
 router.post('/groups/reset', (_req, res) => {
   const groups = resetGroupsToDefault();
   res.json({ groups });
+});
+
+router.get('/captures', (_req, res) => {
+  res.json({ captures: listCaptures() });
+});
+
+router.get('/captures/:file', (req, res) => {
+  const capture = readCapture(req.params.file);
+  if (!capture) return res.status(404).json({ error: 'Capture not found' });
+  res.json(capture);
 });
 
 router.get('/debug-logs', (_req, res) => {
