@@ -275,3 +275,5 @@ body.kairo .sendbtn { flex: none; align-self: flex-end; }
 .msgmodel { font-size: 7px; color: #8fc9d8; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: .02em; }
 body.kairo .composercontrols #contextBtn { margin-right: 3px; }
 body.kairo .composer-wrap { padding-top: 8px; }
+/* A notes card moved to the bottom for a new reasoning segment does not replay its entrance. */
+.approach-card.settled { animation: none; }

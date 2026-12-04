@@ -151,6 +151,7 @@ function onHost(msg: ToWebview) {
     case "model": renderModel(msg.model); break;
     case "permissions": renderPermissions(msg.permissions); break;
     case "toast": toast(msg.text); break;
+    case "notice": chat.notesDone(); chat.finishAssistant(); chat.addNote(msg.text); if (state.busy) chat.showThinking(msg.caption || "Working"); break;
     case "busy":
       renderBusy(msg.busy);
       if (!msg.busy) chat.hideThinking();

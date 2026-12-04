@@ -632,7 +632,10 @@ export class AgentLoop {
           if (!retryable) throw e;
           streamRetries++;
           retryHint = streamRetryHint(reason, toolsForTurn);
-          if (!opts?.quiet) this.post({ type: "toast", text: `The model's reply failed (${reason.replace(/^Gateway stream error:\s*/i, "").slice(0, 120)}). Retrying with the next model…` });
+          if (!opts?.quiet) {
+            const why = /hallucinat|tool call/i.test(reason) ? "it called a tool that doesn't exist" : reason.replace(/^Gateway stream error:\s*/i, "").slice(0, 140);
+            this.post({ type: "notice", text: `The model's reply was rejected (${why}). Retrying with the backup model (attempt ${streamRetries} of 2)…`, caption: "Retrying" });
+          }
           continue;
         }
         streamRetries = 0;

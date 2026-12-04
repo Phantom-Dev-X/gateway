@@ -270,6 +270,12 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.3
+
+- Working notes stream smoothly: the card is updated in place (only the growing line changes, new lines are appended) instead of being rebuilt every frame, which replayed each line's entrance animation and made the card blink.
+- Stream-failure retries show a lasting notice in the chat ("The model's reply was rejected (…). Retrying with the backup model (attempt 1 of 2)…") instead of a toast that vanished in a second. If every model fails, the turn ends with a readable error and a Continue button.
+- Gateway (Cohere only): tools with a required parameter are sent with `strict: true` on Cohere's compatibility endpoint, so Command A+ can only call tools that exist with valid arguments (Cohere's own fix for "all generated tool calls were hallucinated"). Tools without a required parameter stay non-strict; above Cohere's 200-field limit strict is skipped; if a model refuses strict, the request is resent without it and the model is remembered until restart. `COHERE_STRICT_TOOLS=0` turns it off. Other providers are unchanged.
+
 ## 0.16.2 — thinking blocks never leak into answers
 
 - Inline thinking tags are matched loosely. `<think>`, `<Think>`, `< think >`, `&lt;think&gt;` and tags with invisible characters inside (zero-width space, BOM, word joiner…) all go to the notes card, including when a tag is split across stream chunks. Previously only the exact `<think>` was recognised, so a model that wrote a variant had its whole thinking block shown as the answer.

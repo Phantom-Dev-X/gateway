@@ -172,18 +172,38 @@ function notesCard(onToggle?: (collapsed: boolean) => void): HTMLElement {
   return card;
 }
 
-/** Render segments as bullet lines, with a thin divider between segments. */
+/**
+ * Render segments as bullet lines, with a thin divider between segments. Updates the card in
+ * place: existing lines only get their text/state changed and new lines are appended, so the
+ * text grows smoothly. Rebuilding the HTML every frame replayed every line's entrance animation,
+ * which made the card blink while streaming.
+ */
 function renderNoteLines(card: HTMLElement, segments: string[], done: boolean) {
   const body = $(".approach-body", card);
-  const parts: string[] = [];
+  const want: { sep: boolean; text: string; done: boolean }[] = [];
   const filled = segments.map((seg) => seg.split(/\n+/).map((l) => l.trim()).filter(Boolean)).filter((lines) => lines.length);
   filled.forEach((lines, si) => {
-    if (si) parts.push(`<div class="approach-sep"></div>`);
+    if (si) want.push({ sep: true, text: "", done: true });
     const lastSeg = si === filled.length - 1;
-    lines.forEach((l, i) => parts.push(`<div class="approach-line${done || !lastSeg || i < lines.length - 1 ? " done" : ""}">${esc(l)}</div>`));
+    lines.forEach((l, i) => want.push({ sep: false, text: l, done: done || !lastSeg || i < lines.length - 1 }));
   });
-  body.innerHTML = parts.join("");
-  body.scrollTop = body.scrollHeight;
+  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+  const kids = body.children;
+  want.forEach((w, i) => {
+    let node = kids[i] as HTMLElement | undefined;
+    const cls = w.sep ? "approach-sep" : "approach-line";
+    if (!node || !node.classList.contains(cls)) {
+      const fresh = el("div", cls);
+      if (node) body.replaceChild(fresh, node); else body.appendChild(fresh);
+      node = fresh;
+    }
+    if (!w.sep) {
+      if (node.textContent !== w.text) node.textContent = w.text;
+      node.classList.toggle("done", w.done);
+    }
+  });
+  while (kids.length > want.length) body.removeChild(body.lastChild!);
+  if (nearBottom || done) body.scrollTop = body.scrollHeight;
 }
 
 function joinSegments(segments: string[]) {
@@ -209,7 +229,7 @@ export function notesDelta(text: string) {
     notes.card.classList.remove("done");
     ($(".approach-state", notes.card) as HTMLElement).textContent = "Thinking…";
     setCollapsed(notes.card, notes.pinned === "closed");
-    if (conv().lastElementChild !== notes.card) append(notes.card);
+    if (conv().lastElementChild !== notes.card) { notes.card.classList.add("settled"); append(notes.card); }
   }
   notes.segments[notes.segments.length - 1] += text;
   if (notes.raf == null) {

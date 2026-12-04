@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { callOpenAICompat, applyCohereStrictTools } from '../src/router/adapters/openaiCompat.js';
+
+const cohere = { id: 'cohere', name: 'Cohere', baseUrl: 'https://api.cohere.ai/compatibility/v1/chat/completions', adapter: 'openai' };
+const tools = [
+  { type: 'function', function: { name: 'search_files', parameters: { type: 'object', properties: { query: { type: 'string' }, dir: { type: 'string' } }, required: ['query'] } } },
+  { type: 'function', function: { name: 'list_files', parameters: { type: 'object', properties: { dir: { type: 'string' } } } } }
+];
+const ok = () => new Response(JSON.stringify({ choices: [{ message: { content: 'hi' }, finish_reason: 'stop' }] }), { status: 200 });
+
+test('Cohere gets strict tool calls on tools with a required parameter; others stay as they are', async () => {
+  const real = globalThis.fetch; const sent = [];
+  globalThis.fetch = async (_url, init) => { sent.push(JSON.parse(init.body)); return ok(); };
+  try {
+    const r = await callOpenAICompat({ provider: cohere, apiKey: 'k', modelId: 'command-a-plus-05-2026', payload: { messages: [{ role: 'user', content: 'x' }], tools, tool_choice: 'auto' } });
+    assert.equal(r.ok, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].tools[0].function.strict, true);
+    assert.equal('strict' in sent[0].tools[1].function, false);
+    assert.equal(sent[0].tool_choice, undefined, 'Cohere still gets no tool_choice:auto');
+    assert.equal('strict' in tools[0].function, false, 'the caller\'s tool list is not mutated');
+  } finally { globalThis.fetch = real; }
+});
+
+test('if Cohere refuses strict tools, the request is resent without them and the model is remembered', async () => {
+  const real = globalThis.fetch; const sent = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body); sent.push(body);
+    return body.tools.some((t) => t.function.strict) ? new Response('{"message":"strict_tools is not supported for this model"}', { status: 400 }) : ok();
+  };
+  try {
+    const payload = { messages: [{ role: 'user', content: 'x' }], tools };
+    const r = await callOpenAICompat({ provider: cohere, apiKey: 'k', modelId: 'command-r-old', payload });
+    assert.equal(r.ok, true);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].tools.some((t) => 'strict' in t.function), false);
+    await callOpenAICompat({ provider: cohere, apiKey: 'k', modelId: 'command-r-old', payload });
+    assert.equal(sent.length, 3, 'remembered: no strict attempt the second time');
+  } finally { globalThis.fetch = real; }
+});
+
+test('strict is only for Cohere, needs a required parameter, and respects the 200-field limit', () => {
+  assert.equal(applyCohereStrictTools({ tools: structuredClone(tools) }, 'kilo', 'm'), false);
+  assert.equal(applyCohereStrictTools({ tools: [tools[1]] }, 'cohere', 'm'), false);
+  const big = { type: 'function', function: { name: 'big', parameters: { type: 'object', properties: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`f${i}`, { type: 'string' }])), required: ['f0'] } } };
+  assert.equal(applyCohereStrictTools({ tools: [big] }, 'cohere', 'm'), false);
+  assert.equal(applyCohereStrictTools({ messages: [] }, 'cohere', 'm'), false);
+});

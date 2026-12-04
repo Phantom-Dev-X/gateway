@@ -91,6 +91,46 @@ export function applyReasoningParams(body, providerId, modelId = '') {
 /** OpenAI-compatible providers known to accept stream_options.include_usage. */
 const STREAM_USAGE_PROVIDERS = new Set(['groq', 'openrouter', 'cerebras', 'kilo', 'gonkarouter', 'gonkabroker', 'ollama', 'alibaba', 'vercel']);
 
+/**
+ * Cohere strict tool calls: with `strict: true` on a tool, Cohere constrains generation so the
+ * model can only call tools that exist, with valid parameters. That removes the
+ * "all generated tool calls were hallucinated" failures at the source.
+ * Cohere's limits: each strict tool needs at least one required parameter, and at most 200 fields
+ * in total. Tools without a required parameter stay non-strict. Models that refuse it are
+ * remembered (until restart) and served without it.
+ */
+const COHERE_STRICT_MAX_FIELDS = 200;
+const cohereStrictUnsupported = new Set();
+
+function countSchemaFields(schema) {
+  let n = 0;
+  for (const value of Object.values(schema?.properties || {})) {
+    n++;
+    if (value?.properties) n += countSchemaFields(value);
+    if (value?.items?.properties) n += countSchemaFields(value.items);
+  }
+  return n;
+}
+
+export function applyCohereStrictTools(body, providerId, modelId) {
+  if (providerId !== 'cohere' || !Array.isArray(body.tools) || !body.tools.length) return false;
+  if (cohereStrictUnsupported.has(modelId) || process.env.COHERE_STRICT_TOOLS === '0') return false;
+  const eligible = body.tools.filter((t) => t?.type === 'function' && Array.isArray(t.function?.parameters?.required) && t.function.parameters.required.length);
+  if (!eligible.length) return false;
+  const fields = eligible.reduce((n, t) => n + countSchemaFields(t.function.parameters), 0);
+  if (fields > COHERE_STRICT_MAX_FIELDS) return false;
+  body.tools = body.tools.map((t) => (eligible.includes(t) ? { ...t, function: { ...t.function, strict: true } } : t));
+  return true;
+}
+
+function removeStrictTools(body) {
+  body.tools = (body.tools || []).map((t) => {
+    if (!t?.function || !('strict' in t.function)) return t;
+    const { strict, ...fn } = t.function;
+    return { ...t, function: fn };
+  });
+}
+
 export async function callOpenAICompat({
   provider,
   apiKey,
@@ -133,6 +173,9 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
     delete upstreamBody.tool_choice;
   }
 
+  // Cohere: strict tool calls (Cohere's own fix for "all generated tool calls were hallucinated").
+  const strictApplied = applyCohereStrictTools(upstreamBody, provider.id, modelId);
+
   // Groq free tiers have small TPM limits, so generic clients get compacted
   // prompts. Clients that manage their own prompt (gateway_preserve_prompt)
   // keep full tool descriptions: truncated descriptions are a major cause of
@@ -158,6 +201,23 @@ function getModelMaxOutputTokens(providerId, modelId = '') {
       body: JSON.stringify(upstreamBody),
       signal: controller.signal
     });
+
+    // Cohere refused strict tool calls: resend without them and stop asking for this model.
+    if (!res.ok && (res.status === 400 || res.status === 422) && strictApplied) {
+      const errorText = await res.text().catch(() => '');
+      if (/hallucinat/i.test(errorText)) {
+        return { ok: false, status: res.status, headers: res.headers, error: errorText };
+      }
+      cohereStrictUnsupported.add(modelId);
+      console.warn(`[COHERE] strict tool calls refused for ${modelId}; continuing without them: ${errorText.slice(0, 200)}`);
+      removeStrictTools(upstreamBody);
+      res = await fetch(resolvedBaseUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(upstreamBody),
+        signal: controller.signal
+      });
+    }
 
     // If the provider rejects the optional reasoning fields, retry once without them
     // rather than failing the whole request.

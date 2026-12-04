@@ -201,6 +201,8 @@ export type ToWebview =
   | { type: "permissions"; permissions: Permissions }
   | { type: "branch"; branch?: string }
   | { type: "toast"; text: string }
+  /** A lasting note in the chat (e.g. "retrying with the backup model"), recorded with the chat. */
+  | { type: "notice"; text: string; caption?: string }
   | { type: "busy"; busy: boolean }
   | { type: "chatStart" }
   | { type: "chatEnd"; error?: string; stopped?: boolean; resumable?: boolean }
