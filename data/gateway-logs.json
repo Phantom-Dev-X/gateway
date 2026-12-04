@@ -1,620 +1,5 @@
 [
   {
-    "timestamp": "2026-12-03T21:09:30.459Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "claude",
-    "group": "SONNET",
-    "provider": "Kilo Code",
-    "model": "Kilo main: ERNIE 5.5 Flash (free)",
-    "stream": true,
-    "messageCountIn": 31,
-    "messageCountOut": 31,
-    "durationMs": 12254
-  },
-  {
-    "timestamp": "2026-12-03T21:10:43.874Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "claude",
-    "group": "SONNET",
-    "provider": "Kilo Code",
-    "model": "Kilo main: ERNIE 5.5 Flash (free)",
-    "stream": true,
-    "messageCountIn": 34,
-    "messageCountOut": 34,
-    "durationMs": 46068
-  },
-  {
-    "timestamp": "2026-12-03T21:12:11.025Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "claude",
-    "group": "SONNET",
-    "provider": "Kilo Code",
-    "model": "Kilo main: ERNIE 5.5 Flash (free)",
-    "stream": true,
-    "messageCountIn": 37,
-    "messageCountOut": 37,
-    "durationMs": 46135
-  },
-  {
-    "timestamp": "2026-12-03T21:12:33.144Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "claude",
-    "group": "SONNET",
-    "provider": "Kilo Code",
-    "model": "Kilo main: ERNIE 5.5 Flash (free)",
-    "stream": true,
-    "messageCountIn": 40,
-    "messageCountOut": 40,
-    "durationMs": 16343
-  },
-  {
-    "timestamp": "2026-12-03T21:13:12.108Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "claude",
-    "group": "SONNET",
-    "provider": "Kilo Code",
-    "model": "Kilo main: ERNIE 5.5 Flash (free)",
-    "stream": true,
-    "messageCountIn": 43,
-    "messageCountOut": 43,
-    "durationMs": 31792
-  },
-  {
-    "timestamp": "2026-12-03T21:24:11.396Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 37121,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "keyLabel": "Kilo Code Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "keyLabel": "Cohere Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "keyLabel": "Cloudflare Workers AI Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "keyLabel": "Cloudflare Workers AI Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "keyLabel": "OpenRouter Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "keyLabel": "Kilo Code Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "keyLabel": "Cohere Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:24:13.514Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 80,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "keyLabel": "Kilo Code Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "keyLabel": "Cohere Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "keyLabel": "Cloudflare Workers AI Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "keyLabel": "OpenRouter Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:24:17.586Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 46,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "keyLabel": "OpenRouter Key",
-        "status": 503,
-        "failureScope": "endpoint",
-        "failureKind": "transient",
-        "contextOverflow": false,
-        "reason": "fetch failed"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:24:25.653Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 32,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:24:37.006Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 20,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:24:39.070Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 33,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:24:43.130Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 31,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:24:51.198Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": false,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "durationMs": 28,
-    "summaryMessage": "OPUS failed (Kilo main: Particle-1 (free): HTTP 503 · Cohere main: Command A+: HTTP 503 · Cloudflare GPT-OSS 120B: HTTP 503 · Cloudflare Llama 3.3 70B: HTTP 503 · OpenRouter Nemotron 3 Ultra 550B (:free): HTTP 503 · Kilo backup: Nemotron 3 Ultra (free): HTTP 503 · Cohere backup: Command A Reasoning: HTTP 503)",
-    "attempts": [
-      {
-        "model": "Kilo main: Particle-1 (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere main: Command A+",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare GPT-OSS 120B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cloudflare Llama 3.3 70B",
-        "provider": "Cloudflare Workers AI",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "OpenRouter Nemotron 3 Ultra 550B (:free)",
-        "provider": "OpenRouter",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Kilo backup: Nemotron 3 Ultra (free)",
-        "provider": "Kilo Code",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      },
-      {
-        "model": "Cohere backup: Command A Reasoning",
-        "provider": "Cohere",
-        "status": 503,
-        "reason": "Circuit breaker open after repeated upstream failures"
-      }
-    ]
-  },
-  {
-    "timestamp": "2026-12-03T21:32:00.018Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "Kilo Code",
-    "model": "Kilo main: Particle-1 (free)",
-    "stream": true,
-    "messageCountIn": 2,
-    "messageCountOut": 2,
-    "durationMs": 37290
-  },
-  {
-    "timestamp": "2026-12-03T21:33:03.872Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "Kilo Code",
-    "model": "Kilo main: Particle-1 (free)",
-    "stream": true,
-    "messageCountIn": 6,
-    "messageCountOut": 6,
-    "durationMs": 6856
-  },
-  {
-    "timestamp": "2026-12-03T21:33:21.240Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "Kilo Code",
-    "model": "Kilo main: Particle-1 (free)",
-    "stream": true,
-    "messageCountIn": 5,
-    "messageCountOut": 5,
-    "durationMs": 31500
-  },
-  {
-    "timestamp": "2026-12-03T21:33:34.227Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "Kilo Code",
-    "model": "Kilo main: Particle-1 (free)",
-    "stream": true,
-    "messageCountIn": 8,
-    "messageCountOut": 8,
-    "durationMs": 16105
-  },
-  {
-    "timestamp": "2026-12-03T21:34:07.321Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "Kilo Code",
-    "model": "Kilo main: Particle-1 (free)",
-    "stream": true,
-    "messageCountIn": 10,
-    "messageCountOut": 10,
-    "durationMs": 17896
-  },
-  {
-    "timestamp": "2026-12-03T21:34:36.070Z",
-    "endpoint": "/v1/chat/completions",
-    "ok": true,
-    "requestedModel": "OPUS",
-    "group": "OPUS",
-    "provider": "Kilo Code",
-    "model": "Kilo main: Particle-1 (free)",
-    "stream": true,
-    "messageCountIn": 7,
-    "messageCountOut": 7,
-    "durationMs": 88365
-  },
-  {
     "timestamp": "2026-12-03T21:35:16.117Z",
     "endpoint": "/v1/chat/completions",
     "ok": true,
@@ -1016,5 +401,252 @@
     "messageCountIn": 74,
     "messageCountOut": 74,
     "durationMs": 20038
+  },
+  {
+    "timestamp": "2026-12-04T13:20:33.268Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "HAIKU",
+    "group": "HAIKU",
+    "provider": "Google Gemini",
+    "model": "Gemini 3.5 Flash-Lite",
+    "stream": false,
+    "messageCountIn": 2,
+    "messageCountOut": 2,
+    "durationMs": 3953
+  },
+  {
+    "timestamp": "2026-12-04T13:21:19.915Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Kilo Code",
+    "model": "Kilo main: Particle-1 (free)",
+    "stream": true,
+    "messageCountIn": 2,
+    "messageCountOut": 2,
+    "durationMs": 44026
+  },
+  {
+    "timestamp": "2026-12-04T13:25:52.102Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Kilo Code",
+    "model": "Kilo main: Particle-1 (free)",
+    "stream": true,
+    "messageCountIn": 4,
+    "messageCountOut": 4,
+    "durationMs": 5028
+  },
+  {
+    "timestamp": "2026-12-04T13:26:30.809Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Kilo Code",
+    "model": "Kilo main: Particle-1 (free)",
+    "stream": true,
+    "messageCountIn": 6,
+    "messageCountOut": 6,
+    "durationMs": 6556
+  },
+  {
+    "timestamp": "2026-12-04T13:26:42.893Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Kilo Code",
+    "model": "Kilo main: Particle-1 (free)",
+    "stream": true,
+    "messageCountIn": 9,
+    "messageCountOut": 9,
+    "durationMs": 7369
+  },
+  {
+    "timestamp": "2026-12-04T13:28:08.910Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Kilo Code",
+    "model": "Kilo main: Particle-1 (free)",
+    "stream": true,
+    "messageCountIn": 12,
+    "messageCountOut": 12,
+    "durationMs": 85100
+  },
+  {
+    "timestamp": "2026-12-04T13:29:02.469Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 15,
+    "messageCountOut": 15,
+    "durationMs": 48315
+  },
+  {
+    "timestamp": "2026-12-04T13:29:04.105Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 17,
+    "messageCountOut": 17,
+    "durationMs": 432
+  },
+  {
+    "timestamp": "2026-12-04T13:29:05.640Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 19,
+    "messageCountOut": 19,
+    "durationMs": 443
+  },
+  {
+    "timestamp": "2026-12-04T13:29:08.815Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 21,
+    "messageCountOut": 21,
+    "durationMs": 457
+  },
+  {
+    "timestamp": "2026-12-04T13:29:11.588Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 23,
+    "messageCountOut": 23,
+    "durationMs": 433
+  },
+  {
+    "timestamp": "2026-12-04T13:29:13.427Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 25,
+    "messageCountOut": 25,
+    "durationMs": 558
+  },
+  {
+    "timestamp": "2026-12-04T13:29:16.811Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 27,
+    "messageCountOut": 27,
+    "durationMs": 475
+  },
+  {
+    "timestamp": "2026-12-04T13:29:20.786Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 29,
+    "messageCountOut": 29,
+    "durationMs": 501
+  },
+  {
+    "timestamp": "2026-12-04T13:29:27.467Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 31,
+    "messageCountOut": 31,
+    "durationMs": 365
+  },
+  {
+    "timestamp": "2026-12-04T13:29:31.088Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 33,
+    "messageCountOut": 33,
+    "durationMs": 405
+  },
+  {
+    "timestamp": "2026-12-04T13:29:34.723Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 35,
+    "messageCountOut": 35,
+    "durationMs": 518
+  },
+  {
+    "timestamp": "2026-12-04T13:29:45.167Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 37,
+    "messageCountOut": 37,
+    "durationMs": 472
+  },
+  {
+    "timestamp": "2026-12-04T13:29:55.408Z",
+    "endpoint": "/v1/chat/completions",
+    "ok": true,
+    "requestedModel": "OPUS",
+    "group": "OPUS",
+    "provider": "Cohere",
+    "model": "Cohere main: Command A+",
+    "stream": true,
+    "messageCountIn": 39,
+    "messageCountOut": 39,
+    "durationMs": 579
   }
 ]
