@@ -6,7 +6,7 @@ import { execFile } from "child_process";
 import { HistoryService } from "./history";
 import { CodeIndexService } from "./codeIndex";
 import { WorkspaceMapService } from "./workspaceMap";
-import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, markInterrupted, earlierInChat, requestRanges, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
+import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, markInterrupted, earlierInChat, DETAILED_SUMMARIES, requestRanges, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
 import { RequestSummaries } from "./summaries";
 import { setOutputDir } from "../tools/outputStore";
 import { addToChat, addToTurn, emptyTurnUsage, priceUsage } from "./usage";
@@ -333,6 +333,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const chat = this.chats.current();
     this.loop.normalizeHistory();
     try { await this.maybeArchive(chat); } catch (err) { console.error("Kairo archive:", err); }
+    this.backfillSummaries(chat.id);
     const turns = (chat.turns ||= []);
     const turn: TurnInfo = { id: randomUUID(), n: (turns.at(-1)?.n ?? chat.archivedTurns ?? 0) + 1, text: text.slice(0, 2000), kind, ts: Date.now(), histStart: this.absLen(chat), usage: emptyTurnUsage() };
     if (this.history) {
@@ -392,6 +393,23 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       const part = messages.slice(0, cut);
       for (const [a, b] of requestRanges(part).slice(-4)) void this.summaries.start(part.slice(a, b));
     } catch (err) { console.error("Kairo summaries:", err); }
+  }
+
+  /**
+   * The detailed tier (the newest archived requests) should have model summaries. Fill in any that
+   * are missing: the summary model failed earlier (rate limit, gateway off) or the part was archived
+   * by an older version. In the background, one call at a time.
+   */
+  private backfillSummaries(chatId: string) {
+    const archive = this.history?.archive;
+    if (!archive) return;
+    const missing = archive.forChat(chatId).filter((s) => !s.removed).slice(-DETAILED_SUMMARIES).filter((s) => !s.detail);
+    for (const seg of missing) {
+      void archive.messages(seg.id)
+        .then((msgs) => (msgs?.length ? this.summaries.start(msgs) : null))
+        .then((sum) => { if (sum && !archive.get(seg.id)?.detail) return archive.setSummary(seg.id, sum); })
+        .catch(() => {});
+    }
   }
 
   private async prune() {

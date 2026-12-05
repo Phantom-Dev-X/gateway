@@ -235,3 +235,19 @@ test('summaries: one call per request at a time, cached by content, wait gives u
   assert.equal(await failing.start(r1), null);
   assert.equal(failing.ready(r1), null);
 });
+
+test('compaction: a call id the provider reused gets "#n", and read_output finds exactly that result', () => {
+  const msgs = [{ role: 'user', content: 'go' }];
+  for (let i = 1; i <= 13; i++) {
+    const id = i <= 2 ? 'call_0' : `c${i}`; // the provider reused call_0 (e.g. across a Continue)
+    msgs.push({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: `f${i}.ts` }) } }] });
+    msgs.push({ role: 'tool', tool_call_id: id, content: `${'X'.repeat(900)} result ${i}` });
+  }
+  const sent = comp.compactOlderResults(msgs);
+  const notes = sent.filter((m) => m.role === 'tool' && m.content.startsWith('[Hidden')).map((m) => /id "([^"]+)"/.exec(m.content)[1]);
+  assert.deepEqual(notes, ['call_0#1', 'call_0#2', 'c3']);
+  assert.match(comp.findHiddenText(msgs, 'call_0#1'), /result 1$/);
+  assert.match(comp.findHiddenText(msgs, 'call_0#2'), /result 2$/);
+  assert.equal(comp.findHiddenText(msgs, 'call_0#3'), null);
+  assert.match(comp.findHiddenText(msgs, 'c3'), /result 3$/);
+});
