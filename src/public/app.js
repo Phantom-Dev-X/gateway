@@ -60,7 +60,8 @@ async function loadState() {
 }
 
 $('#mode-toggle-btn')?.addEventListener('click', async () => {
-  const next = state.mode === 'build' ? 'plan' : 'build';
+  const order = ['plan', 'build', 'teach'];
+  const next = order[(order.indexOf(state.mode) + 1) % order.length];
   await api('/api/mode', { method: 'POST', body: JSON.stringify({ mode: next }) });
   showToast(`Switched to ${next.toUpperCase()} mode`);
   await loadState();

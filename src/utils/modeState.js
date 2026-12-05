@@ -6,19 +6,22 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../../data');
 const MODE_PATH = path.join(DATA_DIR, 'mode.json');
+/** build changes code; plan and teach are read-only (teach explains instead of planning). */
+export const MODES = ['plan', 'build', 'teach'];
+const normalize = (mode) => (MODES.includes(mode) ? mode : 'plan');
 
 export function getMode() {
   try {
     if (!fs.existsSync(MODE_PATH)) return 'plan';
     const parsed = JSON.parse(fs.readFileSync(MODE_PATH, 'utf8'));
-    return parsed.mode === 'build' ? 'build' : 'plan';
+    return normalize(parsed.mode);
   } catch {
     return 'plan';
   }
 }
 
 export function setMode(mode) {
-  const normalized = mode === 'build' ? 'build' : 'plan';
+  const normalized = normalize(mode);
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }

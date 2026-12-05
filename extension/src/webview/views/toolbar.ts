@@ -5,11 +5,12 @@ import { toast } from "../core/toast";
 import { MODELS, modelLabel, GatewayModel } from "../../shared/models";
 import type { GatewayMode } from "../../shared/protocol";
 
-/** Build/Plan switch and model picker (in the composer). */
+/** Build/Plan/Teach switch and model picker (in the composer). */
 export function initToolbar() {
   $("#modelOptions").innerHTML = MODELS.map((m) => `<button class="modelopt" data-model="${m.id}"><span class="modelsigil">${esc(m.sigil)}</span><span><strong>${esc(m.label)}</strong><small>${esc(m.blurb)}</small></span><span class="tick"></span></button>`).join("");
   $("#buildMode").addEventListener("click", () => chooseMode("build"));
   $("#planMode").addEventListener("click", () => chooseMode("plan"));
+  $("#teachMode").addEventListener("click", () => chooseMode("teach"));
   const dd = $("#modelDropdown");
   $("#modelButton").addEventListener("click", (e) => { e.stopPropagation(); dd.classList.toggle("open"); $("#modelButton").setAttribute("aria-expanded", String(dd.classList.contains("open"))); });
   $$<HTMLButtonElement>(".modelopt").forEach((b) => b.addEventListener("click", () => {
@@ -29,16 +30,18 @@ function chooseMode(mode: GatewayMode) {
   if (state.mode === mode) return;
   renderMode(mode);
   send({ type: "setMode", mode });
-  toast(mode === "plan" ? "Plan mode selected — no files will be changed" : "Build mode selected");
+  toast(mode === "plan" ? "Plan mode selected — no files will be changed" : mode === "teach" ? "Teach mode selected — Kairo explains, nothing is changed" : "Build mode selected");
 }
 
 export function renderMode(mode: GatewayMode) {
   state.mode = mode;
   $("#buildMode").classList.toggle("active", mode === "build");
   $("#planMode").classList.toggle("active", mode === "plan");
+  $("#teachMode").classList.toggle("active", mode === "teach");
   $("#buildMode").title = "Build mode · edits and commands follow your permissions";
   $("#planMode").title = "Plan mode · read-only, no files will be changed";
-  if (!state.awaitingPlan) ($("#promptInput") as HTMLTextAreaElement).placeholder = mode === "plan" ? "Describe what you want Kairo to plan…" : "Ask Kairo to build, explain or debug…";
+  $("#teachMode").title = "Teach mode · Kairo explains code and concepts step by step, using your project; nothing is changed";
+  if (!state.awaitingPlan) ($("#promptInput") as HTMLTextAreaElement).placeholder = mode === "plan" ? "Describe what you want Kairo to plan…" : mode === "teach" ? "Ask Kairo to explain code, a concept or a change…" : "Ask Kairo to build, explain or debug…";
 }
 
 export function renderModel(model: GatewayModel) {

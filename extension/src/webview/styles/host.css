@@ -354,3 +354,9 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
 .lightbox-close { font-size: 16px; line-height: 1; }
 .lightbox-body { flex: 1; overflow: auto; border-radius: 8px; background: #0d1017; }
 .lightbox-body img { width: 100%; height: auto; display: block; }
+
+/* Three modes (Build / Plan / Teach): on very narrow panels drop the icons so the labels fit. */
+@media (max-width: 330px) {
+  body.kairo .composercontrols .modebtn svg { display: none; }
+  body.kairo .composercontrols .modebtn { padding: 0 6px; }
+}

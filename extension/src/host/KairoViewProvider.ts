@@ -17,6 +17,7 @@ import * as config from "./config";
 import { kairoHtml } from "./webviewHtml";
 import { activeEditorAttachment, fileAttachment } from "./attachments";
 import { resolveWorkspacePath } from "./paths";
+import { GATEWAY_MODES } from "../shared/protocol";
 import type { FromWebview, GatewayMode, PermissionKey, ToWebview } from "../shared/protocol";
 import { GatewayModel, isGatewayModel } from "../shared/models";
 
@@ -350,7 +351,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const snap = this.loop.conversationSnapshot();
     this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
     this.saveChats();
-    const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !this.loop.awaitingPlanDecision;
+    // Teach mode is a conversation, not a task: no "Task done?" after every explanation.
+    const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !this.loop.awaitingPlanDecision && this.mode !== "teach";
     this.post({ type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete: askComplete && !stopped, ...(turn.usage?.requests ? { usage: turn.usage } : {}) });
     this.postTurns();
     this.postChatList();
@@ -560,7 +562,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: "health", ok });
     if (!ok) return;
     const state = await this.gateway.getState();
-    if (state?.mode && state.mode !== this.mode) { this.mode = state.mode; this.post({ type: "state", mode: this.mode }); }
+    if (state?.mode && GATEWAY_MODES.includes(state.mode) && state.mode !== this.mode) { this.mode = state.mode; this.post({ type: "state", mode: this.mode }); }
   }
 
   /** Every host → webview message goes through here; a finished turn also saves the conversation. */
@@ -635,7 +637,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     switch (msg.type) {
       case "ready": {
         const state = await this.gateway.getState();
-        if (state?.mode) this.mode = state.mode;
+        if (state?.mode && GATEWAY_MODES.includes(state.mode)) this.mode = state.mode;
         this.postInit();
         if (this.map) { await this.map.ready; this.post({ type: "mapState", ...this.map.view() }); }
         this.sendChatState();
@@ -731,7 +733,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: "model", model: this.model });
         break;
       case "setMode": {
-        if (msg.mode !== "plan" && msg.mode !== "build") break;
+        if (!GATEWAY_MODES.includes(msg.mode)) break;
         this.mode = msg.mode;
         this.post({ type: "state", mode: this.mode });
         if (!(await this.gateway.setMode(msg.mode))) this.post({ type: "toast", text: "Could not sync the mode with the gateway" });

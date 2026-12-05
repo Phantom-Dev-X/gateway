@@ -84,7 +84,7 @@ export function setRouteChip(group?: string, label?: string) {
   routeLabel = group ? String(label || "").trim() : "";
 }
 
-function modeChip() { return routeChip || (state.mode === "plan" ? "PLAN MODE" : "BUILD"); }
+function modeChip() { return routeChip || (state.mode === "plan" ? "PLAN MODE" : state.mode === "teach" ? "TEACH" : "BUILD"); }
 
 export function assistantDelta(text: string) {
   hideThinking();

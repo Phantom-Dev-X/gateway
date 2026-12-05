@@ -6,7 +6,9 @@
 import type { GatewayModel } from "./models";
 export type { GatewayModel } from "./models";
 
-export type GatewayMode = "plan" | "build";
+/** build: changes code · plan: read-only, drafts plans · teach: read-only, explains so the user understands. */
+export type GatewayMode = "plan" | "build" | "teach";
+export const GATEWAY_MODES: readonly GatewayMode[] = ["build", "plan", "teach"];
 
 export interface GatewayState {
   mode: GatewayMode;

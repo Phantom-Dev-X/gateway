@@ -195,3 +195,27 @@ test('end-to-end route: client flags are stripped, prompt preserved, reasoning s
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('teach mode: read-only for other clients, with a teaching note; tag says TEACH', async () => {
+  const write = { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } };
+  const out = applySmartTokenSaver({ messages: [{ role: 'user', content: 'explain this' }], tools: [tool, write] }, { modeOverride: 'teach' });
+  assert.ok(!(out.tools || []).some((t) => t.function.name === 'write_file'), 'writes blocked in teach mode');
+  assert.match(out.messages[0].content, /TEACH MODE ACTIVE/);
+  assert.match(out.messages[0].content, /define each new term/);
+  const { formatModelTag } = await import('../src/router/tagger.js');
+  assert.match(formatModelTag('OPUS', 'X', 'teach'), /^\*\[TEACH \| OPUS -> X\]\*/);
+  const { MODES } = await import('../src/utils/modeState.js');
+  assert.deepEqual(MODES, ['plan', 'build', 'teach']);
+});
+
+test('/teach in a message switches the saved mode to teach; MCP set_mode accepts teach', async () => {
+  const fs = await import('node:fs');
+  const { getMode, setMode } = await import('../src/utils/modeState.js');
+  const before = getMode();
+  try {
+    applySmartTokenSaver({ messages: [{ role: 'user', content: '/teach what does useEffect do?' }], tools: [tool] }, {});
+    assert.equal(getMode(), 'teach');
+  } finally { setMode(before); }
+  const src = fs.readFileSync(new URL('../mcp/server.js', import.meta.url), 'utf8');
+  assert.match(src, /enum: \['plan', 'build', 'teach'\]/);
+});

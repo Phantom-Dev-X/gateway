@@ -297,11 +297,13 @@ export function applySmartTokenSaver(payload, options = {}) {
   const latestUserText = getLatestUserText(messages);
   const recentlyUsedTools = getRecentlyUsedToolNames(messages);
 
-  // Detect /build or /plan slash commands in the latest user message
+  // Detect /build, /plan or /teach slash commands in the latest user message
   if (!options.modeOverride && /(^|\s)\/build(\s|$)/i.test(latestUserText)) {
     setMode('build');
   } else if (!options.modeOverride && /(^|\s)\/plan(\s|$)/i.test(latestUserText)) {
     setMode('plan');
+  } else if (!options.modeOverride && /(^|\s)\/teach(\s|$)/i.test(latestUserText)) {
+    setMode('teach');
   }
   const activeMode = options.modeOverride || getMode();
   // Clients that build their own agent prompt (e.g. Studio Index Coder) opt out of
@@ -323,7 +325,7 @@ export function applySmartTokenSaver(payload, options = {}) {
       if (mode === 'always_strip') return false;
 
       // In Plan Mode, block write/edit/execute/artifact-creation tools so AI cannot modify files or waste tokens on build schemas
-      if (activeMode === 'plan' && (
+      if ((activeMode === 'plan' || activeMode === 'teach') && (
         name === 'Write' || name === 'Edit' ||
         name.endsWith('write_file') || name.endsWith('edit_file') ||
         name.endsWith('run_command') ||
@@ -366,7 +368,9 @@ export function applySmartTokenSaver(payload, options = {}) {
 
   // Inject compact Mode instruction + 1-line deferred tool catalog
   const hasSetMode = Array.isArray(payload.tools) && payload.tools.some((t) => (t?.function?.name || t?.name || '').endsWith('set_mode'));
-  const modeNote = activeMode === 'plan'
+  const modeNote = activeMode === 'teach'
+    ? '[TEACH MODE ACTIVE: The user wants to understand. Read the relevant code first, then teach: the big idea in plain words, define each new term, use their real code (path:line), explain both sides of any before/after, trace what happens step by step, answer the likely next question, and end with one short check question. For "how do we implement it", walk through the current code, each change and why, without editing anything. Do NOT edit files or run commands that change anything.]'
+    : activeMode === 'plan'
     ? '[PLAN MODE ACTIVE: Present a clear step-by-step plan and ask clarifying questions. Do NOT edit files or run commands until the user types /build.]'
     : `[BUILD MODE ACTIVE: Execute the approved plan step-by-step.${hasSetMode ? ' Once ALL steps are completely finished and verified, call set_mode("plan") to return to Plan Mode before any new task.' : ''}]`;
   const catalogNote = deferredNames.length > 0

@@ -141,11 +141,11 @@ const TOOLS = [
   },
   {
     name: 'set_mode',
-    description: 'Switch gateway mode between "plan" and "build". Call set_mode("plan") automatically once all steps of a build are finished.',
+    description: 'Switch gateway mode: "plan" (read-only planning), "build" (make changes) or "teach" (read-only; explain code and concepts step by step, define new terms, cover before and after, no edits). Call set_mode("plan") automatically once all steps of a build are finished.',
     inputSchema: {
       type: 'object',
       properties: {
-        mode: { type: 'string', enum: ['plan', 'build'], description: 'Target mode: "plan" or "build".' }
+        mode: { type: 'string', enum: ['plan', 'build', 'teach'], description: 'Target mode: "plan", "build" or "teach".' }
       },
       required: ['mode']
     }

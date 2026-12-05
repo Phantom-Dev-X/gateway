@@ -340,3 +340,32 @@ test('"Tell Kairo instead" on a terminal card: the command is not run, the instr
   assert.equal(agent.conversationSnapshot().messages.at(-1).content, 'ok', 'the model got its turn back');
   assert.ok(!res.failed, 'an instruction is not a failure');
 });
+
+test('teach mode: teaching prompt, read-only tools (inspection commands allowed), edits refused with a walkthrough hint', async () => {
+  const file = path.join(root, 'teach.ts'); fs.writeFileSync(file, 'export const t = 1;\n');
+  const requests = []; let n = 0;
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream(req) {
+    requests.push(req); n++;
+    if (n === 1) return { content: '', tool_calls: [
+      { id: 'e1', name: 'edit_file', arguments: JSON.stringify({ path: 'teach.ts', target: 'export const t = 1;', replacement: 'export const t = 2;' }) },
+      { id: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'rm teach.ts' }) },
+    ], finish_reason: 'tool_calls' };
+    return { content: 'Here is how it works…', tool_calls: [], finish_reason: 'stop' };
+  } };
+  const events = [];
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'teach', getRootName: () => 'proj', getPermissions: () => P({ autoTerminal: true }) });
+  const res = await agent.send('how does this work?', [], 'SONNET');
+  assert.equal(res.error, undefined);
+  const system = requests[0].messages[0].content;
+  for (const needle of ['exceptional teacher', '# Teaching method', 'explain BOTH sides', 'Define every new term', '# "How do we implement it?"', "switch to Build and say 'apply it'", '# Checking understanding', 'never ask more than one question', 'TEACH MODE (no changes)', '# Understanding the codebase']) {
+    assert.ok(system.includes(needle), `teach prompt missing: ${needle}`);
+  }
+  assert.doesNotMatch(system, /# Editing standards|# Verification and self-review|BUILD MODE|PLAN MODE|propose_plan \{/);
+  const names = requests[0].tools.map(t => t.function.name);
+  for (const blocked of ['edit_file', 'write_file', 'propose_plan', 'offer_plan_finalization', 'undo_changes']) assert.ok(!names.includes(blocked), `teach must not offer ${blocked}`);
+  for (const allowed of ['read_file', 'search_files', 'run_command', 'web_search']) assert.ok(names.includes(allowed), `teach should offer ${allowed}`);
+  const toolMsgs = requests[1].messages.filter(m => m.role === 'tool');
+  assert.match(toolMsgs.find(m => m.tool_call_id === 'e1').content, /Teach mode is read-only[\s\S]*apply it/);
+  assert.match(toolMsgs.find(m => m.tool_call_id === 'c1').content, /Teach mode: this command was not run/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'export const t = 1;\n', 'file untouched');
+});

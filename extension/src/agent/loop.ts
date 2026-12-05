@@ -663,7 +663,9 @@ export class AgentLoop {
       }),
     };
     // Only offer tools that can actually be used in this mode, so the model can't pick a blocked one.
-    const readOnlyTools = mode === "plan" || !!opts?.reviewOnly;
+    // Plan and Teach never change anything; both may run commands that only look at things.
+    const inspectOnly = (mode === "plan" || mode === "teach") && !opts?.reviewOnly;
+    const readOnlyTools = inspectOnly || !!opts?.reviewOnly;
     // Build mode outside a staged plan: research → propose_plan → (approval) → edit.
     const planFirst = mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet;
     /** Files of the accepted plan (resolved absolute paths); null until a plan that edits is accepted. */
@@ -684,7 +686,7 @@ export class AgentLoop {
     const toolsForTurn = TOOLS.filter((t) => {
       const n = t.function.name;
       // Plan mode may run commands that only look at things (checked per call below).
-      if (readOnlyTools && isMutating(n) && !(n === "run_command" && mode === "plan" && !opts?.reviewOnly)) return false;
+      if (readOnlyTools && isMutating(n) && !(n === "run_command" && inspectOnly)) return false;
       if (n === "offer_plan_finalization" && (mode !== "plan" || opts?.stage || opts?.reviewOnly)) return false;
       if (n === "propose_plan" && !planFirst) return false;
       if ((n === "inspect_image" || n === "save_image") && !hasImages) return false;
@@ -943,7 +945,7 @@ export class AgentLoop {
           let shownInCard = false;
           let toolOutput: string;
           let toolOk = true;
-          const planCheck: PlanCommandCheck | null = mode === "plan" && tc.name === "run_command" ? planCommandCheck(tc.arguments) : null;
+          const planCheck: PlanCommandCheck | null = inspectOnly && tc.name === "run_command" ? planCommandCheck(tc.arguments) : null;
           // grep / rg / ls / cat / find in the shell → answered with the matching Kairo tool call, not run.
           const redirect = tc.name === "run_command" ? (() => { try { return searchCommandRedirect(String(JSON.parse(tc.arguments || "{}").command ?? ""), { stage: !!opts?.stage }); } catch { return null; } })() : null;
           let userRejected = false;
@@ -987,10 +989,14 @@ export class AgentLoop {
             toolOk = false; toolOutput = "Workspace is not trusted; action blocked.";
           } else if (planCheck?.action === "block") {
             toolOk = false;
-            toolOutput = `Plan mode: this command was not run because it ${planCheck.reason}. Plan mode can run commands that only look at things (git status/log/diff/ls-files, tests, type checks, listings, versions). Put this command in the plan as a step instead.`;
-          } else if (mode === "plan" && isMutating(tc.name) && tc.name !== "run_command") {
+            toolOutput = mode === "teach"
+              ? `Teach mode: this command was not run because it ${planCheck.reason}. Teach mode can run commands that only look at things (git status/log/diff/ls-files, tests, type checks, listings, versions). Explain the command instead; the user can run it in Build mode.`
+              : `Plan mode: this command was not run because it ${planCheck.reason}. Plan mode can run commands that only look at things (git status/log/diff/ls-files, tests, type checks, listings, versions). Put this command in the plan as a step instead.`;
+          } else if (inspectOnly && isMutating(tc.name) && tc.name !== "run_command") {
             toolOk = false;
-            toolOutput = "Plan mode is read-only: edits and shell commands are blocked. Approve a plan or switch to Build mode first.";
+            toolOutput = mode === "teach"
+              ? "Teach mode is read-only: files are never changed. Show the change as a walkthrough (old code → new code → why) and tell the user to switch to Build and say \"apply it\" when ready."
+              : "Plan mode is read-only: edits and shell commands are blocked. Approve a plan or switch to Build mode first.";
           } else if (tc.name === "offer_plan_finalization") {
             const parsed = mode === "plan" && !opts?.stage ? parseDraft(tc.arguments) : { error: "Only offer finalization in Plan mode." };
             if (!parsed.draft) {
