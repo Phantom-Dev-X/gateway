@@ -20,6 +20,7 @@ import { recallMemory } from '../src/utils/memoryArchive.js';
 import { searchFileChunks } from '../src/utils/fileChunker.js';
 import { recallImage, recallImageNote, listImageNotes, imageInspectionStatus, findImages, inspectImage } from '../src/utils/imageArchive.js';
 import { setMode } from '../src/utils/modeState.js';
+import { shellFor, runCommandDescription } from './shell.js';
 
 const GATEWAY_URL = process.env.GATEWAY_URL || 'http://localhost:4000';
 const MAX_SINGLE_FILE_RECALL_CHARS = 1_000_000;
@@ -64,11 +65,11 @@ const TOOLS = [
   },
   {
     name: 'run_command',
-    description: 'Execute a Windows PowerShell command in a project directory (e.g. npm install, npm run build, git status). Set background=true for long-running dev servers like "npm run dev" (Vite) to capture the startup localhost URL without hanging.',
+    description: runCommandDescription(),
     inputSchema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'The PowerShell command to run (e.g. "npm install" or "npm run dev").' },
+        command: { type: 'string', description: 'The command to run (e.g. "npm install" or "npm run dev").' },
         cwd: { type: 'string', description: 'Absolute path to the working directory where the command should run.' },
         background: { type: 'boolean', description: 'Set true for dev servers (e.g. npm run dev / vite) that keep running.' },
         timeout_ms: { type: 'number', description: 'Timeout in milliseconds for foreground commands (default 120000).' }
@@ -157,8 +158,10 @@ const TOOL_TO_GROUP = {
 
 function runForegroundCommand(command, cwd, timeoutMs = 120000) {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-Command', command], {
+    const sh = shellFor(command);
+    const child = spawn(sh.file, sh.args, {
       cwd,
+      env: sh.env,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -210,8 +213,10 @@ function cleanTerminalOutput(raw = '') {
 
 function runBackgroundCommand(command, cwd) {
   return new Promise((resolve) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-Command', command], {
+    const sh = shellFor(command);
+    const child = spawn(sh.file, sh.args, {
       cwd,
+      env: sh.env,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });

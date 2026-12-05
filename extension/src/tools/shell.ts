@@ -90,10 +90,13 @@ function windowsGitBash(workspaceRoot: string): string | null {
 }
 
 /** The program that runs run_command, and its arguments. */
-export function shellFor(command: string, workspaceRoot: string): { file: string; args: string[]; kind: "gitbash" | "cmd" | "bash" } {
+export function shellFor(command: string, workspaceRoot: string): { file: string; args: string[]; kind: "gitbash" | "cmd" | "bash"; verbatim?: boolean } {
   if (process.platform !== "win32") return { file: "/bin/bash", args: ["-c", command], kind: "bash" };
   const bash = windowsGitBash(workspaceRoot);
-  return bash ? { file: bash, args: ["-c", command], kind: "gitbash" } : { file: "cmd.exe", args: ["/d", "/s", "/c", command], kind: "cmd" };
+  if (bash) return { file: bash, args: ["-c", command], kind: "gitbash" };
+  // cmd.exe does not understand the \" escaping Node adds around arguments: `findstr /V "a b"` arrived as
+  // findstr /V \"a b\" ("FINDSTR: Cannot open b"). Pass the line verbatim; /s strips the outer quotes.
+  return { file: "cmd.exe", args: ["/d", "/s", "/c", `"${command}"`], kind: "cmd", verbatim: true };
 }
 
 /** How the prompt describes the run_command shell to the model. */
@@ -118,8 +121,11 @@ export function runShell(
     const shell = shellFor(command, opts.cwd);
     const child = spawn(shell.file, shell.args, {
       cwd: opts.cwd,
+      windowsVerbatimArguments: !!shell.verbatim,
       // CHERE_INVOKING keeps Git Bash in the workspace folder instead of switching to the home folder.
-      env: { ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1", ...(shell.kind === "gitbash" ? { CHERE_INVOKING: "1" } : {}) },
+      // MSYS_NO_PATHCONV leaves Windows-style switches alone (findstr /V, taskkill /F, dir /s) instead of
+      // rewriting them as paths (V:/, F:/).
+      env: { ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1", ...(shell.kind === "gitbash" ? { CHERE_INVOKING: "1", MSYS_NO_PATHCONV: "1" } : {}) },
       windowsHide: true,
     });
     let tail = "";
