@@ -129,7 +129,7 @@ test('existing groups replace the Kilo alias and add only the chosen main and ba
     }
     assert.equal(groups.OPUS.some((model) => model.modelId === 'kilo-code'), false);
     const saved = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8'));
-    assert.equal(saved.schemaVersion, 5);
+    assert.equal(saved.schemaVersion, 6);
     for (const group of ['OPUS', 'SONNET', 'HAIKU']) {
       assert.equal(groups[group].filter((model) => model.providerId === 'nvidia').length, 2);
     }
@@ -218,7 +218,7 @@ test('schema v2 configs gain the direct NVIDIA Build pairs once, keeping the use
     assert.equal(groups.SONNET.filter((m) => m.providerId === 'nvidia').length, 2);
     assert.deepEqual(groups.HAIKU.filter((m) => m.providerId === 'nvidia').map((m) => m.id), ['own-nv', 'haiku-nvidia-backup'], 'an existing model is not duplicated');
     const saved = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8'));
-    assert.equal(saved.schemaVersion, 5);
+    assert.equal(saved.schemaVersion, 6);
     assert.equal(saved.keys[0].apiKey, 'nvapi-mock');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -252,7 +252,7 @@ test('schema v3 configs gain the Gonka pairs (Router: main+backup per group; Bro
     assert.equal(detectProviderByPrefix('gnk-prx-abc123'), 'gonkabroker');
     assert.equal(detectProviderByPrefix('gnk-prx_abc123'), 'gonkabroker');
     assert.equal(detectProviderByPrefix('sk-abc123'), null, 'plain sk- keys are not guessed');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8')).schemaVersion, 5);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8')).schemaVersion, 6);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -305,7 +305,30 @@ test('schema v4 configs gain Ollama Cloud, Alibaba Model Studio and Vercel AI Ga
       assert.equal(ids(g, 'vercel').length, 2);
       assert.equal(ids(g, 'gonkarouter').length, 0, 'older backfills are not repeated');
     }
-    assert.ok(groups.OPUS.every((m) => /-(main|backup)$/.test(m.id)));
+    assert.ok(groups.OPUS.filter((m) => m.providerId !== 'groq').every((m) => /-(main|backup)$/.test(m.id)));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('schema v5 configs gain the Groq plan stage workers in every group, keeping an existing Groq entry first', async () => {
+  const temp = fs.mkdtempSync(path.resolve('.test-config-v6-'));
+  try {
+    fs.cpSync(path.resolve('src'), path.join(temp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+    fs.mkdirSync(path.join(temp, 'data'));
+    const mine = { id: 'mine', providerId: 'gemini', modelId: 'my-model', displayName: 'Mine', enabled: true };
+    const oldGroq = { id: 'sonnet-2', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq Qwen 3.8 27B', enabled: true };
+    fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({ schemaVersion: 5, keys: [], customProviders: [], groups: { OPUS: [mine], SONNET: [oldGroq, mine], HAIKU: [] } }));
+    const { getGroups } = await import(pathToFileURL(path.join(temp, 'src/config/store.js')).href);
+    const groups = getGroups();
+    const groq = (g) => groups[g].filter((m) => m.providerId === 'groq').map((m) => m.modelId);
+    assert.deepEqual(groq('OPUS'), ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']);
+    assert.deepEqual(groq('SONNET'), ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    assert.deepEqual(groq('HAIKU'), ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b']);
+    assert.deepEqual(groups.OPUS[0], mine);
+    assert.equal(groups.OPUS.filter((m) => m.providerId === 'ollama').length, 0, 'older backfills are not repeated');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8')).schemaVersion, 6);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

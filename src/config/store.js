@@ -8,9 +8,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../../data');
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
-const CONFIG_VERSION = 5;
+const CONFIG_VERSION = 6;
 /** Providers whose default main/backup pairs each schema version backfills into existing groups. */
-const BACKFILL_BY_VERSION = { 2: ['kilo', 'cohere'], 3: ['nvidia'], 4: ['gonkarouter', 'gonkabroker'], 5: ['ollama', 'alibaba', 'vercel'] };
+const BACKFILL_BY_VERSION = { 2: ['kilo', 'cohere'], 3: ['nvidia'], 4: ['gonkarouter', 'gonkabroker'], 5: ['ollama', 'alibaba', 'vercel'], 6: ['groq'] };
 
 const DEFAULT_COOLDOWN_MS = 60 * 1000;
 const roundRobinCursor = new Map();

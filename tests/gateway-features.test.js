@@ -96,7 +96,7 @@ test('identifiers matching object prototype keys are indexed safely', () => {
   assert.notEqual(file.fileId, second.fileId);
 });
 
-test('approved stage requests use the assigned Groq model and build mode, without forwarding internal flag', async () => {
+test('approved stage requests use the Groq stage worker and build mode, without forwarding internal flag', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const { pathToFileURL } = await import('node:url');
@@ -110,8 +110,9 @@ test('approved stage requests use the assigned Groq model and build mode, withou
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'mode.json'), JSON.stringify({ mode: 'plan' }));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      schemaVersion: 6,
       keys: [{ id: 'test-key', providerId: 'groq', apiKey: 'fake-test-key', enabled: true, status: 'Active', label: 'test' }],
-      groups: { OPUS: [], SONNET: [], HAIKU: [{ providerId:'groq', modelId:'ordinary-groq', displayName:'Groq', enabled:true }] }, customProviders: []
+      groups: { OPUS: [], SONNET: [], HAIKU: [{ providerId:'groq', modelId:'openai/gpt-oss-20b', displayName:'Groq worker: GPT-OSS 20B', enabled:true }] }, customProviders: []
     }));
     const seen = [];
     globalThis.fetch = async (url, options) => {
@@ -147,7 +148,7 @@ test('approved stage requests use the assigned Groq model and build mode, withou
       body: JSON.stringify({ model: 'SONNET', gateway_plan_stage: true, messages: [{ role: 'user', content: 'stage' }] })
     });
     assert.equal(failed.status, 503);
-    assert.equal(failures, 1, 'no silent fallback to a different provider');
+    assert.equal(failures, 1, 'a rate-limited Groq key is not retried and the empty SONNET group has no main models');
   } finally {
     globalThis.fetch = realFetch;
     if (server) await new Promise(resolve => server.close(resolve));

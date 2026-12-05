@@ -14,13 +14,14 @@ test('context preflight skips an undersized model and routes to the next fitting
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      schemaVersion: 6,
       keys: [
         { id: 'groq-test', providerId: 'groq', apiKey: 'mock-groq-key', enabled: true, status: 'Active' },
         { id: 'gemini-test', providerId: 'gemini', apiKey: 'mock-gemini-key', enabled: true, status: 'Active' }
       ],
       groups: {
         OPUS: [],
-        SONNET: [{ id: 'gemini-large', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini Large', enabled: true }],
+        SONNET: [{ id: 'w', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker', enabled: true }, { id: 'gemini-large', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini Large', enabled: true }],
         HAIKU: []
       },
       customProviders: []
@@ -81,7 +82,7 @@ test('endpoint auth failure skips one key while the same model continues on a ba
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 5,
+      schemaVersion: 6,
       keys: [
         { id: 'groq-1', providerId: 'groq', apiKey: 'mock-groq-1', enabled: true, status: 'Active' },
         { id: 'groq-2', providerId: 'groq', apiKey: 'mock-groq-2', enabled: true, status: 'Active' },
@@ -90,7 +91,7 @@ test('endpoint auth failure skips one key while the same model continues on a ba
       customProviders: [],
       groups: {
         OPUS: [],
-        SONNET: [{ id: 'gemini-large', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini Large', enabled: true }],
+        SONNET: [{ id: 'groq-worker', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker: Qwen', enabled: true }, { id: 'gemini-large', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini Large', enabled: true }],
         HAIKU: []
       }
     }));
@@ -170,14 +171,14 @@ test('a rejected request (400) moves on to the next model without retrying other
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 5,
+      schemaVersion: 6,
       keys: [
         { id: 'groq-invalid-1', providerId: 'groq', apiKey: 'mock-groq-1', enabled: true, status: 'Active' },
         { id: 'groq-invalid-2', providerId: 'groq', apiKey: 'mock-groq-2', enabled: true, status: 'Active' },
         { id: 'gemini-valid', providerId: 'gemini', apiKey: 'mock-gemini', enabled: true, status: 'Active' }
       ],
       customProviders: [],
-      groups: { OPUS: [], SONNET: [{ id: 'gemini', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini', enabled: true }], HAIKU: [] }
+      groups: { OPUS: [], SONNET: [{ id: 'groq-worker', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker: Qwen', enabled: true }, { id: 'gemini', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini', enabled: true }], HAIKU: [] }
     }));
     globalThis.fetch = async (url) => {
       const address = String(url);
@@ -226,7 +227,7 @@ test('when every model rejects the request it is reported as 400; common errors 
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 5,
+      schemaVersion: 6,
       keys: [{ id: 'or-1', providerId: 'openrouter', apiKey: 'mock-or', enabled: true, status: 'Active' }],
       customProviders: [],
       groups: {
@@ -287,7 +288,7 @@ test('model-wide failure is skipped for the rest of a turn and last successful m
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 5,
+      schemaVersion: 6,
       keys: [
         { id: 'groq-key-1', providerId: 'groq', apiKey: 'mock-groq-key-1', enabled: true, status: 'Active' },
         { id: 'groq-key-2', providerId: 'groq', apiKey: 'mock-groq-key-2', enabled: true, status: 'Active' },
@@ -295,7 +296,7 @@ test('model-wide failure is skipped for the rest of a turn and last successful m
       ],
       groups: {
         OPUS: [],
-        SONNET: [{ id: 'gemini-fallback', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini Large', enabled: true }],
+        SONNET: [{ id: 'groq-worker', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker: Qwen', enabled: true }, { id: 'gemini-fallback', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini Large', enabled: true }],
         HAIKU: []
       },
       customProviders: []
@@ -381,13 +382,13 @@ test('provider circuit breaker opens only after repeated transient failures acro
     fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
     fs.mkdirSync(path.join(temp, 'data'));
     fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
-      schemaVersion: 5,
+      schemaVersion: 6,
       keys: [
         { id: 'groq-circuit', providerId: 'groq', apiKey: 'mock-groq', enabled: true, status: 'Active' },
         { id: 'gemini-circuit', providerId: 'gemini', apiKey: 'mock-gemini', enabled: true, status: 'Active' }
       ],
       customProviders: [],
-      groups: { OPUS: [], SONNET: [{ id: 'gemini-backup', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini', enabled: true }], HAIKU: [] }
+      groups: { OPUS: [], SONNET: [{ id: 'groq-worker', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker: Qwen', enabled: true }, { id: 'gemini-backup', providerId: 'gemini', modelId: 'large-model', displayName: 'Gemini', enabled: true }], HAIKU: [] }
     }));
     globalThis.fetch = async (url) => {
       const address = String(url);
@@ -418,6 +419,64 @@ test('provider circuit breaker opens only after repeated transient failures acro
     }
     assert.equal(groqCalls, 3, 'the fourth turn is blocked by the opened provider circuit');
     assert.equal(geminiCalls, 4, 'each turn falls through to the next eligible model');
+  } finally {
+    globalThis.fetch = originalFetch;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('stage candidates: all Groq workers (stage group first, each once), then only the stage group\'s main models', async () => {
+  const { buildStagePlanCandidates } = await import('../src/router/failover.js');
+  const g = (id, providerId, modelId, enabled = true) => ({ id, providerId, modelId, displayName: id, enabled });
+  const groups = {
+    OPUS: [g('o-main', 'gemini', 'pro'), g('o-w1', 'groq', 'openai/gpt-oss-120b'), g('o-w2', 'groq', 'qwen/qwen3.8-27b')],
+    SONNET: [g('s-main', 'cohere', 'command'), g('s-w1', 'groq', 'qwen/qwen3.8-27b'), g('s-w2', 'groq', 'custom-groq-model')],
+    HAIKU: [g('h-main', 'gemini', 'lite'), g('h-off', 'gemini', 'off', false), g('h-w1', 'groq', 'openai/gpt-oss-20b'), g('h-w2', 'groq', 'disabled-worker', false)]
+  };
+  const order = (group) => buildStagePlanCandidates(group, groups).map((m) => m.id);
+  assert.deepEqual(order('HAIKU'), ['h-w1', 's-w1', 's-w2', 'o-w1', 'h-main']);
+  assert.deepEqual(order('SONNET'), ['s-w1', 's-w2', 'o-w1', 'h-w1', 's-main']);
+  assert.deepEqual(order('OPUS'), ['o-w1', 'o-w2', 's-w2', 'h-w1', 'o-main']);
+  assert.ok(buildStagePlanCandidates('OPUS', groups).filter((m) => m.providerId === 'groq').every((m) => m._worker));
+});
+
+test('each plan stage starts from its own group\'s first worker, not the worker that answered the previous stage', async () => {
+  const temp = fs.mkdtempSync(path.resolve('.test-stage-sticky-'));
+  const originalFetch = globalThis.fetch;
+  const models = [];
+  try {
+    fs.cpSync(path.resolve('src'), path.join(temp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+    fs.mkdirSync(path.join(temp, 'data'));
+    const w = (id, modelId) => ({ id, providerId: 'groq', modelId, displayName: modelId, enabled: true });
+    fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      schemaVersion: 6,
+      keys: [{ id: 'groq-1', providerId: 'groq', apiKey: 'mock-groq', enabled: true, status: 'Active' }],
+      customProviders: [],
+      groups: {
+        OPUS: [w('o1', 'openai/gpt-oss-120b'), w('o2', 'openai/gpt-oss-20b')],
+        SONNET: [],
+        HAIKU: [w('h1', 'openai/gpt-oss-20b'), w('h2', 'openai/gpt-oss-120b')]
+      }
+    }));
+    globalThis.fetch = async (url, options) => {
+      const address = String(url);
+      if (address.endsWith('/models')) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      const model = JSON.parse(options.body).model;
+      models.push(model);
+      return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }), { status: 200 });
+    };
+    const { executeGroupChat } = await import(pathToFileURL(path.join(temp, 'src/router/failover.js')).href);
+    const turnId = '55555555-5555-4555-8555-555555555555';
+    const run = (group, stageNumber) => executeGroupChat({ requestedModel: group, stagePlan: true, turnId, options: { stageNumber }, payload: { messages: [{ role: 'user', content: 'stage' }] } });
+
+    // Stage 1 (HAIKU): its first worker answers.
+    assert.equal((await run('HAIKU', 1)).candidate.modelId, 'openai/gpt-oss-20b');
+    // Stage 2 (OPUS) starts on OPUS's first worker, not the 20B that answered stage 1.
+    assert.equal((await run('OPUS', 2)).candidate.modelId, 'openai/gpt-oss-120b');
+    // Stage 3 (HAIKU) starts on 20B again.
+    assert.equal((await run('HAIKU', 3)).candidate.modelId, 'openai/gpt-oss-20b');
+    assert.deepEqual(models, ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
   } finally {
     globalThis.fetch = originalFetch;
     fs.rmSync(temp, { recursive: true, force: true });

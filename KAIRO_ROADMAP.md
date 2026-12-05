@@ -270,7 +270,13 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
-## 0.16.9 — precise plans for fast executors; plan choice is required
+## 0.16.10 — Groq workers do the stages, main models are the brain
+- Plan stages go to the Groq "stage workers" first: the stage group's workers in order, then the other groups' workers (each model once, on every Groq key). Only if every worker fails do the stage group's main models take over; then the stage pauses as before (Try again / Keep discussing).
+- Each stage starts from its own group's first worker (Kairo sends `gateway_stage_number`); tool rounds within a stage stay on the worker that answered.
+- Gateway dashboard: each group lists "Plan stage workers (Groq)" separately from its chat models, with ↑/↓ and On/Off. Defaults: Optus GPT-OSS 120B → Qwen 3.8 27B → GPT-OSS 20B; Sonnet Qwen 3.8 27B → GPT-OSS 120B → GPT-OSS 20B; Haiku GPT-OSS 20B → Qwen 3.8 27B → GPT-OSS 120B (config schema v6 adds them). `GET /api/stage-workers` returns the order.
+- Finalize picks each stage's group by how demanding the stage is (Haiku small and simple, Sonnet medium, Optus large, wide or delicate) and breaks the work into stages where it divides naturally.
+- Approval screen: under each stage, the Groq worker order and how many main models take over; it updates when you change the group. Workers without a key are hidden; if none has a key it says so. The execution view shows which model did each stage.
+
 - Finalize writes each stage as exact operations that say where and what: UPDATE path / FIND (verbatim current code) / REPLACE WITH, INSERT path / AFTER or BEFORE / ADD, DELETE path / FIND, CREATE path / CONTENT, DELETE FILE, RENAME old TO new, RUN command (expected result). Real code in every step, no invented FIND text; operations ordered so later FINDs still match.
 - Plan mode reads the exact code it will change, so the plan can quote it.
 - Stage executor: short dedicated system prompt (about 1.7K characters instead of the 12K agent prompt), toolset limited to edit_file, write_file, find_edit_match, run_command, read_file (stage files only, fallback when a FIND no longer matches), recall_memory, save_image. Reminder: no long reasoning, apply the next operation.

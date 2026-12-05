@@ -23,7 +23,7 @@ import {
   updateGroup,
   updateKey
 } from '../config/store.js';
-import { completeTurnState, testProviderKey, testProviderModelRequest } from '../router/failover.js';
+import { buildStagePlanCandidates, completeTurnState, testProviderKey, testProviderModelRequest } from '../router/failover.js';
 import { getProviderModels } from '../router/modelLimits.js';
 import { readDebugLog, readGatewayLogs } from '../utils/debugLog.js';
 import { listCaptures, readCapture } from '../utils/requestCapture.js';
@@ -523,6 +523,27 @@ router.post('/groups/:groupName/models', (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+// Who carries out a plan stage of each group, in order: Groq workers, then that group's main
+// models as the last resort. Shown on Kairo's plan approval screen. No keys are returned.
+router.get('/stage-workers', (_req, res) => {
+  const groups = getGroups();
+  const providers = getAllProviders();
+  const keyed = new Set(listKeys().filter((k) => k.enabled !== false && k.status !== 'Invalid').map((k) => k.providerId));
+  const out = {};
+  for (const group of ['OPUS', 'SONNET', 'HAIKU']) {
+    const chain = buildStagePlanCandidates(group, groups).map((m) => ({
+      displayName: m.displayName || m.modelId,
+      provider: providers[m.providerId]?.name || m.providerId,
+      modelId: m.modelId,
+      worker: Boolean(m._worker),
+      fromGroup: m._group,
+      ready: keyed.has(m.providerId)
+    }));
+    out[group] = { workers: chain.filter((m) => m.worker), mains: chain.filter((m) => !m.worker) };
+  }
+  res.json(out);
 });
 
 router.post('/groups/reset', (_req, res) => {

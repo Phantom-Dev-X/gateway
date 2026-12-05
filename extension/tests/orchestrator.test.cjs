@@ -495,3 +495,23 @@ test('stage pauses immediately on non-recoverable mutating tool failure', async 
   const paused = events.filter(e => e.type === 'stageProgress' && e.phase === 'paused').at(-1);
   assert.match(paused.detail, /Stage paused after edit_file failed or was rejected/);
 });
+test('stage requests carry their stage number, the worker that did each stage is reported, and the review is not a stage', async () => {
+  const { agent, gateway, events } = setup('normal');
+  const chat = gateway.chatStream.bind(gateway);
+  gateway.chatStream = async (body, delta, ...rest) => ({ ...(await chat(body, delta, ...rest)), modelName: body.gateway_plan_stage ? 'Groq / openai/gpt-oss-20b' : 'Gemini / pro' });
+  await agent.executePlan('OPUS');
+  assert.equal(gateway.finished, true);
+  const chats = gateway.calls.filter(x => x.chat).map(x => x.chat);
+  assert.ok(chats.filter(c => c.gateway_plan_stage).every(c => c.gateway_stage_number === 1));
+  assert.equal(chats.at(-1).gateway_stage_number, undefined);
+  assert.equal(events.find(e => e.type === 'stageProgress' && e.phase === 'completed').model, 'Groq / openai/gpt-oss-20b');
+});
+test('the stage review screen also gets the gateway\'s worker order when available', async () => {
+  const { agent, gateway, events } = setup('normal');
+  const workers = { HAIKU: { workers: [{ displayName: 'Groq worker: GPT-OSS 20B', provider: 'Groq', modelId: 'openai/gpt-oss-20b', worker: true, ready: true }], mains: [] } };
+  gateway.stageWorkers = async () => workers;
+  agent.postPlanReady(JSON.parse(agent.finalizedPlan));
+  await new Promise(r => setTimeout(r, 0));
+  assert.ok(events.some(e => e.type === 'planReady'));
+  assert.deepEqual(events.find(e => e.type === 'stageWorkers').workers, workers);
+});

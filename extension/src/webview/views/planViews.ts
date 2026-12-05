@@ -7,12 +7,33 @@ import { toast } from "../core/toast";
 import { showView } from "../core/views";
 import { append } from "../chat/conversation";
 import { MODELS, modelLabel, GatewayModel } from "../../shared/models";
-import type { StagePhase, StagePlan } from "../../shared/protocol";
+import type { StagePhase, StagePlan, StageWorkers, StageWorker } from "../../shared/protocol";
 
 /* =============== Stage review: one model per stage, then Approve Plan =============== */
 
 let paused = false;
 let resumeTimer: ReturnType<typeof setInterval> | undefined;
+/** From the gateway: per group, the Groq workers tried first and the main models that take over. */
+let workers: StageWorkers | null = null;
+
+export function setStageWorkers(w: StageWorkers) {
+  workers = w;
+  if (state.plan && $$(".assign-card").length) updateSummary();
+}
+
+const shortName = (m: StageWorker) => m.displayName.replace(/^Groq worker:\s*/i, "").replace(/^Groq\s+/i, "");
+
+/** "Groq: GPT-OSS 20B → Qwen 3.8 27B → GPT-OSS 120B · then 12 Haiku main models" for one stage. */
+function chainHtml(group: GatewayModel): string {
+  const g = workers?.[group];
+  if (!g) return "";
+  const ready = g.workers.filter((m) => m.ready);
+  const mains = g.mains.filter((m) => m.ready).length;
+  const label = modelLabel(group);
+  const mainText = mains ? `then ${mains} ${esc(label)} main model${mains === 1 ? "" : "s"} if every worker fails` : `no ${esc(label)} main model has a key`;
+  if (!ready.length) return `<span class="chain-warn">No Groq worker has a key</span> · ${mains ? `${mains} ${esc(label)} main model${mains === 1 ? "" : "s"} will do this stage` : mainText}`;
+  return `<span class="chain-lead">Groq:</span> ${ready.map((m) => esc(shortName(m))).join(" → ")} · ${mainText}`;
+}
 
 export function initPlanViews() {
   $("#approvePlanBtn").addEventListener("click", approvePlan);
@@ -27,7 +48,11 @@ function stageModels(): GatewayModel[] {
 function updateSummary() {
   const models = stageModels();
   $("#stageFooter").innerHTML = `${models.length} stage${models.length === 1 ? "" : "s"} configured<br><span>${esc(models.map((m) => modelLabel(m).toUpperCase()).join(" → "))}</span>`;
-  $$(".assign-card").forEach((card, i) => { ($(".assign-name small", card) as HTMLElement).textContent = `Assigned to ${modelLabel(models[i]).toUpperCase()}`; });
+  $$(".assign-card").forEach((card, i) => {
+    ($(".assign-name small", card) as HTMLElement).textContent = `Group ${modelLabel(models[i]).toUpperCase()}`;
+    const chain = $(".assign-chain", card) as HTMLElement | null;
+    if (chain) { chain.innerHTML = chainHtml(models[i]); chain.hidden = !chain.innerHTML; }
+  });
 }
 
 /** Finalized plan → stage review view (and a chat card that reopens it). */
@@ -37,10 +62,10 @@ export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore
   paused = isPaused;
   const opts = (sel: GatewayModel) => MODELS.map((m) => `<option value="${m.id}"${m.id === sel ? " selected" : ""}>${esc(m.label.toUpperCase())}</option>`).join("");
   $("#stageBody").innerHTML =
-    `<div class="step-banner">${ICON.shield}<div><strong>${isPaused ? "Plan paused" : "Plan finalized for model assignment"}</strong><p>${isPaused ? "Resuming first undoes the tracked partial edits of the interrupted stage, then retries it from the beginning." : "The draft is now split into execution stages. Choose which model should handle each stage. Nothing has started yet."}</p></div></div>` +
+    `<div class="step-banner">${ICON.shield}<div><strong>${isPaused ? "Plan paused" : "Plan finalized for model assignment"}</strong><p>${isPaused ? "Resuming first undoes the tracked partial edits of the interrupted stage, then retries it from the beginning." : "The draft is now split into stages. Each stage has a group by how big and delicate it is: Groq workers carry it out in the order shown, and if they all fail that group's main models take over. Change a group if you like. Nothing has started yet."}</p></div></div>` +
     `<div class="stagehead"><strong>${esc(plan.title)}</strong><span>Run sequentially · ${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}</span></div>` +
-    plan.stages.map((s, i) => `<div class="assign-card"><div class="assign-top"><span class="assign-num">${pad2(i + 1)}</span><div class="assign-name"><strong>${esc(s.title)}</strong><small></small></div></div><p>${linkText(s.summary || s.prompt.slice(0, 280))}</p><div class="assign-files">${s.files.map(linkText).join(" · ")}</div><div class="assign-bottom"><label for="stageModel${i}">Assigned model</label><select class="stage-select" id="stageModel${i}">${opts(s.group)}</select></div></div>`).join("") +
-    `<p class="model-note">Each stage can use a different model. Stage order is preserved, and later stages start only after the previous stage completes.</p>` +
+    plan.stages.map((s, i) => `<div class="assign-card"><div class="assign-top"><span class="assign-num">${pad2(i + 1)}</span><div class="assign-name"><strong>${esc(s.title)}</strong><small></small></div></div><p>${linkText(s.summary || s.prompt.slice(0, 280))}</p><div class="assign-files">${s.files.map(linkText).join(" · ")}</div><div class="assign-bottom"><label for="stageModel${i}">Group</label><select class="stage-select" id="stageModel${i}">${opts(s.group)}</select></div><div class="assign-chain" hidden></div></div>`).join("") +
+    `<p class="model-note">Stages run one at a time, in order. The main model wrote the plan; the workers only apply it.</p>` +
     `<div class="welcome-actions"><button class="btn small quiet-btn" id="discussPlanBtn">${isPaused ? "Discuss instead (undo partial edits)" : "Not yet — keep discussing"}</button></div>`;
   $$<HTMLSelectElement>(".stage-select").forEach((s) => s.addEventListener("change", updateSummary));
   $("#discussPlanBtn").addEventListener("click", () => { send({ type: "discussPlan" }); showView("chatView"); });
@@ -61,7 +86,7 @@ export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore
   updateSummary();
 
   const card = el("div", "interaction-card");
-  card.innerHTML = `<div class="interaction-head">${ICON.plan}<span>${isPaused ? "Plan paused" : "Plan finalized"}</span><span class="approval-state">${isPaused ? "PAUSED" : "REVIEW"}</span></div><div class="interaction-body"><p class="interaction-desc"><strong>${esc(plan.title)}</strong> · ${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}. Review the stages, pick a model for each, then approve.</p><div class="approval-actions"><button class="btn primary small">Review stages →</button></div></div>`;
+  card.innerHTML = `<div class="interaction-head">${ICON.plan}<span>${isPaused ? "Plan paused" : "Plan finalized"}</span><span class="approval-state">${isPaused ? "PAUSED" : "REVIEW"}</span></div><div class="interaction-body"><p class="interaction-desc"><strong>${esc(plan.title)}</strong> · ${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}. Review the stages and their groups, then approve.</p><div class="approval-actions"><button class="btn primary small">Review stages →</button></div></div>`;
   $("button", card).addEventListener("click", () => showView("stageView"));
   append(card, true);
   showView("stageView");
@@ -98,7 +123,7 @@ export function startExecution(plan: StagePlan) {
     `<div class="stagehead"><strong>Stage progress</strong><span>Sequential execution</span></div><div id="execStages">` +
     plan.stages.map((s, i) => `<div class="exec-stage" data-exec-stage="${i}"><div class="exec-top"><span class="exec-check">${pad2(i + 1)}</span><div class="exec-copy"><strong>${esc(s.title)}</strong><small>${esc(modelLabel(s.group).toUpperCase())} · ${esc((s.summary || s.files.join(", ")).slice(0, 90))}</small></div><span class="exec-status">Queued</span></div><div class="mini-progress"><span></span></div></div>`).join("") +
     `</div><div class="exec-log"><div class="exec-log-head"><span>Execution activity</span><span id="execLogCount">0 updates</span></div><div class="exec-log-body" id="execLogBody"></div></div>` +
-    `<div class="exec-footnote" id="execFootnote">Kairo runs one stage at a time with the model you chose. Review the changed files when it finishes.</div>`;
+    `<div class="exec-footnote" id="execFootnote">Kairo runs one stage at a time: Groq workers first, then the stage group's main models if they fail. Review the changed files when it finishes.</div>`;
   $("#execHeaderState").textContent = "RUNNING";
   $("#execFooterText").textContent = "Stage 1 is starting…";
   $<HTMLButtonElement>("#cancelExecBtn").disabled = false;
@@ -116,9 +141,13 @@ export function execLog(text: string, kind: "info" | "ok" | "err" = "info") {
   body.scrollTop = body.scrollHeight;
 }
 
-export function stageProgress(stage: number, total: number, phase: StagePhase, detail?: string) {
+export function stageProgress(stage: number, total: number, phase: StagePhase, detail?: string, doneBy?: string) {
   if (!exec) return;
   const idx = stage - 1;
+  if (doneBy && idx >= 0 && exec.plan.stages[idx]) {
+    const small = $(`.exec-stage[data-exec-stage="${idx}"] .exec-copy small`) as HTMLElement | null;
+    if (small) small.textContent = `${modelLabel(exec.plan.stages[idx].group).toUpperCase()} · done by ${doneBy}`;
+  }
   if (phase === "completed" && idx >= 0) exec.done.add(idx);
   if (idx >= 0 && phase !== "review" && phase !== "finished") exec.current = idx;
   $$(".exec-stage").forEach((node, i) => {
@@ -164,7 +193,7 @@ export function stageProgress(stage: number, total: number, phase: StagePhase, d
   } else {
     $("#progressCaption").textContent = `Stage ${stage}: ${detail || title}`;
     $("#execFooterText").textContent = `Working on stage ${stage} of ${total}${model ? ` · ${model}` : ""}`;
-    execLog(phase === "completed" ? `${title}: completed` : `${title ? title + ": " : ""}${detail || PHASE_TEXT[phase]}`, phase === "completed" ? "ok" : "info");
+    execLog(phase === "completed" ? `${title}: completed${doneBy ? ` by ${doneBy}` : ""}` : `${title ? title + ": " : ""}${detail || PHASE_TEXT[phase]}`, phase === "completed" ? "ok" : "info");
   }
 }
 

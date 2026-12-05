@@ -141,7 +141,7 @@
       <!-- TAB 2: INTELLIGENCE GROUPS -->
       <section id="tab-groups" class="tab-panel">
         <div class="groups-toolbar">
-          <p class="muted">Failover stays strictly within each group. Models without an active key are automatically skipped.</p>
+          <p class="muted">Chat failover stays strictly within each group. Plan stages go to the Groq workers first, then to the stage group's chat models. Models without an active key are automatically skipped.</p>
           <button class="btn btn-ghost btn-sm" id="reset-groups-btn">Reset Default Chains</button>
         </div>
         <div id="groups-grid" class="groups-grid"></div>

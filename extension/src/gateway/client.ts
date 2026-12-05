@@ -1,4 +1,4 @@
-import { GatewayMode, GatewayState } from "../shared/protocol";
+import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
 /** Where the gateway sent a request: model group plus a readable "Provider / model" label. */
@@ -102,6 +102,16 @@ export class GatewayClient {
     return { cached: body.cached === true, provider: String(body.provider || "unknown"), filename: String(body.filename || "image") };
   }
 
+  /** Who carries out a plan stage of each group, in order (Groq workers, then main models). Null when unavailable. */
+  async stageWorkers(): Promise<StageWorkers | null> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/stage-workers`, { signal: AbortSignal.timeout(4000) });
+      if (!res.ok) return null;
+      const data: any = await res.json();
+      return data && typeof data === "object" ? (data as StageWorkers) : null;
+    } catch { return null; }
+  }
+
   async planRequest(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<any> {
     const res = await fetch(`${this.baseUrl}/api/plans${path}`, {
       method, headers: { "Content-Type": "application/json" },
@@ -125,6 +135,7 @@ export class GatewayClient {
       tool_choice?: unknown;
       stream: true;
       gateway_plan_stage?: boolean;
+      gateway_stage_number?: number;
       gateway_turn_id?: string;
       gateway_preserve_prompt?: boolean;
       gateway_reasoning?: boolean;

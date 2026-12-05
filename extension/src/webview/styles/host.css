@@ -97,6 +97,9 @@ body.kairo .msg.user .msgmain { max-width: 86%; }
 
 /* ---- stage / execution views ---- */
 .assign-files { margin-top: 5px; color: #6c7a90; font: 7px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.assign-chain { margin: 7px 0 0 30px; font-size: 7px; line-height: 1.5; color: #8796ad; }
+.assign-chain .chain-lead { color: #cabfff; font-weight: 750; }
+.assign-chain .chain-warn { color: var(--amber, #f5b84a); font-weight: 750; }
 .exec-stage.failed { border-color: rgba(238,135,145,.3); }
 .exec-stage.failed .exec-status { color: var(--red); }
 .logerr { color: #f3b3ba; }

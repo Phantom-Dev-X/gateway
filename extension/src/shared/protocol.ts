@@ -94,6 +94,10 @@ export interface PlanDraft {
 /** Plan mode: the finalized, staged plan (each stage has its own model). */
 export interface PlanStage { group: GatewayModel; title: string; summary: string; prompt: string; files: string[] }
 export interface StagePlan { title: string; stages: PlanStage[] }
+/** One model in a plan stage's order (from the gateway's GET /api/stage-workers). */
+export interface StageWorker { displayName: string; provider: string; modelId: string; worker: boolean; ready: boolean }
+/** Per group: the Groq workers tried first, then the group's main models that take over. */
+export type StageWorkers = Partial<Record<GatewayModel, { workers: StageWorker[]; mains: StageWorker[] }>>;
 
 export type StagePhase = "working" | "editing" | "checking" | "completed" | "waiting" | "review" | "paused" | "finished";
 
@@ -238,7 +242,8 @@ export type ToWebview =
   | { type: "planFinalizing" }
   | { type: "planReady"; plan: StagePlan; paused?: boolean; resumeNotBefore?: number }
   | { type: "planCleared" }
-  | { type: "stageProgress"; stage: number; total: number; phase: StagePhase; detail?: string }
+  | { type: "stageProgress"; stage: number; total: number; phase: StagePhase; detail?: string; model?: string }
+  | { type: "stageWorkers"; workers: StageWorkers }
   | { type: "discussPlanResult"; implicit?: boolean; ok: boolean; message: string }
   | { type: "planFinished" }
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }

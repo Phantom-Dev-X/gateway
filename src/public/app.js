@@ -304,29 +304,44 @@ function renderGroups() {
   grid.innerHTML = groupNames.map((gName) => {
     const models = state.groups[gName] || [];
     const desc = state.groupDescriptions[gName] || '';
-    const itemsHtml = models.map((m, idx) => {
+    // Groq models are stage workers: they never answer chat, they carry out approved plan stages
+    // first (this group's workers, then the other groups'), and this group's chat models take over
+    // only when every worker fails. Shown in their own list; ↑/↓ move within the same list.
+    const isWorker = (m) => m.providerId === 'groq';
+    const renderItem = (m, idx, pos, list) => {
       const ready = hasActiveKey(m.providerId);
+      const prev = pos > 0 ? list[pos - 1].idx : -1;
+      const next = pos < list.length - 1 ? list[pos + 1].idx : -1;
       return `
         <div class="group-model-item ${m.enabled === false ? 'disabled' : ''}">
           <div class="group-model-meta">
-            <span class="group-model-name">${idx + 1}. ${escapeHtml(m.displayName)}</span>
+            <span class="group-model-name">${pos + 1}. ${escapeHtml(m.displayName)}</span>
             <span class="group-model-sub">
               ${escapeHtml(getProviderName(m.providerId))} · <code>${escapeHtml(m.modelId)}</code> ·
               ${ready ? '<span style="color:#86efac">Key Ready</span>' : '<span style="color:#8b98a9">No Key</span>'}
             </span>
-            <label class="group-model-context">Context window override
+            ${isWorker(m) ? '' : `<label class="group-model-context">Context window override
               <input type="number" min="1" max="10000000" step="1024" placeholder="Auto" value="${m.contextWindow ? escapeHtml(m.contextWindow) : ''}" data-context-limit="${gName}:${idx}" />
               <span>tokens; blank uses provider catalog</span>
-            </label>
+            </label>`}
           </div>
           <div class="group-model-controls">
-            <button class="btn btn-ghost btn-sm" data-move="${gName}:${idx}:-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
-            <button class="btn btn-ghost btn-sm" data-move="${gName}:${idx}:1" ${idx === models.length - 1 ? 'disabled' : ''}>↓</button>
+            <button class="btn btn-ghost btn-sm" data-swap="${gName}:${idx}:${prev}" ${prev < 0 ? 'disabled' : ''}>↑</button>
+            <button class="btn btn-ghost btn-sm" data-swap="${gName}:${idx}:${next}" ${next < 0 ? 'disabled' : ''}>↓</button>
             <button class="btn btn-ghost btn-sm" data-toggle-model="${gName}:${idx}">${m.enabled === false ? 'Off' : 'On'}</button>
           </div>
         </div>
       `;
-    }).join('');
+    };
+    const indexed = models.map((m, idx) => ({ m, idx }));
+    const workers = indexed.filter(({ m }) => isWorker(m));
+    const chats = indexed.filter(({ m }) => !isWorker(m));
+    const itemsHtml =
+      `<div class="group-section-title">Plan stage workers (Groq)</div>
+       <p class="muted group-section-note">Carry out approved plan stages, top to bottom. Never used for chat. If all fail, the chat models below take over the stage.</p>` +
+      (workers.length ? workers.map((w, pos) => renderItem(w.m, w.idx, pos, workers)).join('') : '<p class="muted group-section-note">No Groq workers in this group.</p>') +
+      `<div class="group-section-title">Chat models</div>` +
+      chats.map((c, pos) => renderItem(c.m, c.idx, pos, chats)).join('');
 
     return `
       <div class="card">
@@ -335,21 +350,21 @@ function renderGroups() {
             <h2>${gName}</h2>
             <p class="muted">${escapeHtml(desc)}</p>
           </div>
-          <span class="pill pill-muted">${models.filter((m) => m.enabled !== false && hasActiveKey(m.providerId)).length} ready</span>
+          <span class="pill pill-muted">${models.filter((m) => m.enabled !== false && m.providerId !== 'groq' && hasActiveKey(m.providerId)).length} chat · ${models.filter((m) => m.enabled !== false && m.providerId === 'groq' && hasActiveKey(m.providerId)).length} workers ready</span>
         </div>
         <div class="group-model-list">${itemsHtml}</div>
       </div>
     `;
   }).join('');
 
-  grid.querySelectorAll('[data-move]').forEach((btn) => {
+  grid.querySelectorAll('[data-swap]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const [gName, idxStr, dirStr] = btn.dataset.move.split(':');
-      const idx = Number(idxStr);
-      const dir = Number(dirStr);
+      const [gName, aStr, bStr] = btn.dataset.swap.split(':');
+      const a = Number(aStr);
+      const b = Number(bStr);
+      if (b < 0) return;
       const list = [...state.groups[gName]];
-      const [item] = list.splice(idx, 1);
-      list.splice(idx + dir, 0, item);
+      [list[a], list[b]] = [list[b], list[a]];
       await api(`/api/groups/${gName}`, {
         method: 'PUT',
         body: JSON.stringify({ models: list })

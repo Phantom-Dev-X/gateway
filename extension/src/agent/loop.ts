@@ -54,7 +54,8 @@ Rules:
 - Order operations so each FIND still matches after the earlier operations and earlier stages are applied.
 - files lists every file the stage edits, creates, deletes or renames (both paths): 1–20 exact workspace-relative paths, no wildcards. No other file may change.
 - Keep each stage prompt under 10000 characters; split large changes across more stages (1–20 sequential stages).
-- group per stage: HAIKU when every change is fully written out, SONNET when the executor must fit written code into a file that may differ slightly, OPUS only when a stage cannot be fully specified.
+- Break the work into stages where it divides naturally (one area, layer or feature per stage); a small change can be one stage.
+- group per stage, by how demanding the stage is: HAIKU for small, simple stages (a few short changes in one or two files); SONNET for medium stages (several files or many operations that need steady care); OPUS for large, wide or delicate stages (many files, or intricate, tightly linked changes where one slip breaks things). The group decides which fast worker model runs the stage first and which stronger models take over if the workers fail.
 - Add RUN checks (type check, tests, build) where they prove the stage works; the last stage includes the final integration check. Shell commands are subject to the user's settings.
 - If a stage needs an attached image, give its exact imageId and say to recall its description with recall_memory; for a project asset give an approved new file path and say to use save_image.
 Do not execute any changes while planning.`;
@@ -218,6 +219,8 @@ export class AgentLoop {
   private planRunning = false;
   private resumeNotBefore = 0;
   private currentStage = 0;
+  /** "Provider / modelId" of the model that answered the latest request (shown per plan stage). */
+  private lastModelName = "";
   private stageCheckpoint: StageCheckpoint | null = null;
   private totalStages = 0;
   private hasDraftPlan = false;
@@ -398,6 +401,13 @@ export class AgentLoop {
     }
   }
 
+  /** Show the stage review screen, then (when the gateway answers) which Groq workers and main models each group uses. */
+  private postPlanReady(plan: StagePlan, paused = false) {
+    this.post(paused ? { type: "planReady", plan, paused: true, resumeNotBefore: this.resumeNotBefore } : { type: "planReady", plan });
+    const pending = typeof this.gateway.stageWorkers === "function" ? this.gateway.stageWorkers() : null;
+    pending?.then((workers) => { if (workers) this.post({ type: "stageWorkers", workers }); }).catch(() => { /* optional */ });
+  }
+
   /** A draft plan is waiting for Finalize / Keep discussing. */
   get hasDraft(): boolean { return this.hasDraftPlan; }
 
@@ -405,12 +415,12 @@ export class AgentLoop {
   async executePlan(_model: GatewayModel, stageModels?: GatewayModel[]) {
     if (this.busy || this.planRunning || !this.finalizedPlan) return;
     if (Date.now() < this.resumeNotBefore) {
-      this.post({ type: "planReady", plan: parsePlan(this.finalizedPlan), paused: true, resumeNotBefore: this.resumeNotBefore });
+      this.postPlanReady(parsePlan(this.finalizedPlan), true);
       return;
     }
     if (!vscode.workspace.isTrusted) {
       this.post({ type: "chatEnd", error: "Trust this workspace in VS Code before executing a plan." });
-      this.post({ type: "planReady", plan: parsePlan(this.finalizedPlan) }); return;
+      this.postPlanReady(parsePlan(this.finalizedPlan)); return;
     }
     const plan: StagePlan = parsePlan(this.finalizedPlan);
     // The user can pick a different model per stage in the review screen.
@@ -469,7 +479,9 @@ export class AgentLoop {
           `At completion include exactly one line beginning RECEIPT: followed by a cumulative factual summary ` +
           `of important previous and current changes, at most 200 UTF-8 bytes total after the label. Do not claim checks you did not run. ` +
           `If an operation cannot be applied as written, end with one line beginning BLOCKED: and the reason instead of RECEIPT.`;
-        const result = await this.send(prompt, [], plan.stages[stage.number - 1]?.group || stage.group, { forceMode: "build", stage: true, internal: true, allowedPaths, turnId: planTurnId, completeTurn: false });
+        this.lastModelName = "";
+        const result = await this.send(prompt, [], plan.stages[stage.number - 1]?.group || stage.group, { forceMode: "build", stage: true, stageNumber: stage.number, internal: true, allowedPaths, turnId: planTurnId, completeTurn: false });
+        const stageModel = this.lastModelName || undefined;
         if (signal.aborted) break;
         if (result.error || result.failed) {
           if (result.rateLimited) this.resumeNotBefore = Date.now() + 60_000;
@@ -489,7 +501,7 @@ export class AgentLoop {
         if (!completed.advanced) throw new Error(`Stage ${stage.number} was not advanced.`);
         result.touched.forEach(file => this.completedTouched.add(file));
         this.stageCheckpoint = null;
-        this.post({ type: "stageProgress", stage: stage.number, total: this.totalStages, phase: "completed", detail: "Stage recorded as completed." });
+        this.post({ type: "stageProgress", stage: stage.number, total: this.totalStages, phase: "completed", detail: "Stage recorded as completed.", model: stageModel });
       }
       if (signal.aborted) throw new Error("Plan stopped. Review any partial changes before resuming.");
       const files = [...this.allTouched];
@@ -527,7 +539,7 @@ export class AgentLoop {
       this.planRunning = false; this.planAbort = null; this.abort = null; this.busy = false;
       this.post({ type: "chatEnd", error });
       this.post({ type: "busy", busy: false });
-      if (error && this.finalizedPlan) this.post({ type: "planReady", plan: parsePlan(this.finalizedPlan), paused: true, resumeNotBefore: this.resumeNotBefore });
+      if (error && this.finalizedPlan) this.postPlanReady(parsePlan(this.finalizedPlan), true);
     }
   }
 
@@ -607,7 +619,7 @@ export class AgentLoop {
     userText: string,
     attachments: Attachment[],
     model: GatewayModel,
-    opts?: { forceMode?: GatewayMode; stage?: boolean; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[]; turnId?: string; completeTurn?: boolean; resume?: boolean }
+    opts?: { forceMode?: GatewayMode; stage?: boolean; stageNumber?: number; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[]; turnId?: string; completeTurn?: boolean; resume?: boolean }
   ): Promise<{ output: string; error?: string; failed: boolean; touched: string[]; reads: number; rateLimited?: boolean }> {
     if (this.busy && !opts?.internal) return { output: "", error: "Agent is busy", failed: true, touched: [], reads: 0 };
     const turnId = opts?.turnId || randomUUID();
@@ -738,6 +750,7 @@ export class AgentLoop {
             ...(opts?.quiet ? {} : { tools: toolsForTurn as unknown as unknown[], tool_choice: "auto" }),
             stream: true,
             gateway_plan_stage: !!opts?.stage,
+            ...(opts?.stage && opts.stageNumber ? { gateway_stage_number: opts.stageNumber } : {}),
             gateway_turn_id: turnId,
             // This client builds its own prompt and tool descriptions: ask the gateway not to
             // truncate/compact them, and to return model reasoning so it can be streamed.
@@ -782,6 +795,7 @@ export class AgentLoop {
             ...(u?.cost !== undefined ? { cost: u.cost, costSource: "reported" as const } : {}),
           });
         }
+        this.lastModelName = result.modelName || result.route?.label || this.lastModelName;
         // Learn how this model thinks: native reasoners aren't asked for a second <think> block;
         // a response with no thinking at all makes the next reminder firmer.
         const native = !!(result as any).nativeReasoning;
@@ -818,7 +832,7 @@ export class AgentLoop {
               try {
                 const plan = parsePlan(finalContent);
                 this.finalizedPlan = JSON.stringify(plan, null, 2);
-                this.post({ type: "planReady", plan });
+                this.postPlanReady(plan);
               } catch (e: any) { error = String(e.message || e); failed = true; }
             }
             else if (mode === "plan" && !opts?.quiet && !opts?.stage) {
@@ -834,7 +848,7 @@ export class AgentLoop {
                 const prose = (finalContent.slice(0, found.start) + finalContent.slice(found.end)).trim();
                 this.post({ type: "replaceAnswer", text: prose ? `${prose}\n\n${note}` : note });
                 this.history[this.history.length - 1] = { role: "assistant", content: `${prose ? prose + "\n\n" : ""}${stagePlanSummary(found.plan)}` };
-                this.post({ type: "planReady", plan: found.plan });
+                this.postPlanReady(found.plan);
               }
             }
           } else if (this.capturingPlan) {

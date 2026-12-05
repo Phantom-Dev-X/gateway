@@ -40,7 +40,9 @@ router.post('/chat/completions', async (req, res) => {
   //  gateway_reasoning: ask providers to return reasoning/thinking so the client can stream it.
   const preservePrompt = body.gateway_preserve_prompt === true;
   const wantReasoning = body.gateway_reasoning === true;
-  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, ...providerBody } = body;
+  // gateway_stage_number: which plan stage this is, so each stage starts from its own worker order.
+  const stageNumber = Number.isSafeInteger(body.gateway_stage_number) ? body.gateway_stage_number : undefined;
+  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, ...providerBody } = body;
   if (Array.isArray(providerBody.messages)) providerBody.messages = restoreToolCallExtras(providerBody.messages);
   const captureId = newCaptureId();
   let savedPayload;
@@ -56,7 +58,7 @@ router.post('/chat/completions', async (req, res) => {
     stream,
     stagePlan,
     turnId,
-    options: { reasoning: wantReasoning, preservePrompt, captureId }
+    options: { reasoning: wantReasoning, preservePrompt, captureId, stageNumber }
   });
 
   if (!result.ok) {

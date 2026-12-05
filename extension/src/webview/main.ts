@@ -24,7 +24,7 @@ import { addApprovalCard, addImageApprovalCard, closeOpenApprovals } from "./car
 import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions } from "./views/settings";
-import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting } from "./views/planViews";
+import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting, setStageWorkers } from "./views/planViews";
 import { initFiles, renderFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
 import { initUsage, renderTaskHeader, renderUsageView, openUsage } from "./views/usage";
 import { addTurnFooter, showTaskPrompt, hideTaskPrompt, addRestoreNote, refreshTurnControls, closeRewindMenu } from "./chat/messageActions";
@@ -212,7 +212,8 @@ function onHost(msg: ToWebview) {
     case "replaceAnswer": chat.replaceAnswer(msg.text); break;
     case "planReady": chat.hideThinking(); showStagePlan(msg.plan, msg.paused, msg.resumeNotBefore); break;
     case "planCleared": if (!state.planRunning) { clearStagePlan(); state.awaitingPlan = false; } break;
-    case "stageProgress": stageProgress(msg.stage, msg.total, msg.phase, msg.detail); break;
+    case "stageProgress": stageProgress(msg.stage, msg.total, msg.phase, msg.detail, msg.model); break;
+    case "stageWorkers": setStageWorkers(msg.workers); break;
     case "planFinished":
       endExecution();
       chat.addNote("All stages completed and the final AI review passed. Review the changes and run your checks before relying on them.");

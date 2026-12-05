@@ -1,4 +1,4 @@
-import { GROQ_PLAN_MODELS, resolveModelGroup, resolveProviderUrl } from '../config/providers.js';
+import { resolveModelGroup, resolveProviderUrl } from '../config/providers.js';
 import { recordProviderError } from '../utils/errorLog.js';
 import { keepCapture } from '../utils/requestCapture.js';
 import {
@@ -107,9 +107,11 @@ function endpointFailed(state, providerId, keyId) {
   return state?.failedEndpoints.has(`${providerId}:*`) || state?.failedEndpoints.has(endpointIdentity(providerId, keyId));
 }
 
-function preferLastSuccessful(candidates, state) {
+function preferLastSuccessful(candidates, state, scope) {
   const last = state?.lastSuccessfulModel;
-  if (!last) return candidates;
+  // Stick to the model that answered only within the same scope: one plan stage keeps its worker
+  // across tool rounds, but the next stage starts again from its own group's priority order.
+  if (!last || (last.scope || 'chat') !== scope) return candidates;
   const index = candidates.findIndex((candidate) => modelIdentity(candidate) === last.identity);
   if (index <= 0) return candidates;
   return [candidates[index], ...candidates.slice(0, index), ...candidates.slice(index + 1)];
@@ -254,29 +256,38 @@ function invokeAdapter({ provider, apiKey, accountId, modelId, payload, stream, 
   return callOpenAICompat({ provider, apiKey, accountId, modelId, payload, stream, options });
 }
 
-const STAGE_FALLBACK_GROUPS = {
+/** Groq stage workers are tried in the stage's own group first, then the other groups' workers. */
+const STAGE_WORKER_ORDER = {
   HAIKU: ['HAIKU', 'SONNET', 'OPUS'],
-  SONNET: ['SONNET', 'OPUS'],
-  OPUS: ['OPUS', 'SONNET']
+  SONNET: ['SONNET', 'OPUS', 'HAIKU'],
+  OPUS: ['OPUS', 'SONNET', 'HAIKU']
 };
 
-function buildStagePlanCandidates(group, groups) {
-  const tierChain = STAGE_FALLBACK_GROUPS[group] || [group];
-  const candidates = [];
-  for (const tier of tierChain) {
-    if (GROQ_PLAN_MODELS[tier]) {
-      candidates.push({ ...GROQ_PLAN_MODELS[tier], enabled: true, _group: tier });
+export const isStageWorker = (model) => model?.providerId === 'groq';
+
+/**
+ * Who carries out an approved plan stage, in order: every enabled Groq worker (the stage's group
+ * first, then the other groups', each model once), then the stage group's own main models as the
+ * last resort. Groq workers never answer normal chat.
+ */
+export function buildStagePlanCandidates(group, groups) {
+  const seen = new Set();
+  const workers = [];
+  for (const tier of STAGE_WORKER_ORDER[group] || [group]) {
+    for (const m of groups[tier] || []) {
+      if (m.enabled === false || !isStageWorker(m) || seen.has(modelIdentity(m))) continue;
+      seen.add(modelIdentity(m));
+      workers.push({ ...m, _group: tier, _worker: true });
     }
-    const nonGroq = (groups[tier] || [])
-      .filter((m) => m.enabled !== false && m.providerId !== 'groq')
-      .map((m) => ({ ...m, _group: tier }));
-    candidates.push(...nonGroq);
   }
-  return candidates;
+  const mains = (groups[group] || [])
+    .filter((m) => m.enabled !== false && !isStageWorker(m))
+    .map((m) => ({ ...m, _group: group }));
+  return [...workers, ...mains];
 }
 
-/** Staged requests may cross tiers. Ordinary requests stay within their selected group
- * and do not enter the dedicated Groq planning route. */
+/** Plan stages go to the Groq workers first (buildStagePlanCandidates). Ordinary requests stay
+ * within their selected group and never use the Groq workers. */
 export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false, turnId, options = {} }) {
   const group = resolveModelGroup(requestedModel);
   const turnState = getTurnState(turnId);
@@ -294,8 +305,9 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
   const groups = getGroups();
   const configuredCandidates = stagePlan
     ? buildStagePlanCandidates(group, groups)
-    : [...(groups[group] || []).filter((m) => m.enabled !== false && m.providerId !== 'groq')];
-  const candidates = preferLastSuccessful(configuredCandidates, turnState);
+    : [...(groups[group] || []).filter((m) => m.enabled !== false && !isStageWorker(m))];
+  const stickScope = stagePlan ? `stage:${group}:${options.stageNumber ?? ''}` : 'chat';
+  const candidates = preferLastSuccessful(configuredCandidates, turnState, stickScope);
 
   const attempts = [];
   let contextFailures = 0;
@@ -422,6 +434,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       if (result.ok) {
         if (turnState) {
           turnState.lastSuccessfulModel = {
+            scope: stickScope,
             identity,
             providerId: candidate.providerId,
             modelId: candidate.modelId,

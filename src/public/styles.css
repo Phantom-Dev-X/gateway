@@ -311,6 +311,20 @@ th {
   margin-bottom: 12px;
 }
 
+.group-section-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.group-section-note {
+  font-size: 0.74rem;
+  margin: -4px 0 2px;
+}
+
 .group-model-item {
   display: flex;
   align-items: center;

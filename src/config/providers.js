@@ -197,12 +197,10 @@ export const BUILTIN_PROVIDERS = {
   }
 };
 
-export const GROQ_PLAN_MODELS = {
-  OPUS: { providerId: 'groq', modelId: 'openai/gpt-oss-120b', displayName: 'Groq GPT-OSS 120B (Plan)' },
-  SONNET: { providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq Qwen 3.8 27B (Plan)' },
-  HAIKU: { providerId: 'groq', modelId: 'openai/gpt-oss-20b', displayName: 'Groq GPT-OSS 20B (Plan)' }
-};
-
+/**
+ * Each group: chat models (main models, failover in order) plus Groq "stage workers". Groq entries
+ * never answer normal chat; they carry out approved plan stages first (see buildStagePlanCandidates).
+ */
 export const DEFAULT_GROUPS = {
   OPUS: [
     { id: 'opus-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
@@ -227,12 +225,14 @@ export const DEFAULT_GROUPS = {
     { id: 'opus-alibaba-main', providerId: 'alibaba', modelId: 'qwen4-max', displayName: 'Alibaba main: Qwen4-Max', enabled: true },
     { id: 'opus-alibaba-backup', providerId: 'alibaba', modelId: 'qwen3.8-max', displayName: 'Alibaba backup: Qwen3.8-Max', enabled: true },
     { id: 'opus-vercel-main', providerId: 'vercel', modelId: 'reflection/beam-contributor', displayName: 'Vercel main: Beam Contributor (free)', enabled: true },
-    { id: 'opus-vercel-backup', providerId: 'vercel', modelId: 'moonshotai/kimi-k2.7-code', displayName: 'Vercel backup: Kimi K2.7 Code', enabled: true }
+    { id: 'opus-vercel-backup', providerId: 'vercel', modelId: 'moonshotai/kimi-k2.7-code', displayName: 'Vercel backup: Kimi K2.7 Code', enabled: true },
+    { id: 'opus-groq-worker-1', providerId: 'groq', modelId: 'openai/gpt-oss-120b', displayName: 'Groq worker: GPT-OSS 120B', enabled: true },
+    { id: 'opus-groq-worker-2', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker: Qwen 3.8 27B', enabled: true },
+    { id: 'opus-groq-worker-3', providerId: 'groq', modelId: 'openai/gpt-oss-20b', displayName: 'Groq worker: GPT-OSS 20B', enabled: true }
   ],
   SONNET: [
     { id: 'sonnet-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
     { id: 'sonnet-3', providerId: 'codestral', modelId: 'codestral-latest', displayName: 'Mistral Codestral', enabled: true },
-    { id: 'sonnet-2', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq Qwen 3.8 27B', enabled: true },
     { id: 'sonnet-4', providerId: 'openrouter', modelId: 'google/gemma-4-31b-it:free', displayName: 'OpenRouter Gemma 4 31B (:free)', enabled: true },
     { id: 'sonnet-5', providerId: 'github', modelId: 'gpt-4o', displayName: 'GitHub GPT-4o', enabled: true },
     { id: 'sonnet-6', providerId: 'cerebras', modelId: 'llama-3.3-70b', displayName: 'Cerebras Llama 3.3 70B', enabled: true },
@@ -253,7 +253,10 @@ export const DEFAULT_GROUPS = {
     { id: 'sonnet-alibaba-main', providerId: 'alibaba', modelId: 'qwen3.7-plus', displayName: 'Alibaba main: Qwen3.7-Plus', enabled: true },
     { id: 'sonnet-alibaba-backup', providerId: 'alibaba', modelId: 'qwen3-coder-plus', displayName: 'Alibaba backup: Qwen3-Coder-Plus', enabled: true },
     { id: 'sonnet-vercel-main', providerId: 'vercel', modelId: 'minimax/minimax-m3.1-flash', displayName: 'Vercel main: MiniMax M3.1 Flash', enabled: true },
-    { id: 'sonnet-vercel-backup', providerId: 'vercel', modelId: 'xiaomi/mimo-v2.6-flash', displayName: 'Vercel backup: MiMo V2.6 Flash', enabled: true }
+    { id: 'sonnet-vercel-backup', providerId: 'vercel', modelId: 'xiaomi/mimo-v2.6-flash', displayName: 'Vercel backup: MiMo V2.6 Flash', enabled: true },
+    { id: 'sonnet-2', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker: Qwen 3.8 27B', enabled: true },
+    { id: 'sonnet-groq-worker-2', providerId: 'groq', modelId: 'openai/gpt-oss-120b', displayName: 'Groq worker: GPT-OSS 120B', enabled: true },
+    { id: 'sonnet-groq-worker-3', providerId: 'groq', modelId: 'openai/gpt-oss-20b', displayName: 'Groq worker: GPT-OSS 20B', enabled: true }
   ],
   HAIKU: [
     { id: 'haiku-1', providerId: 'gemini', modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', enabled: true },
@@ -276,7 +279,10 @@ export const DEFAULT_GROUPS = {
     { id: 'haiku-alibaba-main', providerId: 'alibaba', modelId: 'qwen3.8-flash', displayName: 'Alibaba main: Qwen3.8-Flash', enabled: true },
     { id: 'haiku-alibaba-backup', providerId: 'alibaba', modelId: 'qwen3-coder-flash', displayName: 'Alibaba backup: Qwen3-Coder-Flash', enabled: true },
     { id: 'haiku-vercel-main', providerId: 'vercel', modelId: 'nvidia/nemotron-3.5-lightning-free', displayName: 'Vercel main: Nemotron 3.5 Lightning (free)', enabled: true },
-    { id: 'haiku-vercel-backup', providerId: 'vercel', modelId: 'alibaba/qwen3.7-flash', displayName: 'Vercel backup: Qwen3.7 Flash', enabled: true }
+    { id: 'haiku-vercel-backup', providerId: 'vercel', modelId: 'alibaba/qwen3.7-flash', displayName: 'Vercel backup: Qwen3.7 Flash', enabled: true },
+    { id: 'haiku-groq-worker-1', providerId: 'groq', modelId: 'openai/gpt-oss-20b', displayName: 'Groq worker: GPT-OSS 20B', enabled: true },
+    { id: 'haiku-groq-worker-2', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq worker: Qwen 3.8 27B', enabled: true },
+    { id: 'haiku-groq-worker-3', providerId: 'groq', modelId: 'openai/gpt-oss-120b', displayName: 'Groq worker: GPT-OSS 120B', enabled: true }
   ]
 };
 
