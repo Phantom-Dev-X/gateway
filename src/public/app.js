@@ -425,7 +425,7 @@ function renderVision() {
       <div class="card-header">
         <div>
           <h2>IMAGE MODELS</h2>
-          <p class="muted">Every image — Kairo uploads, images sent from Claude Desktop, website screenshots and inspect_image — is turned into a detailed text description by the first model here that works, top to bottom. Models without an active key are skipped.</p>
+          <p class="muted">Every image — Kairo uploads, images sent from Claude Desktop, website screenshots and inspect_image — is turned into a detailed text description by the first model here that works, top to bottom. A second model (the next one that works) then checks that description against the image and corrects it. Models without an active key are skipped.</p>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
           <span class="pill pill-muted" style="white-space:nowrap">${readyCount} ready</span>

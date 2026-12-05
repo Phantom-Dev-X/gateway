@@ -66,17 +66,27 @@ test('Anthropic route describes images before routing (no image reaches the chat
   const { default: anthropic } = await load('src/routes/anthropic.js');
   const app = express(); app.use(express.json({ limit: '10mb' })); app.use('/v1', anthropic);
   const server = app.listen(0, '127.0.0.1'); await new Promise((r) => server.once('listening', r));
-  const nativeFetch = globalThis.fetch; const bodies = [];
+  const config = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8'));
+  fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({ ...config, groups: { OPUS: [], HAIKU: [], SONNET: [{ id: 'chat', providerId: 'mistral', modelId: 'mistral-large-latest', displayName: 'Chat model', enabled: true }] } }));
+  const nativeFetch = globalThis.fetch; const imageCalls = []; const chatCalls = [];
   globalThis.fetch = async (endpoint, opts) => {
-    const body = JSON.parse(opts.body); bodies.push({ endpoint: String(endpoint), body });
-    if (JSON.stringify(body).includes('image_url')) return new Response(JSON.stringify({ choices: [{ message: { content: 'Photo of a red bicycle against a white wall.' } }] }), { status: 200 });
-    return new Response(JSON.stringify({ error: { message: 'no chat model in this test' } }), { status: 500 });
+    const body = JSON.parse(opts.body);
+    if (body.model === 'mistral-small-latest') {
+      imageCalls.push(body);
+      const checking = body.messages[0].content[0].text.startsWith('You are checking');
+      return new Response(JSON.stringify({ choices: [{ message: { content: checking ? 'IMAGE TYPE: photo of a red bicycle against a white wall.\n8. CHECK NOTES: added the wall colour.' : 'IMAGE TYPE: photo of a red bicycle.' } }] }), { status: 200 });
+    }
+    chatCalls.push(body);
+    return new Response(JSON.stringify({ id: 'x', choices: [{ index: 0, message: { role: 'assistant', content: 'It is a red bicycle.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5 } }), { status: 200 });
   };
   try {
-    await nativeFetch(`http://127.0.0.1:${server.address().port}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'SONNET', max_tokens: 100, messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }] }] }) });
-    assert.ok(bodies.length >= 1, 'the image model was called');
-    assert.match(bodies[0].endpoint, /mistral/);
-    for (const b of bodies.slice(1)) assert.ok(!JSON.stringify(b.body).includes('image_url'), 'chat request still carried an image');
+    const res = await nativeFetch(`http://127.0.0.1:${server.address().port}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'SONNET', max_tokens: 100, messages: [{ role: 'user', content: [{ type: 'text', text: 'Describe' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }] }] }) });
+    assert.equal(imageCalls.length, 2, 'described, then checked');
+    assert.ok(chatCalls.length >= 1, 'the chat model was called');
+    const sent = JSON.stringify(chatCalls[0].messages);
+    assert.ok(!sent.includes('image_url') && !sent.includes(png), 'the chat model must receive no image');
+    assert.match(sent, /white wall/); assert.match(sent, /checked by/); assert.match(sent, /imageId=image_/);
+    assert.equal(res.status, 200);
   } finally { globalThis.fetch = nativeFetch; await new Promise((r) => server.close(r)); }
 });
 
@@ -138,4 +148,54 @@ test('fetch_url page capture: DevTools pipe client, section screenshots and form
   const p = cdp.send('Page.navigate', { url: 'x' });
   b.write(`${JSON.stringify({ id: 1, error: { message: 'Cannot navigate' } })}\0`);
   await assert.rejects(p, /Cannot navigate/);
+});
+
+test('the detailed prompt asks for an element inventory, positions and type-specific checklists', async () => {
+  const { DEFAULT_PROMPT, verifyPrompt, pageSectionPrompt } = await load('src/utils/imageArchive.js');
+  for (const want of ['IMAGE TYPE', 'POSITIONS', '1. TEXT', '2. LAYOUT', '3. ELEMENT INVENTORY', 'E1, E2, E3', '4. COLOURS', '5. STYLE', '6. TYPE-SPECIFIC DETAILS', 'Code editor, terminal or logs', 'Diagram or flowchart', 'Chart:', 'Table or spreadsheet', '7. PROBLEMS AND UNCERTAINTY', '[unreadable]', '0/O, 1/l/I']) assert.ok(DEFAULT_PROMPT.includes(want), want);
+  const check = verifyPrompt('IMAGE TYPE: a login page. E1 button "Sign in".');
+  assert.ok(check.startsWith('You are checking'));
+  assert.ok(check.includes('E1 button "Sign in"') && check.includes('8. CHECK NOTES') && check.includes('3. ELEMENT INVENTORY'));
+  assert.ok(pageSectionPrompt('https://a.test', 2, 3, 1100, 2200).includes('section 2 of 3'));
+});
+
+test('second check: prefers a different model, rejects a check that drops content, keeps the draft if no check works', async () => {
+  const { analyzeImage, deleteImage } = await load('src/utils/imageArchive.js');
+  const store = await load('src/config/store.js');
+  store.resetVisionToDefault();
+  fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({ keys: [
+    { id: 'g', providerId: 'groq', apiKey: 'fake-groq', enabled: true, status: 'Active' },
+    { id: 'mi', providerId: 'mistral', apiKey: 'fake-key', enabled: true, status: 'Active' }
+  ], customProviders: [], groups: { OPUS: [], SONNET: [], HAIKU: [] } }));
+  const draft = 'IMAGE TYPE: screenshot of a settings page. 1. TEXT: "Save changes", "Cancel". 3. ELEMENT INVENTORY: E1 button "Save changes", E2 button "Cancel".';
+  const nativeFetch = globalThis.fetch;
+  const run = async (dataUrl, answerCheck) => {
+    const seen = [];
+    globalThis.fetch = async (endpoint, opts) => {
+      const body = JSON.parse(opts.body); const checking = body.messages[0].content[0].text.startsWith('You are checking');
+      seen.push(`${checking ? 'check' : 'describe'} ${body.model}`);
+      if (checking) assert.ok(body.messages[0].content[0].text.includes(draft), 'the check sees the draft');
+      const content = checking ? answerCheck(body.model) : draft;
+      return content === null ? new Response('{"error":{"message":"down"}}', { status: 503 }) : new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+    };
+    try { return { image: await analyzeImage({ dataUrl, filename: 'settings.png' }), seen }; } finally { globalThis.fetch = nativeFetch; }
+  };
+  const pngs = ['iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPgPAAEDAQDxVPGUAAAAAElFTkSuQmCC', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYPgPAAEEAQB9ssjfAAAAAElFTkSuQmCC'].map((b) => `data:image/png;base64,${b}`);
+  // 1. Groq describes; Mistral (a different model) checks and its corrected text is kept.
+  const corrected = `${draft} E3 link "Reset to defaults" (bottom-left, ~10% across, ~92% down).\n8. CHECK NOTES: added E3.`;
+  const a = await run(pngs[0], () => corrected);
+  assert.deepEqual(a.seen, ['describe qwen/qwen3.8-27b', 'check mistral-small-latest']);
+  assert.match(a.image.summary, /Reset to defaults/); assert.match(a.image.describedBy, /Qwen.*checked by.*Mistral/i);
+  assert.equal(a.image.checkedBy.providerId, 'mistral');
+  deleteImage(a.image.imageId);
+  // 2. A check that throws most of the description away is not trusted; the next model checks instead.
+  const b = await run(pngs[1], (model) => (model === 'mistral-small-latest' ? 'Looks fine.' : corrected));
+  assert.deepEqual(b.seen, ['describe qwen/qwen3.8-27b', 'check mistral-small-latest', 'check qwen/qwen3.8-27b']);
+  assert.match(b.image.summary, /Reset to defaults/); assert.equal(b.image.checkedBy.providerId, 'groq');
+  deleteImage(b.image.imageId);
+  // 3. Every check fails: the first description is kept and says so.
+  const c = await run(pngs[2], () => null);
+  assert.equal(c.image.summary.startsWith(draft), true);
+  assert.match(c.image.summary, /Not double-checked/); assert.equal(c.image.checkedBy, null);
+  deleteImage(c.image.imageId);
 });
