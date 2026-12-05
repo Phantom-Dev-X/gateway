@@ -81,6 +81,22 @@ export class GatewayClient {
     }
   }
 
+  /** Offline speech to text: the gateway records the microphone and transcribes with Parakeet. */
+  async stt(action: "start" | "stop" | "cancel"): Promise<{ text?: string; note?: string; seconds?: number; recording?: { maxSeconds?: number } }> {
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}/api/stt/${action}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        signal: AbortSignal.timeout(action === "stop" ? 120000 : 30000),
+      });
+    } catch {
+      throw new Error(`Kairo can't reach the gateway at ${this.baseUrl}. Start the gateway, then try the microphone again.`);
+    }
+    const body: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `Speech to text failed (HTTP ${res.status}).`);
+    return body;
+  }
+
   /** The gateway's image-model chain (editable on the dashboard) describes the image; first working model wins. */
   async analyzeImage(dataUrl: string, filename: string, signal?: AbortSignal): Promise<{ imageId: string; cached: boolean }> {
     const res = await fetch(`${this.baseUrl}/api/images/analyze`, {

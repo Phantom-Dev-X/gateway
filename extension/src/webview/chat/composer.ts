@@ -15,6 +15,7 @@ export function initComposer(onSend: (text: string) => void) {
   $("#sendButton").addEventListener("click", () => (state.busy ? send({ type: "stop" }) : submit()));
   $("#attachBtn").addEventListener("click", () => send({ type: "attachImage" }));
   $("#contextBtn").addEventListener("click", () => send({ type: "attachActiveFile" }));
+  initVoice(input, grow);
 
   function submit() {
     const text = input.value.trim();
@@ -79,6 +80,94 @@ export function initComposer(onSend: (text: string) => void) {
     const uris = (e.dataTransfer?.getData("text/uri-list") || "").split(/\r?\n/).filter((u) => u.startsWith("file:"));
     for (const u of uris) send({ type: "attachDropped", path: decodeURIComponent(u.replace(/^file:\/\//, "")).replace(/^\/([a-zA-Z]:)/, "$1") });
   });
+}
+
+// ── Voice input ──────────────────────────────────────────────────────────────────────────────────
+// Tap the mic to speak, tap again to finish (Esc cancels). The gateway records and transcribes
+// offline; the text is put into the box at the cursor for you to check before sending.
+type VoiceState = "idle" | "starting" | "recording" | "transcribing";
+let voiceState: VoiceState = "idle";
+let voiceInput: HTMLTextAreaElement | null = null;
+let voiceGrow: () => void = () => {};
+let voiceBar: HTMLElement | null = null;
+let voiceTimer: ReturnType<typeof setInterval> | undefined;
+let voiceStarted = 0;
+let voiceMax = 300;
+let voiceCaret: { start: number; end: number } | null = null;
+
+function initVoice(input: HTMLTextAreaElement, grow: () => void) {
+  voiceInput = input; voiceGrow = grow;
+  const mic = $("#micBtn");
+  mic.addEventListener("click", () => {
+    if (voiceState === "idle") {
+      if (input.disabled) { toast("Choose an option on the plan first"); return; }
+      voiceCaret = { start: input.selectionStart ?? input.value.length, end: input.selectionEnd ?? input.value.length };
+      send({ type: "voice", action: "start" });
+      setVoice("starting");
+    } else if (voiceState === "recording") {
+      send({ type: "voice", action: "stop" });
+      setVoice("transcribing");
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && (voiceState === "recording" || voiceState === "starting")) {
+      e.preventDefault();
+      send({ type: "voice", action: "cancel" });
+      setVoice("idle");
+      toast("Recording cancelled");
+    }
+  });
+}
+
+function fmt(sec: number) { return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; }
+
+function setVoice(next: VoiceState) {
+  voiceState = next;
+  const mic = document.getElementById("micBtn");
+  mic?.classList.toggle("recording", next === "recording" || next === "starting");
+  mic?.classList.toggle("transcribing", next === "transcribing");
+  mic?.setAttribute("aria-label", next === "recording" ? "Finish recording" : next === "transcribing" ? "Transcribing" : "Voice input");
+  mic?.setAttribute("title", next === "recording" ? "Tap to finish · Esc to cancel" : next === "transcribing" ? "Turning your speech into text…" : "Voice input: tap to speak, tap again to finish (offline, English)");
+  clearInterval(voiceTimer);
+  if (next === "idle") { voiceBar?.remove(); voiceBar = null; return; }
+  const composer = voiceInput?.closest<HTMLElement>(".composer");
+  if (!voiceBar && composer) { voiceBar = el("div", "voice-bar"); composer.prepend(voiceBar); }
+  if (!voiceBar) return;
+  if (next === "starting") voiceBar.innerHTML = `<span class="voice-dot"></span><span>Starting the microphone…</span><span class="voice-hint">Esc to cancel</span>`;
+  if (next === "transcribing") voiceBar.innerHTML = `<span class="voice-wave"></span><span>Turning speech into text…</span>`;
+  if (next === "recording") {
+    const paint = () => {
+      const sec = Math.floor((Date.now() - voiceStarted) / 1000);
+      if (voiceBar) voiceBar.innerHTML = `<span class="voice-dot live"></span><span>Listening… ${fmt(sec)}</span><span class="voice-hint">tap ■ to finish · Esc to cancel</span>`;
+      // Safety net: the gateway stops at the limit anyway; finish here so the text still arrives.
+      if (sec >= voiceMax && voiceState === "recording") { send({ type: "voice", action: "stop" }); setVoice("transcribing"); }
+    };
+    paint();
+    voiceTimer = setInterval(paint, 500);
+  }
+}
+
+/** Host → webview: recording state, and the recognised text when finished. */
+export function onVoiceState(msg: { state: VoiceState; text?: string; note?: string; error?: string; maxSeconds?: number }) {
+  if (msg.state === "recording") { voiceStarted = Date.now(); voiceMax = msg.maxSeconds || 300; }
+  setVoice(msg.state);
+  if (msg.state !== "idle") return;
+  if (msg.error) { toast(msg.error.length > 160 ? `${msg.error.slice(0, 157)}…` : msg.error); return; }
+  const text = (msg.text || "").trim();
+  if (!text) { if (msg.note) toast(msg.note); return; }
+  const input = voiceInput;
+  if (!input) return;
+  const at = voiceCaret && voiceCaret.end <= input.value.length ? voiceCaret : { start: input.value.length, end: input.value.length };
+  const before = input.value.slice(0, at.start);
+  const after = input.value.slice(at.end);
+  const lead = before && !/\s$/.test(before) ? " " : "";
+  const tail = after && !/^\s/.test(after) ? " " : "";
+  input.value = `${before}${lead}${text}${tail}${after}`;
+  const caret = (before + lead + text).length;
+  voiceGrow();
+  input.focus();
+  input.setSelectionRange(caret, caret);
+  voiceCaret = null;
 }
 
 function readInBrowser(f: File) {

@@ -564,6 +564,31 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   }
 
   /** Every host → webview message goes through here; a finished turn also saves the conversation. */
+  /** Microphone button: recording happens in the gateway (webviews cannot use the microphone). */
+  private async voice(action: "start" | "stop" | "cancel") {
+    try {
+      if (action === "start") {
+        this.post({ type: "voiceState", state: "starting" });
+        const r = await this.gateway.stt("start");
+        this.post({ type: "voiceState", state: "recording", maxSeconds: r.recording?.maxSeconds ?? 300 });
+      } else if (action === "stop") {
+        this.post({ type: "voiceState", state: "transcribing" });
+        const r = await this.gateway.stt("stop");
+        this.post({ type: "voiceState", state: "idle", text: r.text || "", note: r.text ? undefined : r.note });
+      } else {
+        await this.gateway.stt("cancel").catch(() => undefined);
+        this.post({ type: "voiceState", state: "idle" });
+      }
+    } catch (err: any) {
+      const message = String(err?.message || err);
+      this.post({ type: "voiceState", state: "idle", error: message });
+      if (/not downloaded|not installed|npm install/i.test(message)) {
+        const pick = await vscode.window.showWarningMessage(message, "Open gateway dashboard");
+        if (pick) void vscode.env.openExternal(vscode.Uri.parse(this.gateway.url));
+      }
+    }
+  }
+
   post(msg: ToWebview) {
     if (msg.type === "chatEnd") {
       const snapshot = this.loop.conversationSnapshot();
@@ -718,6 +743,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "planDecision": this.loop.decidePlan(msg.callId, msg.approved, msg.feedback); break;
       case "attachActiveFile": this.attachActiveFile(); break;
       case "attachDropped": await this.attachPath(msg.path); break;
+      case "voice": await this.voice(msg.action); break;
       case "attachImage": {
         const chosen = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: "Attach" });
         if (chosen) for (const uri of chosen) await this.attachPath(uri.fsPath);

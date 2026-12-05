@@ -253,6 +253,8 @@ export type ToWebview =
   | { type: "resumeStart"; turnId: string; text: string }
   | { type: "restored"; text: string; undoCp?: string }
   | { type: "composerFill"; text: string }
+  /** Offline speech to text (gateway): recording state and, when finished, the recognised text. */
+  | { type: "voiceState"; state: "idle" | "starting" | "recording" | "transcribing"; text?: string; note?: string; error?: string; maxSeconds?: number }
   | { type: "changes"; scope: "chat" | "workspace"; groups: ChangeGroupView[]; stats: { records: number; checkpoints: number; oldestRestorable: number | null } }
   | { type: "diff"; path: string; title: string; ids: string[]; rows: DiffRowView[]; binary?: boolean; tooLarge?: boolean; missing?: boolean; added: number; removed: number }
   | ({ type: "mapState"; background?: boolean; error?: string } & MapStateView)
@@ -277,6 +279,7 @@ export type FromWebview =
   | { type: "attachActiveFile" }
   | { type: "attachDropped"; path: string }
   | { type: "attachImage" }
+  | { type: "voice"; action: "start" | "stop" | "cancel" }
   | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
   | { type: "listChats" }
   | { type: "openChat"; id: string }

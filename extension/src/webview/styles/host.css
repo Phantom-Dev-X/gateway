@@ -312,3 +312,23 @@ body.kairo .composer-wrap { padding-top: 8px; }
 /* Terminal card: "Tell Kairo instead" */
 .interaction-card.terminal .feedback-row { flex: 1 1 100%; margin-top: 0; }
 .terminal-feedback { margin-top: 6px; padding: 6px 8px; border-left: 2px solid var(--amber); border-radius: 0 6px 6px 0; background: rgba(237,199,131,.07); color: #e9d6ad; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }
+
+/* Voice input (mic button next to Send) */
+body.kairo .composerend { display: flex; align-items: flex-end; gap: 4px; flex: none; }
+body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
+.micbtn .micstop-icon, .micbtn .mic-spin { display: none; }
+.micbtn.recording { color: #ff8a95; background: rgba(238, 96, 112, .14); border-color: rgba(238, 96, 112, .35); }
+.micbtn.recording .mic-icon { display: none; }
+.micbtn.recording .micstop-icon { display: block; width: 11px; height: 11px; }
+.micbtn.recording::after { content: ""; position: absolute; inset: -3px; border-radius: 10px; border: 1px solid rgba(238, 96, 112, .5); animation: micPulse 1.4s ease-out infinite; pointer-events: none; }
+.micbtn.transcribing { pointer-events: none; }
+.micbtn.transcribing .mic-icon { display: none; }
+.micbtn.transcribing .mic-spin { display: block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(178, 165, 255, .25); border-top-color: #b2a5ff; animation: micSpin .8s linear infinite; }
+@keyframes micPulse { from { opacity: .9; transform: scale(1); } to { opacity: 0; transform: scale(1.35); } }
+@keyframes micSpin { to { transform: rotate(360deg); } }
+.voice-bar { display: flex; align-items: center; gap: 7px; margin: -1px 0 6px; padding: 5px 8px; border-radius: 7px; background: rgba(238, 96, 112, .07); border: 1px solid rgba(238, 96, 112, .18); color: #e8cdd1; font-size: 9px; }
+.voice-bar .voice-hint { margin-left: auto; color: #8d97a8; font-size: 8px; }
+.voice-dot { width: 7px; height: 7px; border-radius: 50%; background: #9aa3b2; flex: none; }
+.voice-dot.live { background: #ff6b7a; animation: micBlink 1s ease-in-out infinite; }
+.voice-wave { width: 10px; height: 10px; border-radius: 50%; border: 2px solid rgba(178, 165, 255, .25); border-top-color: #b2a5ff; animation: micSpin .8s linear infinite; flex: none; }
+@keyframes micBlink { 50% { opacity: .35; } }

@@ -38,6 +38,7 @@ import { searchFileChunks } from '../utils/fileChunker.js';
 import { analyzeImage, recallImage, recallImageNote, listImageNotes, imageInspectionStatus, inspectImage, originalImage, findImages, deleteImage } from '../utils/imageArchive.js';
 import { createPlan, getPlan, nextStage, completeStage, finishPlan } from '../utils/stagePlans.js';
 import { usageSummary, getBudgets, setBudget } from '../utils/usageLedger.js';
+import sttRoutes from './stt.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -125,7 +126,7 @@ function readJsonOrEmpty(filePath) {
 }
 
 // Sensitive local file and plan data must not be readable by arbitrary websites.
-router.use(['/chunks', '/plans', '/memory', '/images', '/mcp', '/keys', '/turns'], (req, res, next) => {
+router.use(['/chunks', '/plans', '/memory', '/images', '/mcp', '/keys', '/turns', '/stt'], (req, res, next) => {
   const origin = req.get('origin');
   if (!origin) return next();
   try {
@@ -136,6 +137,9 @@ router.use(['/chunks', '/plans', '/memory', '/images', '/mcp', '/keys', '/turns'
     return next();
   } catch { return res.status(403).json({ error: 'Invalid origin' }); }
 });
+
+// Offline speech to text (microphone on this computer). Behind the local-origin guard above.
+router.use('/stt', sttRoutes);
 
 // A deliberately narrow bridge: other MCP tools include arbitrary shell and external image sends.
 // They are not exposed here, so extension safety/approval policies cannot be bypassed.

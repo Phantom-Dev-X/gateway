@@ -14,7 +14,7 @@ import { send, webviewState } from "./core/vscode";
 import { toast } from "./core/toast";
 import { showView, wireBackButtons, onViewChange } from "./core/views";
 import * as chat from "./chat/conversation";
-import { initComposer, addAttachment, clearAttachments } from "./chat/composer";
+import { initComposer, addAttachment, clearAttachments, onVoiceState } from "./chat/composer";
 import { showWelcome } from "./chat/welcome";
 import { onMapProgress, onMapState, openWorkspaceMap } from "./chat/workspaceMap";
 import { replay } from "./chat/replay";
@@ -258,6 +258,7 @@ function onHost(msg: ToWebview) {
     case "mapState": onMapState(msg); break;
     case "mapProgress": onMapProgress(msg); break;
     case "restored": addRestoreNote(msg.text, msg.undoCp); refreshIfOpen(); break;
+    case "voiceState": onVoiceState(msg); break;
     case "composerFill": {
       const input = $<HTMLTextAreaElement>("#promptInput");
       input.value = msg.text;

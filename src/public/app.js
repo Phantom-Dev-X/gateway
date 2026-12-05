@@ -664,3 +664,70 @@ async function loadUsage() {
   $('#usage-providers').innerHTML = usedBy.length ? usedBy.map((p) => `<details class="usage-provider"><summary><strong>${escapeHtml(p.name)}</strong><span>${fmtTokens(p.total)} · ${p.requests} req</span></summary>${p.keys.map((k) => `<div class="usage-line sub"><div><strong>${escapeHtml(k.label || (k.keyId ? `key ${k.keyId.slice(0, 8)}` : 'default'))}${k.removed ? ' <em class="muted usage-removed">(removed)</em>' : ''}</strong><small class="muted">↑ ${fmtTokens(k.prompt)} · ↓ ${fmtTokens(k.completion)} · ${k.requests} req${k.estimated ? ` · ≈${fmtTokens(k.estimated)} estimated` : ''}</small></div><span>${fmtTokens(k.total)}</span></div>`).join('')}</details>`).join('') : '<p class="muted">No provider calls yet today.</p>';
 }
 $('#refresh-usage-btn')?.addEventListener('click', loadUsage);
+
+// Voice input: model download, status and a record button (handy for testing and for copying text
+// into apps without a mic button, such as Claude Desktop).
+const voice = { status: null, timer: null, poll: null, startedAt: 0 };
+function renderVoice() {
+  const st = voice.status;
+  const pill = $('#voice-pill'); const detail = $('#voice-detail');
+  if (!pill || !st) return;
+  const dl = st.download || {};
+  const recording = st.recording?.active;
+  let label; let text;
+  if (!st.engine?.ok) { label = 'Engine missing'; text = 'The speech engine is not installed. Run npm install in the gateway folder, then restart the gateway.'; }
+  else if (dl.active) { label = dl.phase === 'unpacking' ? 'Unpacking…' : `Downloading ${Math.floor((dl.received / dl.total) * 100)}%`; text = `${(dl.received / 1e6).toFixed(0)} of ${(dl.total / 1e6).toFixed(0)} MB. You can keep using the gateway meanwhile.`; }
+  else if (!st.modelPresent) { label = 'Not installed'; text = dl.error ? `Last download failed: ${dl.error}` : 'Download the speech model once (480 MB; about 510 MB on disk, ~1 GB of memory while loaded).'; }
+  else if (!st.recorder) { label = 'No recorder'; text = 'No audio recorder was found on this computer.'; }
+  else if (recording) { label = 'Recording'; text = 'Listening… press Stop when you finish speaking.'; }
+  else { label = 'Ready'; text = st.loaded ? 'Model loaded.' : 'Model installed. It loads on first use (a few seconds) and unloads after 10 idle minutes.'; }
+  pill.textContent = label;
+  detail.textContent = text;
+  $('#voice-download').hidden = !st.engine?.ok || st.modelPresent || dl.active;
+  $('#voice-record').hidden = !st.ready;
+  $('#voice-record').textContent = recording ? `■ Stop (${Math.round((Date.now() - voice.startedAt) / 1000)}s)` : '🎤 Record';
+  $('#voice-cancel').hidden = !recording;
+}
+async function refreshVoice() {
+  try { voice.status = await api('/api/stt/status'); } catch { return; }
+  if (voice.status.recording?.active && !voice.startedAt) voice.startedAt = voice.status.recording.startedAt;
+  renderVoice();
+  clearTimeout(voice.poll);
+  if (voice.status.download?.active) voice.poll = setTimeout(refreshVoice, 1000);
+}
+$('#voice-download')?.addEventListener('click', async () => {
+  try { await api('/api/stt/setup', { method: 'POST' }); showToast('Downloading the speech model…'); }
+  catch (err) { showToast(err.message); }
+  refreshVoice();
+});
+$('#voice-record')?.addEventListener('click', async () => {
+  const btn = $('#voice-record'); const out = $('#voice-result');
+  if (voice.status?.recording?.active) {
+    clearInterval(voice.timer); btn.disabled = true; btn.textContent = 'Transcribing…';
+    try {
+      const r = await api('/api/stt/stop', { method: 'POST' });
+      out.textContent = r.text || r.note || '(nothing recognised)';
+      out.classList.remove('hidden'); $('#voice-copy').hidden = !r.text;
+      if (r.text) showToast(`Transcribed ${r.seconds?.toFixed(1)} s of speech in ${(r.ms / 1000).toFixed(1)} s`);
+    } catch (err) { showToast(err.message); }
+    btn.disabled = false; voice.startedAt = 0; refreshVoice();
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await api('/api/stt/start', { method: 'POST' });
+    voice.startedAt = Date.now();
+    voice.timer = setInterval(renderVoice, 1000);
+  } catch (err) { showToast(err.message); }
+  btn.disabled = false; refreshVoice();
+});
+$('#voice-cancel')?.addEventListener('click', async () => {
+  clearInterval(voice.timer); voice.startedAt = 0;
+  try { await api('/api/stt/cancel', { method: 'POST' }); } catch { /* already stopped */ }
+  refreshVoice();
+});
+$('#voice-copy')?.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('#voice-result').textContent); showToast('Copied'); }
+  catch { showToast('Select the text and copy it'); }
+});
+refreshVoice();

@@ -169,6 +169,23 @@
 
       <!-- TAB 3: CONNECT CLIENTS -->
       <section id="tab-connect" class="tab-panel">
+        <div class="card" id="voice-card" style="margin-bottom:16px">
+          <div class="card-header">
+            <div>
+              <h2>Voice input (offline speech to text)</h2>
+              <p class="muted">Parakeet TDT 0.6B v2 (NVIDIA), English, runs on this computer — nothing is sent online. Used by the microphone button in Kairo. Recording uses the Windows default microphone.</p>
+            </div>
+            <span class="pill pill-muted" id="voice-pill" style="white-space:nowrap">Checking…</span>
+          </div>
+          <p class="muted" id="voice-detail"></p>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+            <button class="btn btn-primary btn-sm" id="voice-download" hidden>Download speech model (480 MB)</button>
+            <button class="btn btn-secondary btn-sm" id="voice-record" hidden>🎤 Record</button>
+            <button class="btn btn-ghost btn-sm" id="voice-cancel" hidden>Cancel</button>
+            <button class="btn btn-ghost btn-sm" id="voice-copy" hidden>Copy text</button>
+          </div>
+          <pre id="voice-result" class="model-test-result hidden" role="status" aria-live="polite" style="white-space:pre-wrap"></pre>
+        </div>
         <div class="connect-grid">
           <div class="card">
             <div class="card-header">

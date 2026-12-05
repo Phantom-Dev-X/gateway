@@ -24,3 +24,6 @@ data/last-claude-error.json
 data/captures/
 data/error-log.json
 workspace-map.md
+
+# Offline speech model (downloaded on demand, ≈510 MB)
+data/stt/
