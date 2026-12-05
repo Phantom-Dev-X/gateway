@@ -574,7 +574,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       } else if (action === "stop") {
         this.post({ type: "voiceState", state: "transcribing" });
         const r = await this.gateway.stt("stop");
-        this.post({ type: "voiceState", state: "idle", text: r.text || "", note: r.text ? undefined : r.note });
+        this.post({ type: "voiceState", state: "idle", text: r.text || "", note: r.text ? undefined : r.note, engine: r.engine });
       } else {
         await this.gateway.stt("cancel").catch(() => undefined);
         this.post({ type: "voiceState", state: "idle" });
@@ -744,6 +744,13 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "attachActiveFile": this.attachActiveFile(); break;
       case "attachDropped": await this.attachPath(msg.path); break;
       case "voice": await this.voice(msg.action); break;
+      case "loadImages": {
+        const ids = (Array.isArray(msg.ids) ? msg.ids : []).map(String).filter((id) => /^image_[a-f0-9]{64}$/.test(id)).slice(0, 8);
+        const images: { id: string; dataUrl: string }[] = [];
+        for (const id of ids) { const dataUrl = await this.gateway.imageDataUrl(id); if (dataUrl) images.push({ id, dataUrl }); }
+        this.post({ type: "imagesLoaded", key: String(msg.key || ""), images });
+        break;
+      }
       case "attachImage": {
         const chosen = await vscode.window.showOpenDialog({ canSelectMany: true, openLabel: "Attach" });
         if (chosen) for (const uri of chosen) await this.attachPath(uri.fsPath);

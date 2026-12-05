@@ -1,3 +1,4 @@
+import { fetchedUrl, pageImageRefs } from "./pageImages";
 import * as vscode from "vscode";
 import * as fs from "fs/promises";
 import { randomUUID } from "crypto";
@@ -19,7 +20,7 @@ import { loadProjectRules } from "./projectRules";
 import { autoContinueNote, looksLikeAnnouncement } from "./announce";
 import { stripGatewayTag } from "../gateway/reasoning";
 export { buildSystemPrompt } from "./prompts";
-import { Attachment, ChatMessage, GatewayMode, GatewayModel, PlanDraft, PlanProposal, Permissions, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
+import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
 
 
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
@@ -242,6 +243,18 @@ export class AgentLoop {
   /** Terminal commands the user allowed for the rest of this session ("Allow this session"). */
   private sessionAllowedCommands = new Set<string>();
   private pendingTerminalCommand: string | null = null;
+
+  private async showPageImages(callId: string, args: string, output: string, signal?: AbortSignal) {
+    const refs = pageImageRefs(output);
+    if (!refs.length || typeof this.gateway.imageDataUrl !== "function") return;
+    const images: PageImage[] = [];
+    for (const ref of refs) {
+      if (signal?.aborted) return;
+      const dataUrl = await this.gateway.imageDataUrl(ref.id).catch(() => null);
+      if (dataUrl) images.push({ id: ref.id, dataUrl, caption: ref.caption });
+    }
+    if (images.length) this.post({ type: "toolImages", callId, title: fetchedUrl(args), images });
+  }
 
   constructor(deps: AgentLoopDeps) {
     this.gateway = deps.gateway;
@@ -1076,6 +1089,8 @@ export class AgentLoop {
             ok: toolOk,
             summary: toolOutput.slice(0, 300),
           });
+          // Show the page screenshots fetch_url took (stored in the gateway) under the work log.
+          if (toolOk && tc.name === "fetch_url") await this.showPageImages(tc.id, tc.arguments, toolOutput, signal);
 
           const toolMsg: ChatMessage = {
             role: "tool",

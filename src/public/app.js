@@ -675,7 +675,12 @@ function renderVoice() {
   const dl = st.download || {};
   const recording = st.recording?.active;
   let label; let text;
-  if (!st.engine?.ok) { label = 'Engine missing'; text = 'The speech engine is not installed. Run npm install in the gateway folder, then restart the gateway.'; }
+  const basic = st.using === 'windows';
+  const upgrade = !st.engine?.ok ? 'For much better accuracy run npm install in the gateway folder, restart the gateway, then download the Parakeet model here.' : 'For much better accuracy, download the Parakeet model (480 MB, once).';
+  if (dl.active) { label = dl.phase === 'unpacking' ? 'Unpacking…' : `Downloading ${Math.floor((dl.received / dl.total) * 100)}%`; text = `${(dl.received / 1e6).toFixed(0)} of ${(dl.total / 1e6).toFixed(0)} MB.${basic ? ' Windows speech recognition works meanwhile.' : ' You can keep using the gateway meanwhile.'}`; }
+  else if (recording) { label = 'Recording'; text = 'Listening… press Stop when you finish speaking.'; }
+  else if (basic && st.recorder) { label = 'Ready (Windows speech)'; text = `Using the speech recognition built into Windows for now: offline, but less accurate and without punctuation. ${dl.error ? `Last Parakeet download failed: ${dl.error}. ` : ''}${upgrade}`; }
+  else if (!st.engine?.ok) { label = 'Engine missing'; text = 'The speech engine is not installed. Run npm install in the gateway folder, then restart the gateway.'; }
   else if (dl.active) { label = dl.phase === 'unpacking' ? 'Unpacking…' : `Downloading ${Math.floor((dl.received / dl.total) * 100)}%`; text = `${(dl.received / 1e6).toFixed(0)} of ${(dl.total / 1e6).toFixed(0)} MB. You can keep using the gateway meanwhile.`; }
   else if (!st.modelPresent) { label = 'Not installed'; text = dl.error ? `Last download failed: ${dl.error}` : 'Download the speech model once (480 MB; about 510 MB on disk, ~1 GB of memory while loaded).'; }
   else if (!st.recorder) { label = 'No recorder'; text = 'No audio recorder was found on this computer.'; }
@@ -708,7 +713,7 @@ $('#voice-record')?.addEventListener('click', async () => {
       const r = await api('/api/stt/stop', { method: 'POST' });
       out.textContent = r.text || r.note || '(nothing recognised)';
       out.classList.remove('hidden'); $('#voice-copy').hidden = !r.text;
-      if (r.text) showToast(`Transcribed ${r.seconds?.toFixed(1)} s of speech in ${(r.ms / 1000).toFixed(1)} s`);
+      if (r.text) showToast(`Transcribed ${r.seconds?.toFixed(1)} s of speech in ${(r.ms / 1000).toFixed(1)} s${r.engine === 'windows' ? ' (Windows speech)' : ''}`);
     } catch (err) { showToast(err.message); }
     btn.disabled = false; voice.startedAt = 0; refreshVoice();
     return;

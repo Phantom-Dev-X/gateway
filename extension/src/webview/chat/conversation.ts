@@ -435,3 +435,84 @@ export function clearConversation() {
   worklog = null;
   conv().innerHTML = "";
 }
+
+/* ---------------- page screenshots (fetch_url) ---------------- */
+
+const pendingStrips = new Map<string, HTMLElement>();
+let stripSeq = 0;
+
+function hostOf(url: string) { try { return new URL(url).host; } catch { return url; } }
+
+function imageStrip(title: string, captions: string[]): HTMLElement {
+  const box = el("div", "page-shots");
+  box.innerHTML = `<div class="page-shots-head"><span class="page-shots-icon">▣</span><span>Page screenshots${title ? ` · <span class="page-shots-url" title="${esc(title)}">${esc(hostOf(title))}</span>` : ""}</span><span class="page-shots-count">${captions.length}</span></div><div class="page-shots-row"></div>`;
+  const row = $(".page-shots-row", box);
+  captions.forEach((caption) => {
+    const fig = el("figure", "page-shot loading");
+    fig.innerHTML = `<div class="page-shot-frame"></div><figcaption>${esc(caption)}</figcaption>`;
+    row.appendChild(fig);
+  });
+  return box;
+}
+
+function fillShot(fig: Element | undefined, dataUrl: string | undefined, caption: string, title: string) {
+  if (!fig) return;
+  fig.classList.remove("loading");
+  const frame = fig.querySelector(".page-shot-frame") as HTMLElement;
+  if (!dataUrl) { fig.classList.add("missing"); frame.textContent = "No longer stored"; return; }
+  const img = document.createElement("img");
+  img.src = dataUrl; img.alt = caption; img.loading = "lazy";
+  frame.replaceChildren(img);
+  fig.setAttribute("tabindex", "0");
+  fig.setAttribute("role", "button");
+  fig.setAttribute("aria-label", `Open ${caption}`);
+  const open = () => openLightbox(dataUrl, `${hostOf(title)} · ${caption}`);
+  fig.addEventListener("click", open);
+  fig.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") open(); });
+}
+
+/** Live: screenshots arrived for a fetch_url call. They sit below the steps so far. */
+export function addPageImages(title: string, images: { id: string; dataUrl: string; caption: string }[]) {
+  closeWorklog(false);
+  const box = imageStrip(title, images.map((i) => i.caption));
+  const figs = box.querySelectorAll(".page-shot");
+  images.forEach((img, i) => fillShot(figs[i], img.dataUrl, img.caption, title));
+  append(box);
+  record({ kind: "images", title, ids: images.map((i) => i.id), captions: images.map((i) => i.caption) });
+  scrollDown();
+}
+
+/** Saved chat: show placeholders and ask the host for the images. */
+export function addPageImagesStatic(title: string, ids: string[], captions: string[]) {
+  const box = imageStrip(title, captions);
+  box.dataset.ids = JSON.stringify(ids);
+  box.dataset.title = title;
+  append(box);
+  const key = `s${++stripSeq}`;
+  pendingStrips.set(key, box);
+  send({ type: "loadImages", key, ids });
+}
+
+export function onImagesLoaded(key: string, images: { id: string; dataUrl: string }[]) {
+  const box = pendingStrips.get(key);
+  if (!box) return;
+  pendingStrips.delete(key);
+  const ids: string[] = JSON.parse(box.dataset.ids || "[]");
+  const figs = box.querySelectorAll(".page-shot");
+  ids.forEach((id, i) => fillShot(figs[i], images.find((x) => x.id === id)?.dataUrl, figs[i]?.querySelector("figcaption")?.textContent || "", box.dataset.title || ""));
+}
+
+function openLightbox(src: string, caption: string) {
+  document.querySelector(".lightbox")?.remove();
+  const overlay = el("div", "lightbox");
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-label", caption);
+  overlay.innerHTML = `<div class="lightbox-bar"><span>${esc(caption)}</span><button class="iconbtn lightbox-close" type="button" aria-label="Close">×</button></div><div class="lightbox-body"><img alt="${esc(caption)}"></div>`;
+  (overlay.querySelector("img") as HTMLImageElement).src = src;
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
+  overlay.addEventListener("click", (e) => { if (e.target === overlay || (e.target as HTMLElement).closest(".lightbox-close")) close(); });
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(overlay);
+  (overlay.querySelector(".lightbox-close") as HTMLElement).focus();
+}

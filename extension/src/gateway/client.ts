@@ -81,8 +81,22 @@ export class GatewayClient {
     }
   }
 
+  /** The original of an image stored in the gateway, as a data URL (null if missing or too big). */
+  async imageDataUrl(id: string, signal?: AbortSignal): Promise<string | null> {
+    if (!/^image_[a-f0-9]{64}$/.test(id)) return null;
+    try {
+      const res = await fetch(`${this.baseUrl}/api/images/${id}/original`, { signal: signal || AbortSignal.timeout(10000) });
+      if (!res.ok) return null;
+      const type = (res.headers.get("content-type") || "image/png").split(";")[0].trim();
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(type)) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 8 * 1024 * 1024) return null;
+      return `data:${type};base64,${buf.toString("base64")}`;
+    } catch { return null; }
+  }
+
   /** Offline speech to text: the gateway records the microphone and transcribes with Parakeet. */
-  async stt(action: "start" | "stop" | "cancel"): Promise<{ text?: string; note?: string; seconds?: number; recording?: { maxSeconds?: number } }> {
+  async stt(action: "start" | "stop" | "cancel"): Promise<{ text?: string; note?: string; seconds?: number; engine?: "parakeet" | "windows"; recording?: { maxSeconds?: number } }> {
     let res: Response;
     try {
       res = await fetch(`${this.baseUrl}/api/stt/${action}`, {

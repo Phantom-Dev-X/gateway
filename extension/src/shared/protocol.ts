@@ -105,6 +105,8 @@ export type StagePhase = "working" | "editing" | "checking" | "completed" | "wai
 /* Saved transcript (what the webview re-renders when a chat reopens)  */
 /* ------------------------------------------------------------------ */
 
+export interface PageImage { id: string; dataUrl: string; caption: string }
+
 export type UiHistEntry =
   | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
   /** End of a request: the rewind point "after this reply" and its changed-file count. */
@@ -122,6 +124,8 @@ export type UiHistEntry =
   | { kind: "error"; text: string; resumable?: boolean; stopped?: boolean }
   | { kind: "note"; text: string }
   | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
+  /** Page screenshots from fetch_url; only the image IDs are saved (the gateway keeps the files). */
+  | { kind: "images"; title: string; ids: string[]; captions: string[] }
   | { kind: "question"; question: string; options?: string[]; answer?: string }
   | { kind: "terminal"; command: string; output: string; exitCode?: number | null; status: TerminalStatus; reason?: string; feedback?: string }
   | { kind: "plan"; summary: string; steps: string[]; files: string[]; verification?: string; status: PlanCardStatus; feedback?: string }
@@ -254,7 +258,11 @@ export type ToWebview =
   | { type: "restored"; text: string; undoCp?: string }
   | { type: "composerFill"; text: string }
   /** Offline speech to text (gateway): recording state and, when finished, the recognised text. */
-  | { type: "voiceState"; state: "idle" | "starting" | "recording" | "transcribing"; text?: string; note?: string; error?: string; maxSeconds?: number }
+  | { type: "voiceState"; state: "idle" | "starting" | "recording" | "transcribing"; text?: string; note?: string; error?: string; maxSeconds?: number; engine?: "parakeet" | "windows" }
+  /** Screenshots fetch_url took of a web page (images stored in the gateway). */
+  | { type: "toolImages"; callId: string; title: string; images: PageImage[] }
+  /** Images for a saved chat, loaded on demand (missing = no longer stored). */
+  | { type: "imagesLoaded"; key: string; images: { id: string; dataUrl: string }[] }
   | { type: "changes"; scope: "chat" | "workspace"; groups: ChangeGroupView[]; stats: { records: number; checkpoints: number; oldestRestorable: number | null } }
   | { type: "diff"; path: string; title: string; ids: string[]; rows: DiffRowView[]; binary?: boolean; tooLarge?: boolean; missing?: boolean; added: number; removed: number }
   | ({ type: "mapState"; background?: boolean; error?: string } & MapStateView)
@@ -280,6 +288,7 @@ export type FromWebview =
   | { type: "attachDropped"; path: string }
   | { type: "attachImage" }
   | { type: "voice"; action: "start" | "stop" | "cancel" }
+  | { type: "loadImages"; key: string; ids: string[] }
   | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
   | { type: "listChats" }
   | { type: "openChat"; id: string }

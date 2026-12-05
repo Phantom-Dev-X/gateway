@@ -148,13 +148,18 @@ function setVoice(next: VoiceState) {
 }
 
 /** Host → webview: recording state, and the recognised text when finished. */
-export function onVoiceState(msg: { state: VoiceState; text?: string; note?: string; error?: string; maxSeconds?: number }) {
+let toldBasicVoice = false;
+export function onVoiceState(msg: { state: VoiceState; text?: string; note?: string; error?: string; maxSeconds?: number; engine?: "parakeet" | "windows" }) {
   if (msg.state === "recording") { voiceStarted = Date.now(); voiceMax = msg.maxSeconds || 300; }
   setVoice(msg.state);
   if (msg.state !== "idle") return;
   if (msg.error) { toast(msg.error.length > 160 ? `${msg.error.slice(0, 157)}…` : msg.error); return; }
   const text = (msg.text || "").trim();
   if (!text) { if (msg.note) toast(msg.note); return; }
+  if (msg.engine === "windows" && !toldBasicVoice) {
+    toldBasicVoice = true;
+    toast("Used Windows speech (basic). Download Parakeet in the gateway dashboard for much better accuracy.");
+  }
   const input = voiceInput;
   if (!input) return;
   const at = voiceCaret && voiceCaret.end <= input.value.length ? voiceCaret : { start: input.value.length, end: input.value.length };

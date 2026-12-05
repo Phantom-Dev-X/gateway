@@ -259,6 +259,8 @@ function onHost(msg: ToWebview) {
     case "mapProgress": onMapProgress(msg); break;
     case "restored": addRestoreNote(msg.text, msg.undoCp); refreshIfOpen(); break;
     case "voiceState": onVoiceState(msg); break;
+    case "toolImages": chat.addPageImages(msg.title, msg.images); break;
+    case "imagesLoaded": chat.onImagesLoaded(msg.key, msg.images); break;
     case "composerFill": {
       const input = $<HTMLTextAreaElement>("#promptInput");
       input.value = msg.text;

@@ -156,3 +156,55 @@ test('real model: transcribes speech accurately through the API', { skip: !realD
     await new Promise((r) => server.close(r));
   }
 });
+
+// ── Windows built-in recogniser (fallback until Parakeet is installed) ─────────────────────────────
+import { tidyPhrases, parseOutput, transcribeWithWindows, windowsSpeechAvailable } from '../src/stt/windowsSpeech.js';
+
+function fakePowerShell(stdoutText, { code = 0, onSpawn } = {}) {
+  return (file, args, opts) => {
+    onSpawn?.(file, args, opts);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => {};
+    setImmediate(() => { child.stdout.emit('data', Buffer.from(stdoutText)); child.emit('close', code); });
+    return child;
+  };
+}
+
+function toneWav(seconds = 1.5, rate = 16000) {
+  const s = new Float32Array(Math.floor(seconds * rate));
+  for (let i = 0; i < s.length; i++) s[i] = 0.3 * Math.sin((2 * Math.PI * 220 * i) / rate);
+  return Buffer.from(encodeWav(s, rate));
+}
+
+test('windows fallback: phrases become sentences; only offered on Windows', () => {
+  assert.equal(tidyPhrases(['add a dark mode toggle', ' to the settings page ', '', 'is that okay?']), 'Add a dark mode toggle. To the settings page. Is that okay?');
+  assert.equal(windowsSpeechAvailable('win32'), true);
+  assert.equal(windowsSpeechAvailable('linux'), false);
+  assert.deepEqual(parseOutput('RECOGNIZER en-GB\r\nTEXT hello world\r\nDONE\r\n'), { culture: 'en-GB', text: 'Hello world.', finished: true });
+  assert.throws(() => parseOutput('NO_RECOGNIZER fr-FR\r\n'), (err) => err.code === 'NO_RECOGNIZER' && /Speech/.test(err.message) && /fr-FR/.test(err.message));
+});
+
+test('windows fallback: writes a 16-bit PCM file for powershell, returns tidy text, cleans up', async () => {
+  let seenFile = '';
+  const r = await transcribeWithWindows(toneWav(), {
+    spawnImpl: fakePowerShell('RECOGNIZER en-US\r\nTEXT please open the readme\r\nTEXT and fix the typo\r\nDONE\r\n', {
+      onSpawn: (file, args, opts) => {
+        assert.equal(file, 'powershell.exe');
+        assert.ok(args.includes('-EncodedCommand'));
+        seenFile = opts.env.KAIRO_SPEECH_WAV;
+        const w = parseWav(fs.readFileSync(seenFile));
+        assert.equal(w.sampleRate, 16000);
+      }
+    })
+  });
+  assert.equal(r.text, 'Please open the readme. And fix the typo.');
+  assert.equal(r.recognizer, 'en-US');
+  assert.ok(seenFile && !fs.existsSync(seenFile), 'temp file removed');
+  // Silence never reaches powershell.
+  let spawned = false;
+  const silent = await transcribeWithWindows(Buffer.from(encodeWav(new Float32Array(16000))), { spawnImpl: () => { spawned = true; } });
+  assert.match(silent.note, /No sound was recorded/); assert.equal(spawned, false);
+  // A failure with no text is reported.
+  await assert.rejects(transcribeWithWindows(toneWav(), { spawnImpl: fakePowerShell('', { code: 1 }) }), /Windows speech recognition failed/);
+  await assert.rejects(transcribeWithWindows(toneWav(), { spawnImpl: fakePowerShell('NO_RECOGNIZER \r\n', { code: 3 }) }), /not installed/);
+});

@@ -1,5 +1,5 @@
 import type { UiHistEntry } from "../../shared/protocol";
-import { addAssistantStatic, addError, addNote, addNotesStatic, addResume, addToolStatic, addUser, dateDivider } from "./conversation";
+import { addAssistantStatic, addError, addNote, addNotesStatic, addPageImagesStatic, addResume, addToolStatic, addUser, dateDivider } from "./conversation";
 import { addSelfCheck } from "../cards/selfCheck";
 import { addQuestionStatic } from "../cards/question";
 import { addTerminalStatic } from "../cards/terminal";
@@ -34,6 +34,7 @@ export function replay(entries: UiHistEntry[], title = "EARLIER") {
       }
       case "thinking": turnNotes = addNotesStatic(e.text, e.seconds, turnNotes); break;
       case "tool": addToolStatic(e.name, e.ok, e.args); break;
+      case "images": addPageImagesStatic(e.title || "", Array.isArray(e.ids) ? e.ids : [], Array.isArray(e.captions) ? e.captions : []); break;
       case "note": addNote(e.text, false); break;
       case "error": addError(e.text, false, !!e.resumable, { stopped: e.stopped, active: i === lastResumable && i > lastStart }); break;
       case "question": addQuestionStatic(e.question, e.answer); break;

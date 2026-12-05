@@ -55,11 +55,20 @@ async function ensureWorker() {
 /** Load the model ahead of time (e.g. when recording starts) so the result comes back faster. */
 export function warmUp() { return ensureWorker().catch(() => {}); }
 
+/** Too short or silent recordings get a helpful note without running any recogniser (null = go ahead). */
+export function quickCheck(samples, sampleRate) {
+  const seconds = samples.length / sampleRate;
+  const { peak } = levels(samples);
+  if (seconds < 0.3) return { text: '', seconds, peak, note: 'The recording was too short.' };
+  if (peak < 0.003) return { text: '', seconds, peak, note: 'No sound was recorded. Check that your microphone is the default input and not muted, and (Windows) that Settings → Privacy & security → Microphone allows desktop apps.' };
+  return null;
+}
+
 export async function transcribeSamples(samples, sampleRate) {
   const seconds = samples.length / sampleRate;
   const { peak, rms } = levels(samples);
-  if (seconds < 0.3) return { text: '', seconds, peak, note: 'The recording was too short.' };
-  if (peak < 0.003) return { text: '', seconds, peak, note: 'No sound was recorded. Check that your microphone is the default input and not muted, and (Windows) that Settings → Privacy & security → Microphone allows desktop apps.' };
+  const early = quickCheck(samples, sampleRate);
+  if (early) return early;
   await ensureWorker();
   clearTimeout(idleTimer);
   const started = Date.now();
