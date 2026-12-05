@@ -326,3 +326,17 @@ test('a grep in run_command shows no approval card, is not run, tells the model 
   assert.equal(agent.conversationSnapshot().messages.at(-1).content, 'ok', 'the model got its turn back and finished');
   assert.ok(!res || !res.failed, 'a redirected search is not a failed turn');
 });
+
+test('"Tell Kairo instead" on a terminal card: the command is not run, the instruction reaches the model, and the turn goes on', async () => {
+  const marker = path.join(root, 'steered-ran');
+  const { agent, events, toolMsg } = terminalAgent(`pnpm install && touch ${JSON.stringify(marker)}`);
+  const done = agent.send('install deps', [], 'SONNET', { forceMode: 'build' });
+  await waitFor(() => events.some(e => e.type === 'terminalRequest'));
+  agent.approve(events.find(e => e.type === 'terminalRequest').callId, false, 'once', 'use npm, not pnpm');
+  const res = await done;
+  assert.equal(fs.existsSync(marker), false, 'not run');
+  assert.match(toolMsg(), /told you: "use npm, not pnpm"[\s\S]*Follow that instruction/);
+  assert.doesNotMatch(toolMsg(), /rejected this command/);
+  assert.equal(agent.conversationSnapshot().messages.at(-1).content, 'ok', 'the model got its turn back');
+  assert.ok(!res.failed, 'an instruction is not a failure');
+});

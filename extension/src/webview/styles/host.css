@@ -308,3 +308,7 @@ body.kairo .composer-wrap { padding-top: 8px; }
 .composer.plan-locked > textarea { opacity: .55; cursor: not-allowed; }
 .plan-attention { animation: planAttention 1.2s ease-out 1; }
 @keyframes planAttention { 0%, 40% { box-shadow: 0 0 0 2px rgba(152,136,255,.65); } 100% { box-shadow: 0 0 0 2px rgba(152,136,255,0); } }
+
+/* Terminal card: "Tell Kairo instead" */
+.interaction-card.terminal .feedback-row { flex: 1 1 100%; margin-top: 0; }
+.terminal-feedback { margin-top: 6px; padding: 6px 8px; border-left: 2px solid var(--amber); border-radius: 0 6px 6px 0; background: rgba(237,199,131,.07); color: #e9d6ad; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }

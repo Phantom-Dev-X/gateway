@@ -714,7 +714,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         break;
       }
       case "setPermission": await this.changePermission(msg.key, msg.value === true); break;
-      case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : "once"); break;
+      case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : "once", typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 2000) : undefined); break;
       case "answer": this.loop.answer(msg.callId, String(msg.answer ?? "")); break;
       case "planDecision": this.loop.decidePlan(msg.callId, msg.approved, msg.feedback); break;
       case "attachActiveFile": this.attachActiveFile(); break;

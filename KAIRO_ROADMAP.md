@@ -270,6 +270,10 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.12 — "Tell Kairo instead" on terminal cards
+- A terminal card waiting for approval now has a fourth button, **Tell Kairo instead**, next to Run once / Allow this session / Reject. It opens a box ("e.g. use npm, not pnpm") with Send and Back (Enter sends, Esc goes back).
+- The command is not run. The card shows "NOT RUN · YOUR INSTRUCTION" and "You told Kairo: …", also in saved history. The model receives the instruction ("Follow that instruction… do not run the original command again") and carries on in the same turn. It is not counted as a failure, so it never ends the turn or pauses a plan stage, unlike Reject.
+
 ## 0.16.11 — Windows commands run in Git Bash
 - On Windows, run_command uses Git Bash (bash.exe from Git for Windows), like Claude Code's Bash tool, instead of cmd.exe. Linux-style commands the models write (grep, head, ls, cat, rm, mv, `2>&1 | head -30`) now work the first time. npm, npx, node and git work as before.
 - Found like Claude Code: C:\Program Files\Git, C:\Program Files (x86)\Git, %LOCALAPPDATA%\Programs\Git, then the git on PATH (its bin\bash.exe). Never WSL's System32 bash, never a git inside the workspace or node_modules. No setting; if Git Bash isn't installed, cmd.exe is used as before.

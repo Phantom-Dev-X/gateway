@@ -604,8 +604,10 @@ export class AgentLoop {
   }
 
   /** Called when webview approves/rejects a tool. */
-  approve(callId: string, approved: boolean, scope: "once" | "session" = "once") {
+  approve(callId: string, approved: boolean, scope: "once" | "session" = "once", feedback?: string) {
     if (this.pendingApproval && this.pendingApproval.callId === callId) {
+      // "Tell Kairo instead" on a terminal card: not run, and the user's words go to the model.
+      this.approvalFeedback = !approved && feedback ? feedback : undefined;
       // "Allow this session" on a terminal card: the same (non-risky) command runs without asking again.
       if (approved && scope === "session" && this.pendingTerminalCommand) this.sessionAllowedCommands.add(this.pendingTerminalCommand);
       this.pendingApproval.resolve(approved);
@@ -936,6 +938,8 @@ export class AgentLoop {
           // grep / rg / ls / cat / find in the shell → answered with the matching Kairo tool call, not run.
           const redirect = tc.name === "run_command" ? (() => { try { return searchCommandRedirect(String(JSON.parse(tc.arguments || "{}").command ?? ""), { stage: !!opts?.stage }); } catch { return null; } })() : null;
           let userRejected = false;
+          /** The user answered a terminal card with an instruction ("use npm, not pnpm"): the model carries on with it. */
+          let userSteered = false;
 
           // Plan mode makes no changes (inspection commands only); final review is read-only; shell auto-approval is explicit opt-in.
           let outsideScope = false;
@@ -1010,7 +1014,7 @@ export class AgentLoop {
           } else if (tc.name === "run_command") {
             const res = await this.runTerminal(tc.id, tc.arguments, signal, planCheck?.action === "ask" ? planCheck.reason : undefined);
             shownInCard = !res.noCard;
-            toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
+            toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected; userSteered = !!res.steered;
           } else if (tc.name === "undo_changes" && !this.getPermissions().autoEdits && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "edit"))) {
             toolOk = false; userRejected = true; toolOutput = "The user declined undoing these changes. Nothing was reverted.";
           } else if (READ_TOOLS.has(tc.name) && gateTool(tc.name, {}, this.getPermissions()).action === "ask" && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "read"))) {
@@ -1050,7 +1054,7 @@ export class AgentLoop {
             editRecoveryAttempts++;
             toolOutput += " Re-read the current file and retry with fresh exact context or a SHA-256-verified range. Do not use a guessed line number.";
           }
-          if (toolOk) {
+          if (toolOk || userSteered) {
             consecutiveReadOnlyFailures = 0;
           } else if (readOnlyFailure) {
             consecutiveReadOnlyFailures++;
@@ -1084,7 +1088,7 @@ export class AgentLoop {
           };
           messages.push(toolMsg);
           this.history.push(toolMsg);
-          if (opts?.stage && !toolOk && !recoverableEdit) {
+          if (opts?.stage && !toolOk && !recoverableEdit && !userSteered) {
             if (readOnlyFailure) {
               if (consecutiveReadOnlyFailures >= 3) {
                 error = `Stage paused: Too many consecutive read errors (${toolOutput.slice(0, 200)})`;
@@ -1222,7 +1226,10 @@ export class AgentLoop {
    * auto-approved, then stream the real output into the card. Risky commands always ask when
    * "Always confirm destructive actions" is on.
    */
-  private async runTerminal(callId: string, rawArgs: string, signal: AbortSignal, mustAsk?: string): Promise<{ ok: boolean; output: string; rejected?: boolean; noCard?: boolean }> {
+  /** What the user typed with "Tell Kairo instead" on the last terminal card (cleared when read). */
+  private approvalFeedback: string | undefined;
+
+  private async runTerminal(callId: string, rawArgs: string, signal: AbortSignal, mustAsk?: string): Promise<{ ok: boolean; output: string; rejected?: boolean; noCard?: boolean; steered?: boolean }> {
     let command = "";
     try { command = String(JSON.parse(rawArgs || "{}").command ?? ""); } catch { /* reported below */ }
     if (!command.trim()) return { ok: false, noCard: true, output: "run_command needs \"command\"." };
@@ -1235,8 +1242,14 @@ export class AgentLoop {
     this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined });
     if (ask) {
       this.pendingTerminalCommand = command;
+      this.approvalFeedback = undefined;
       const decision = await this.waitApproval(callId, "run_command", rawArgs);
       this.pendingTerminalCommand = null;
+      const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
+      if (!decision && feedback && !signal.aborted) {
+        this.post({ type: "terminalEnd", callId, exitCode: null, ok: false });
+        return { ok: false, steered: true, output: `Not run: the user stopped this command and told you: "${feedback}". Follow that instruction (change the command or the approach to match it) and continue the task. Do not run the original command again.` };
+      }
       if (!decision || signal.aborted) {
         this.post({ type: "terminalEnd", callId, exitCode: null, ok: false });
         return { ok: false, rejected: true, output: "The user rejected this command; it was not run. Do not retry it unchanged — ask or choose another approach." };

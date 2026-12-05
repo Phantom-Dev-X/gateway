@@ -123,7 +123,7 @@ export type UiHistEntry =
   | { kind: "note"; text: string }
   | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
   | { kind: "question"; question: string; options?: string[]; answer?: string }
-  | { kind: "terminal"; command: string; output: string; exitCode?: number | null; status: TerminalStatus; reason?: string }
+  | { kind: "terminal"; command: string; output: string; exitCode?: number | null; status: TerminalStatus; reason?: string; feedback?: string }
   | { kind: "plan"; summary: string; steps: string[]; files: string[]; verification?: string; status: PlanCardStatus; feedback?: string }
   | { kind: "draft"; draft: PlanDraft; finalized?: boolean };
 
@@ -271,7 +271,7 @@ export type FromWebview =
   | { type: "setModel"; model: GatewayModel }
   | { type: "setMode"; mode: GatewayMode }
   | { type: "setPermission"; key: PermissionKey; value: boolean }
-  | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session" }
+  | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session"; feedback?: string }
   | { type: "answer"; callId: string; answer: string }
   | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }
   | { type: "attachActiveFile" }

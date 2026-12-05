@@ -37,7 +37,7 @@ export function replay(entries: UiHistEntry[], title = "EARLIER") {
       case "note": addNote(e.text, false); break;
       case "error": addError(e.text, false, !!e.resumable, { stopped: e.stopped, active: i === lastResumable && i > lastStart }); break;
       case "question": addQuestionStatic(e.question, e.answer); break;
-      case "terminal": addTerminalStatic(e.command, e.output, e.exitCode, e.status, e.reason); break;
+      case "terminal": addTerminalStatic(e.command, e.output, e.exitCode, e.status, e.reason, e.feedback); break;
       case "plan": addPlanStatic(e, e.status, e.feedback); break;
       case "draft": addDraftStatic(e.draft, e.finalized); break;
     }

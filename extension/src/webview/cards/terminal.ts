@@ -7,7 +7,7 @@ import { append, bumpThinking, scrollDown } from "../chat/conversation";
 import type { TerminalStatus } from "../../shared/protocol";
 
 const MAX_KEEP = 4000;
-const cards = new Map<string, { card: HTMLElement; command: string; output: string; status: TerminalStatus; reason?: string }>();
+const cards = new Map<string, { card: HTMLElement; command: string; output: string; status: TerminalStatus; reason?: string; feedback?: string }>();
 
 function shell(command: string, cwd: string, reason?: string) {
   const card = el("div", "interaction-card terminal");
@@ -36,18 +36,46 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
     actions.remove();
     $(".terminal-output", card).classList.add("show");
   } else {
-    const run = el("button", "btn primary small", "Run once");
-    const session = el("button", "btn small", "Allow this session");
-    const deny = el("button", "btn danger small", "Reject");
-    run.addEventListener("click", () => decide(callId, true, "once"));
-    session.addEventListener("click", () => decide(callId, true, "session"));
-    deny.addEventListener("click", () => decide(callId, false));
-    actions.append(run, ...(reason ? [] : [session]), deny);
+    const choices = () => {
+      actions.innerHTML = "";
+      const run = el("button", "btn primary small", "Run once");
+      const session = el("button", "btn small", "Allow this session");
+      const tell = el("button", "btn small", "Tell Kairo instead");
+      tell.title = "Don't run it: tell the AI what to do instead (e.g. \"use npm, not pnpm\")";
+      const deny = el("button", "btn danger small", "Reject");
+      run.addEventListener("click", () => decide(callId, true, "once"));
+      session.addEventListener("click", () => decide(callId, true, "session"));
+      tell.addEventListener("click", () => {
+        actions.innerHTML = "";
+        const row = el("div", "feedback-row");
+        const input = el("input", "feedback-input") as HTMLInputElement;
+        input.placeholder = "e.g. use npm, not pnpm";
+        const go = el("button", "btn primary small", "Send");
+        const back = el("button", "btn small", "Back");
+        row.append(input, go, back);
+        actions.appendChild(row);
+        input.focus();
+        const submit = () => { const f = input.value.trim(); if (f) decide(callId, false, "once", f); else input.focus(); };
+        go.addEventListener("click", submit);
+        back.addEventListener("click", choices);
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); if (e.key === "Escape") { e.stopPropagation(); choices(); } });
+      });
+      deny.addEventListener("click", () => decide(callId, false));
+      actions.append(run, ...(reason ? [] : [session]), tell, deny);
+    };
+    choices();
   }
   append(card, true);
 }
 
-function decide(callId: string, approved: boolean, scope: "once" | "session" = "once") {
+/** "You told Kairo: …" under a command that was not run. */
+function showFeedback(card: HTMLElement, feedback: string) {
+  const note = el("div", "terminal-feedback");
+  note.textContent = `You told Kairo: ${feedback}`;
+  ($(".terminal-command", card) as HTMLElement).after(note);
+}
+
+function decide(callId: string, approved: boolean, scope: "once" | "session" = "once", feedback?: string) {
   const entry = cards.get(callId);
   if (!entry) return;
   const { card } = entry;
@@ -57,14 +85,20 @@ function decide(callId: string, approved: boolean, scope: "once" | "session" = "
     actions.innerHTML = `<span class="answer-sent">${scope === "once" ? "Approved for this command only." : "Allowed for this session."}</span>`;
     $(".terminal-output", card).classList.add("show");
     entry.status = "running";
+  } else if (feedback) {
+    setState(card, "NOT RUN · YOUR INSTRUCTION", "var(--amber)");
+    actions.innerHTML = `<span class="answer-sent">Not run. Kairo will follow your instruction.</span>`;
+    showFeedback(card, feedback);
+    entry.status = "rejected";
+    entry.feedback = feedback;
   } else {
     setState(card, "REJECTED", "var(--red)");
     actions.innerHTML = `<span class="answer-sent" style="color:#f3b3ba">Command rejected. Kairo will not run it.</span>`;
     entry.status = "rejected";
     toast("Command rejected");
   }
-  send({ type: "approve", callId, approved, scope });
-  bumpThinking(approved ? "Running" : "Continuing");
+  send({ type: "approve", callId, approved, scope, ...(feedback ? { feedback } : {}) });
+  bumpThinking(approved ? "Running" : feedback ? "Adjusting" : "Continuing");
 }
 
 export function terminalOutput(callId: string, chunk: string) {
@@ -86,7 +120,7 @@ export function terminalEnd(callId: string, exitCode: number | null, ok: boolean
   const rejected = entry.status === "rejected" || (entry.status === "pending" && exitCode === null && !entry.output);
   if (rejected) {
     if (entry.status === "pending") { setState(entry.card, "NOT RUN", "#7f8ca2"); $(".approval-actions", entry.card).innerHTML = `<span class="answer-sent" style="color:#7f8ca2">Not run.</span>`; }
-    record({ kind: "terminal", command: entry.command, output: "", exitCode: null, status: "rejected", reason: entry.reason });
+    record({ kind: "terminal", command: entry.command, output: "", exitCode: null, status: "rejected", reason: entry.reason, ...(entry.feedback ? { feedback: entry.feedback } : {}) });
     return;
   }
   exit.textContent = exitCode === null ? "STOPPED" : `EXIT ${exitCode}`;
@@ -96,12 +130,13 @@ export function terminalEnd(callId: string, exitCode: number | null, ok: boolean
 }
 
 /** Saved terminal card from history. */
-export function addTerminalStatic(command: string, output: string, exitCode: number | null | undefined, status: TerminalStatus, reason?: string) {
+export function addTerminalStatic(command: string, output: string, exitCode: number | null | undefined, status: TerminalStatus, reason?: string, feedback?: string) {
   const card = shell(command, "", reason);
   ($(".terminal-meta", card) as HTMLElement).remove();
   ($(".interaction-desc", card) as HTMLElement).remove();
   $(".approval-actions", card).remove();
-  if (status === "rejected") setState(card, "REJECTED", "var(--red)");
+  if (status === "rejected" && feedback) { setState(card, "NOT RUN · YOUR INSTRUCTION", "var(--amber)"); showFeedback(card, feedback); }
+  else if (status === "rejected") setState(card, "REJECTED", "var(--red)");
   else {
     setState(card, status === "failed" ? "FAILED" : "COMPLETED", status === "failed" ? "var(--red)" : "var(--green)");
     $(".terminal-output", card).classList.add("show");
