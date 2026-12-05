@@ -279,11 +279,12 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   fn(
     "recall_history",
-    "Search or read archived earlier parts of conversations. Long chats are archived to save context; the archive index is listed in your instructions. " +
-      "Use when you need a detail from earlier (a decision, an error message, code discussed) that is no longer in the conversation. Example: {\"query\":\"login validation error\"} or {\"id\":\"arc_abc\"}",
+    "Read or search earlier requests that are no longer word for word in the conversation. Only the latest requests are kept in full; older ones are summarized in your instructions under \"Earlier in this chat\", each with an id. " +
+      "Use when the user refers to something earlier or a summary lacks a detail you need (a decision, an error message, code discussed): an id returns that request word for word (long ones in parts: pass part 2, 3, …); a query searches this chat first, then other chats. Example: {\"id\":\"arc_abc\"} or {\"query\":\"login validation error\"}",
     {
       query: { type: "string", description: "Words to search for (this chat first, then other chats)." },
-      id: { type: "string", description: "Archived segment id to read in full." },
+      id: { type: "string", description: "Archived request id (arc_…) to read word for word, or a chatId#n id from a search result." },
+      part: { type: "number", description: "For a long archived request: which part to read (1, 2, …). Default 1." },
     }
   ),
   fn(
@@ -309,10 +310,66 @@ export const TOOL_DEFS: ToolDef[] = [
       section: { type: "string", description: "Optional section name: overview, structure, entry points, apis, scripts, conventions." },
     }
   ),
+  fn(
+    "read_output",
+    "See more of a result that was shortened to save room. Long command output shows only its last lines plus a header with the output id (out_…) and the lines that mention errors; " +
+      "older tool results in a long request are replaced by a one-line note with their id (the tool call id). Use the id with one of: lines (\"120-160\", \"300\" or \"-50\" for the last 50), find (a word or phrase; shows each matching line with context lines around it) or block (a line number; shows the block around it). With none of them you get the whole text in parts (part 1, 2, …). " +
+      "Example: {\"id\":\"out_3fa2c19b0d\",\"find\":\"error\"} or {\"id\":\"call_abc\",\"lines\":\"40-90\"}",
+    {
+      id: { type: "string", description: "The id from the shortened result: out_… for command output, or the tool call id given in the note." },
+      lines: { type: "string", description: "Line range, e.g. \"120-160\", one line \"300\" (with context lines around) or \"-50\" (the last 50 lines)." },
+      find: { type: "string", description: "Show the lines containing this word or phrase (case-insensitive), with context lines around each." },
+      context: { type: "number", description: "Lines of context around each find match or single line (default 3, max 20)." },
+      block: { type: "number", description: "A line number: show the block that contains it (up to the surrounding blank lines)." },
+      part: { type: "number", description: "Without lines/find/block: which part of the whole text (1, 2, …)." },
+    },
+    ["id"]
+  ),
+  fn(
+    "load_tools",
+    "Load tools that are listed by name only (the list is added to this description when such tools exist).",
+    { names: { type: "array", items: { type: "string" }, description: "Tool names to load." } },
+    ["names"]
+  ),
 ];
+
+/**
+ * Tools used now and then. Their full descriptions are sent only after load_tools asks for them;
+ * until then the model sees one line each in the load_tools description. Core tools (reading,
+ * searching, editing, commands, questions) are always sent in full.
+ */
+export const LAZY_TOOLS: Record<string, string> = {
+  git_info: "read-only git facts: status, tracked/ignored files, log, diff, show, branches",
+  get_diff: "the unified diff of recorded file changes (by change id, this request, this chat or a file)",
+  list_changes: "recorded file changes: what you or the user changed, when, and in which request",
+  undo_changes: "revert recorded changes by change id or scope (asks the user unless auto-edits is on)",
+  recall_history: "read earlier requests word for word by archive id, or search past chats",
+  workspace_map: "the saved project map (structure, entry points, scripts, conventions), whole or one section",
+  fetch_url: "read a web page (text, styles, structure; optional screenshots need approval)",
+  web_search: "search the web for current information",
+  ask_haiku: "ask the fast HAIKU model group a self-contained question",
+  ask_sonnet: "ask the balanced SONNET model group a self-contained question",
+  ask_opus: "ask the strongest OPUS model group a self-contained question",
+};
+
+/** The load_tools definition for the tools that can still be loaded (null when there are none). */
+export function loadToolsDef(available: string[]): ToolDef | null {
+  const names = available.filter((n) => LAZY_TOOLS[n]);
+  if (!names.length) return null;
+  return fn(
+    "load_tools",
+    "These tools are available but listed here by name only, to save room. To use one, call load_tools first with every name you need in one call; their full descriptions and parameters are then added to your tool list for the rest of this request. " +
+      "Load a tool whenever the task needs it; don't avoid it to save steps. Example: {\"names\":[\"git_info\",\"get_diff\"]}\n" +
+      names.map((n) => `- ${n}: ${LAZY_TOOLS[n]}`).join("\n"),
+    { names: { type: "array", items: { type: "string", enum: names }, description: "Tool names to load (one or more)." } },
+    ["names"]
+  );
+}
 
 /** Example arguments shown when a model sends invalid or incomplete arguments. */
 export const TOOL_EXAMPLES: Record<string, string> = {
+  read_output: '{"id":"out_3fa2c19b0d","find":"error"}',
+  load_tools: '{"names":["git_info","get_diff"]}',
   read_file: '{"path":"src/app.ts"}',
   list_files: '{"dir":"src"}',
   search_files: '{"query":"functionName"}',
@@ -448,6 +505,16 @@ export function normalizeToolArgs(name: string, args: any): { args: any; notes: 
     if (typeof out.files === "string") out.files = out.files.split(/[\n,]/).map((x: string) => x.trim()).filter(Boolean);
     if (Array.isArray(out.steps)) out.steps = out.steps.map((x: any) => typeof x === "string" ? x : x && typeof x === "object" ? String(x.description ?? x.step ?? x.title ?? x.content ?? JSON.stringify(x)) : String(x));
     if (Array.isArray(out.files)) out.files = out.files.map((x: any) => typeof x === "string" ? x : String(x?.path ?? x?.file ?? "")).filter(Boolean);
+  }
+  if (name === "load_tools") {
+    if (out.names === undefined && (out.tools !== undefined || out.name !== undefined)) { out.names = out.tools ?? out.name; delete out.tools; delete out.name; }
+    if (typeof out.names === "string") out.names = out.names.split(/[\s,]+/).filter(Boolean);
+    if (Array.isArray(out.names)) out.names = out.names.map((x: any) => String(x).trim()).filter(Boolean);
+  }
+  if (name === "read_output") {
+    if (typeof out.lines === "number") out.lines = String(out.lines);
+    if (out.id === undefined && out.output_id !== undefined) { out.id = out.output_id; delete out.output_id; }
+    for (const k of ["context", "block", "part"]) if (typeof out[k] === "string" && /^\s*\d+\s*$/.test(out[k])) out[k] = parseInt(out[k], 10);
   }
   return { args: out, notes };
 }

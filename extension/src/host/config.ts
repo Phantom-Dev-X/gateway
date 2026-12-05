@@ -77,7 +77,7 @@ export function historySettings(): HistorySettings {
     maxDays: num("history.maxDays", 30, 1),
     maxBytes: num("history.maxStorageMB", 300, 20) * 1024 * 1024,
     archiveThreshold: num("archive.thresholdTokens", 0, 0),
-    keepRequests: Math.round(num("archive.keepRequests", 7, 1)),
+    keepRequests: Math.round(num("archive.keepRequests", 3, 1)),
     askTaskComplete: c.get<boolean>("askTaskComplete", true),
   };
 }

@@ -1,5 +1,5 @@
 import type { ChatMessage, TaskStatus, TurnUsage, TurnView, UiHistEntry, UsageTotals } from "../shared/protocol";
-import { AUTO_CONTINUE_PREFIX, estimateTokens, summarizeTurns } from "../store/archiveStore";
+import { AUTO_CONTINUE_PREFIX, estimateTokens, isKairoNote, summarizeTurns } from "../store/archiveStore";
 export { AUTO_CONTINUE_PREFIX };
 
 /**
@@ -59,9 +59,21 @@ export function rewindLength(turn: TurnInfo, point: RewindPoint): number | null 
 }
 
 
-/** A user message that starts a request (Kairo's automatic continue notes do not). */
+/**
+ * A user message that starts a request. A request is the user's message plus everything up to their
+ * next one: replies, notes, tool calls and results, questions, and Kairo's own notes (auto-continue,
+ * Continue/handover, cut-off continuations, self-check), which never start a request.
+ */
 export function isRequestStart(m: ChatMessage): boolean {
-  return m.role === "user" && !(typeof m.content === "string" && m.content.startsWith(AUTO_CONTINUE_PREFIX));
+  return m.role === "user" && !isKairoNote(m);
+}
+
+/** [start, end) message ranges of each request (messages before the first request join it). */
+export function requestRanges(messages: ChatMessage[]): [number, number][] {
+  const starts = messages.map((m, i) => (isRequestStart(m) ? i : -1)).filter((i) => i >= 0);
+  if (!messages.length) return [];
+  if (!starts.length || starts[0] !== 0) starts.unshift(0);
+  return starts.map((s, k) => [s, k + 1 < starts.length ? starts[k + 1] : messages.length] as [number, number]);
 }
 
 /**
@@ -134,4 +146,29 @@ export function markInterrupted(turns: TurnInfo[] | undefined, busyTurnId?: stri
     out.push(t);
   }
   return out;
+}
+
+
+/** Requests shown as detailed summaries (the newest archived ones); older ones get one line each. */
+export const DETAILED_SUMMARIES = 4;
+const SHORT_LIST_MAX = 40;
+
+/** The "Earlier in this chat" prompt section: older requests short, the newest archived ones in detail. */
+export function earlierInChat(segs: { id: string; fromTurn: number; toTurn: number; summary: string; detail?: string; short?: string }[]): string {
+  const range = (s: { fromTurn: number; toTurn: number }) => (s.fromTurn === s.toTurn ? `request ${s.fromTurn}` : `requests ${s.fromTurn}–${s.toTurn}`);
+  const detailed = segs.slice(-DETAILED_SUMMARIES);
+  const older = segs.slice(0, -DETAILED_SUMMARIES);
+  const lines = [
+    "# Earlier in this chat",
+    `The conversation above holds only the latest requests word for word. The ${segs.length} older request${segs.length === 1 ? " is" : "s are"} summarized here, oldest first. Any of them can be read word for word: call recall_history with its id (long ones come in parts), or with a query to search. When the user refers to something earlier, or a summary lacks a detail you need (exact code, an error message, a decision), read it first. Do not guess.`,
+  ];
+  if (older.length) {
+    const shown = older.slice(-SHORT_LIST_MAX);
+    lines.push("## Older requests (short)");
+    if (older.length > shown.length) lines.push(`(${older.length - shown.length} earlier archived parts are not listed: find them with recall_history and a query.)`);
+    for (const s of shown) lines.push(`- ${s.id} · ${range(s)}: ${(s.short || s.summary).replace(/\s+/g, " ").slice(0, 260)}`);
+  }
+  lines.push("## Most recent archived requests (detailed)");
+  for (const s of detailed) lines.push(`### ${s.id} · ${range(s)}\n${(s.detail || s.summary).trim().slice(0, 2600)}`);
+  return lines.join("\n");
 }

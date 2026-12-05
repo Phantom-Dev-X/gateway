@@ -33,7 +33,9 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "undo_changes": return { label: `Undoing changes${path ? ` in ${path}` : ""}`, detail: short(a.reason || a.scope || "") };
     case "git_info": return { label: "Checking git", detail: short([a.action, Array.isArray(a.paths) ? a.paths.join(", ") : a.ref].filter(Boolean).join(" ")) };
     case "workspace_map": return { label: "Checking the workspace map", detail: short(a.section) };
-    case "recall_history": return { label: "Searching earlier conversation", detail: short(a.query || a.id) };
+    case "recall_history": return { label: a.id ? "Reading an earlier request" : "Searching earlier conversation", detail: short(a.query || a.id) };
+    case "read_output": return { label: String(a.id || "").startsWith("out_") ? "Reading more of a command's output" : "Looking at an earlier result again", detail: short(a.find ? `"${a.find}"` : a.lines ? `lines ${a.lines}` : a.block ? `block at line ${a.block}` : "") };
+    case "load_tools": return { label: "Loading tools", detail: short(Array.isArray(a.names) ? a.names.join(", ") : "") };
     default: return { label: name.replace(/_/g, " "), detail: path };
   }
 }

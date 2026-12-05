@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.18",
+  "version": "0.16.19",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -179,9 +179,9 @@
         },
         "kairo.archive.keepRequests": {
           "type": "number",
-          "default": 7,
+          "default": 3,
           "minimum": 1,
-          "description": "How many of the latest requests stay in the conversation Kairo sends to the model. Older requests are archived: they stay in the chat transcript and Kairo can search and read them on demand (recall_history)."
+          "description": "How many of the latest finished requests (besides the one in progress) stay word for word in the conversation Kairo sends to the model. Each older request is archived on its own: the next 4 are shown to the model as detailed summaries, older ones as one-line summaries (written by the gateway's Groq models), and Kairo can read any of them word for word on demand (recall_history)."
         },
         "kairo.archive.thresholdTokens": {
           "type": "number",

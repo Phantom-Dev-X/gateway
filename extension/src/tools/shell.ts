@@ -1,9 +1,10 @@
 import { spawn, execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { modelOutput } from "./outputStore";
 
-/** What the model gets back: the tail of the output is the useful part (errors, summaries). */
-const MAX_RESULT_CHARS = 4000;
+/** The most output kept for read_output (characters; older output is dropped from the start). */
+const MAX_KEPT_CHARS = 4_000_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 
 /**
@@ -109,7 +110,9 @@ export function shellDescription(workspaceRoot: string): string {
 
 /**
  * Run a command in the workspace and stream its output as it arrives.
- * Resolves (never rejects) with the exit code and the output tail for the model.
+ * Resolves (never rejects) with the exit code and what the model sees: short output in full, long
+ * output as its last lines plus a header (size, lines that mention errors, the id of the saved full
+ * output for read_output).
  */
 export function runShell(
   command: string,
@@ -128,13 +131,14 @@ export function runShell(
       env: { ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1", ...(shell.kind === "gitbash" ? { CHERE_INVOKING: "1", MSYS_NO_PATHCONV: "1" } : {}) },
       windowsHide: true,
     });
-    let tail = "";
+    let all = ""; let dropped = 0;
     let timedOut = false;
     let finished = false;
     const push = (buf: Buffer | string) => {
       const text = String(buf).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
       if (!text) return;
-      tail = (tail + text).slice(-MAX_RESULT_CHARS * 2);
+      all += text;
+      if (all.length > MAX_KEPT_CHARS * 1.25) { const cut = all.length - MAX_KEPT_CHARS; dropped += cut; all = all.slice(cut); }
       opts.onOutput?.(text);
     };
     child.stdout?.on("data", push);
@@ -149,10 +153,8 @@ export function runShell(
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
       if (err) push(`\n${err.message}\n`);
-      let out = tail.trim() ? tail : "(no output)";
-      if (out.length > MAX_RESULT_CHARS) out = "…" + out.slice(-MAX_RESULT_CHARS);
-      out += `\n[exit code: ${code ?? "none"}]`;
-      resolve({ ok: !err && !timedOut && code === 0, output: out, exitCode: code });
+      const full = dropped ? `[The first ${dropped} characters of this output were not kept.]\n${all}` : all;
+      resolve({ ok: !err && !timedOut && code === 0, output: modelOutput(full, code), exitCode: code });
     };
     child.on("error", (err) => done(null, err));
     child.on("close", (code) => done(code));

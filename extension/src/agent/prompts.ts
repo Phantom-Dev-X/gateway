@@ -270,7 +270,8 @@ Bad: edits only src/config.ts and never searches for the other uses.
 
   const memory = [
     `Every file change (yours and the user's) is recorded. Use list_changes / get_diff to review changes (scope "this_request" for yours, "human_since_ai" for the user's edits) and undo_changes to revert your own mistakes. Never overwrite the user's edits: if a tool says a file changed since you read it, re-read and keep their changes.`,
-    `Long conversations are archived (arc_… ids, listed under "Archived conversation"). Use recall_history to search or read them instead of guessing.`,
+    `Only the latest requests of a chat are in the conversation word for word; older ones are summarized under "Earlier in this chat" (arc_… ids). Use recall_history to read one word for word or to search, instead of guessing.`,
+    `To save room, long command output shows its last lines and older results of a long request become one-line notes; read_output with the id shows any part again. Some tools are listed by name only in load_tools: load the ones you need (several at once) before calling them.`,
     `If a tool result or message mentions an archived id (snap_…, mem_…), call recall_memory with that id when you need the content.`,
     `Large attachments may be indexed: use recall_memory query "file:<fileId> all" for a full read, or "file:<fileId> <phrase>" to search.`,
   ];

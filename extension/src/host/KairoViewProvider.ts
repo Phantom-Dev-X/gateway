@@ -6,7 +6,9 @@ import { execFile } from "child_process";
 import { HistoryService } from "./history";
 import { CodeIndexService } from "./codeIndex";
 import { WorkspaceMapService } from "./workspaceMap";
-import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, isRequestStart, markInterrupted, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
+import { TurnInfo, archiveThreshold, buildCarryover, chooseArchiveCut, cutEntries, emptyUsage, markInterrupted, earlierInChat, requestRanges, rewindLength, taskStatus, turnViews, RewindPoint } from "./turns";
+import { RequestSummaries } from "./summaries";
+import { setOutputDir } from "../tools/outputStore";
 import { addToChat, addToTurn, emptyTurnUsage, priceUsage } from "./usage";
 import type { ChatMessage, ChatSummary, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
@@ -62,6 +64,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private starting = false;
   private lastContextWindow?: number;
   private turnsSincePrune = 0;
+  /** Detailed + short summaries of requests leaving the word-for-word window (gateway Groq models). */
+  private readonly summaries = new RequestSummaries((t) => this.gateway.summarize(t));
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -88,6 +92,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       },
     });
     this.recoverInterrupted();
+    if (storageUri) setOutputDir(path.join(storageUri.fsPath, "kairo-outputs"));
     this.initHistory(storageUri);
     this.initMap(storageUri);
     this.initCodeIndex();
@@ -284,11 +289,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     if (map) parts.push(map);
     if (chat.carryover) parts.push(`# Previous task (carried over)\n${chat.carryover}`);
     const segs = (this.history?.archive.forChat(chat.id) || []).filter((s) => !s.removed);
-    if (segs.length) {
-      const shown = segs.slice(-20);
-      const range = (s: { fromTurn: number; toTurn: number }) => (s.fromTurn === s.toTurn ? `request ${s.fromTurn}` : `requests ${s.fromTurn}–${s.toTurn}`);
-      parts.push(`# Archived conversation\nOnly the latest requests of this chat are in the conversation above. ${segs.length} older part${segs.length === 1 ? " was" : "s were"} archived${segs.length > shown.length ? ` (newest ${shown.length} listed)` : ""}:\n${shown.map((s) => `- ${s.id} · ${range(s)}: ${s.summary.replace(/\s+/g, " ").slice(0, 160)}`).join("\n")}\nWhen the user refers to something earlier that is not in the conversation, call recall_history with a query or one of these ids before answering. Do not guess.`);
-    }
+    if (segs.length) parts.push(earlierInChat(segs));
     return parts.join("\n\n");
   }
 
@@ -300,9 +301,25 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const cut = chooseArchiveCut(messages, hs.keepRequests, archiveThreshold(hs.archiveThreshold, this.lastContextWindow));
     if (!cut) return;
     const part = messages.slice(0, cut);
+    const ranges = requestRanges(part);
     const from = (chat.archivedTurns || 0) + 1;
-    const to = (chat.archivedTurns || 0) + Math.max(1, part.filter(isRequestStart).length);
-    await this.history.archive.archive(chat.id, part, from, to, { fromMsg: chat.archivedCount || 0 });
+    const to = (chat.archivedTurns || 0) + Math.max(1, ranges.length);
+    // Each request is archived on its own with its summary. The newest one is shown in detail right
+    // away, so wait briefly for its summary (usually ready: it was started when the last request
+    // finished); the others get theirs in the background.
+    const newest = ranges.length ? part.slice(...ranges[ranges.length - 1]) : [];
+    const newestSummary = newest.length ? await this.summaries.wait(newest, 8000) : null;
+    const base = chat.archivedCount || 0;
+    for (let k = 0; k < ranges.length; k++) {
+      const [a, b] = ranges[k];
+      const msgs = part.slice(a, b);
+      const ready = k === ranges.length - 1 ? newestSummary : this.summaries.ready(msgs);
+      const seg = await this.history.archive.archive(chat.id, msgs, from + k, from + k, { fromMsg: base + a }, ready);
+      if (!ready) {
+        const archive = this.history.archive;
+        void this.summaries.start(msgs).then((sum) => { if (sum) return archive.setSummary(seg.id, sum); }).catch(() => {});
+      }
+    }
     this.loop.dropOldest(cut);
     chat.archivedCount = (chat.archivedCount || 0) + cut;
     chat.archivedTurns = to;
@@ -354,12 +371,27 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const snap = this.loop.conversationSnapshot();
     this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
     this.saveChats();
+    this.preSummarize(snap.messages);
     // Teach mode is a conversation, not a task: no "Task done?" after every explanation.
     const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !this.loop.awaitingPlanDecision && this.mode !== "teach";
     this.post({ type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete: askComplete && !stopped, ...(turn.usage?.requests ? { usage: turn.usage } : {}) });
     this.postTurns();
     this.postChatList();
     if (++this.turnsSincePrune >= 10) { this.turnsSincePrune = 0; void this.prune(); }
+  }
+
+  /**
+   * Start summarizing the request(s) the next request will move out of the word-for-word window,
+   * so their summaries are ready when they are archived.
+   */
+  private preSummarize(messages: ChatMessage[]) {
+    try {
+      const hs = config.historySettings();
+      const cut = chooseArchiveCut(messages, hs.keepRequests, archiveThreshold(hs.archiveThreshold, this.lastContextWindow));
+      if (!cut) return;
+      const part = messages.slice(0, cut);
+      for (const [a, b] of requestRanges(part).slice(-4)) void this.summaries.start(part.slice(a, b));
+    } catch (err) { console.error("Kairo summaries:", err); }
   }
 
   private async prune() {
@@ -838,3 +870,4 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   }
 
 }
+

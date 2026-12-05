@@ -266,11 +266,11 @@ export class HistoryService implements vscode.Disposable {
     this.msgIndexed.delete(chatId);
   }
 
-  async recall(args: { query?: string; id?: string }): Promise<string> {
+  async recall(args: { query?: string; id?: string; part?: number }): Promise<string> {
     await this.ready;
     const chatId = this.host.currentChatId();
     const id = String(args.id || "").trim();
-    if (id.startsWith("arc_")) return this.archive.recall({ id, chatId });
+    if (id.startsWith("arc_")) return this.archive.recall({ id, chatId, part: args.part });
     if (/#\d+$/.test(id)) {
       this.refreshMessageIndex();
       const [cid, n] = id.split("#");

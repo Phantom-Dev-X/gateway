@@ -363,7 +363,11 @@ test('teach mode: teaching prompt, read-only tools (inspection commands allowed)
   assert.doesNotMatch(system, /# Editing standards|# Verification and self-review|BUILD MODE|PLAN MODE|propose_plan \{/);
   const names = requests[0].tools.map(t => t.function.name);
   for (const blocked of ['edit_file', 'write_file', 'propose_plan', 'offer_plan_finalization', 'undo_changes']) assert.ok(!names.includes(blocked), `teach must not offer ${blocked}`);
-  for (const allowed of ['read_file', 'search_files', 'run_command', 'web_search']) assert.ok(names.includes(allowed), `teach should offer ${allowed}`);
+  for (const allowed of ['read_file', 'search_files', 'run_command', 'load_tools']) assert.ok(names.includes(allowed), `teach should offer ${allowed}`);
+  // Rarely used tools are offered by name through load_tools; blocked ones are not even listed there.
+  const loadable = requests[0].tools.find(t => t.function.name === 'load_tools').function.parameters.properties.names.items.enum;
+  assert.ok(loadable.includes('web_search'), 'teach can load web_search');
+  assert.ok(!loadable.includes('undo_changes'), 'teach cannot load undo_changes');
   const toolMsgs = requests[1].messages.filter(m => m.role === 'tool');
   assert.match(toolMsgs.find(m => m.tool_call_id === 'e1').content, /Teach mode is read-only[\s\S]*apply it/);
   assert.match(toolMsgs.find(m => m.tool_call_id === 'c1').content, /Teach mode: this command was not run/);

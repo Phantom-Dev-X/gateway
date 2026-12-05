@@ -39,6 +39,7 @@ import { analyzeImage, recallImage, recallImageNote, listImageNotes, imageInspec
 import { createPlan, getPlan, nextStage, completeStage, finishPlan } from '../utils/stagePlans.js';
 import { usageSummary, getBudgets, setBudget } from '../utils/usageLedger.js';
 import sttRoutes from './stt.js';
+import { summarizeRequest } from '../utils/summarizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -234,6 +235,14 @@ router.get('/memory', (req, res) => {
     }
     return res.json({ entries: recallMemory({ id, query }) });
   } catch (err) { return res.status(400).json({ error: err.message }); }
+});
+
+// Kairo's request summaries (detailed + short), written by the Groq models.
+router.post('/summarize', async (req, res) => {
+  const transcript = typeof req.body?.transcript === 'string' ? req.body.transcript : '';
+  if (!transcript.trim()) return res.status(400).json({ error: 'transcript required' });
+  try { res.json(await summarizeRequest(transcript)); }
+  catch (err) { res.status(503).json({ error: err.message }); }
 });
 
 router.post('/images/analyze', async (req, res) => {

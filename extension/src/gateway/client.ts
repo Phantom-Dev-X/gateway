@@ -111,6 +111,20 @@ export class GatewayClient {
     return body;
   }
 
+  /** A detailed and a short summary of one request, written by the gateway's Groq models. Null when unavailable. */
+  async summarize(transcript: string, signal?: AbortSignal): Promise<{ detail: string; short: string; model?: string } | null> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/summarize`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript }), signal: signal ?? AbortSignal.timeout(120000),
+      });
+      if (!res.ok) return null;
+      const body: any = await res.json().catch(() => null);
+      if (typeof body?.detail !== "string" || typeof body?.short !== "string" || !body.detail.trim() || !body.short.trim()) return null;
+      return { detail: body.detail, short: body.short, model: typeof body.model === "string" ? body.model : undefined };
+    } catch { return null; }
+  }
+
   /** The gateway's image-model chain (editable on the dashboard) describes the image; first working model wins. */
   async analyzeImage(dataUrl: string, filename: string, signal?: AbortSignal): Promise<{ imageId: string; cached: boolean }> {
     const res = await fetch(`${this.baseUrl}/api/images/analyze`, {
