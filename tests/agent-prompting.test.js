@@ -219,3 +219,34 @@ test('/teach in a message switches the saved mode to teach; MCP set_mode accepts
   const src = fs.readFileSync(new URL('../mcp/server.js', import.meta.url), 'utf8');
   assert.match(src, /enum: \['plan', 'build', 'teach'\]/);
 });
+
+test('long replies: gateway_output_tokens raises max_tokens as far as the model allows (not Groq/Gonka, not unknown limits)', async () => {
+  const { preferredOutputTokens } = await import('../src/router/modelLimits.js');
+  const big = { contextWindow: 128000, maxOutputTokens: 32768 };
+  assert.equal(preferredOutputTokens({ preferred: 16000, providerId: 'openrouter', limits: big, estimatedInput: 30000, current: 4096 }), 16000);
+  // Little room left in the context window: as much as fits, but never below the normal reserve.
+  assert.equal(preferredOutputTokens({ preferred: 16000, providerId: 'openrouter', limits: { contextWindow: 32000 }, estimatedInput: 20000, current: 4096 }), 32000 - 20000 - 1600);
+  assert.equal(preferredOutputTokens({ preferred: 16000, providerId: 'openrouter', limits: { contextWindow: 32000 }, estimatedInput: 29000, current: 4096 }), null);
+  assert.equal(preferredOutputTokens({ preferred: 16000, providerId: 'openrouter', limits: { maxOutputTokens: 8192 }, estimatedInput: 1000, current: 4096 }), 8192);
+  assert.equal(preferredOutputTokens({ preferred: 16000, providerId: 'groq', limits: big, estimatedInput: 1000, current: 4096 }), null);
+  assert.equal(preferredOutputTokens({ preferred: 16000, providerId: 'gonkarouter', limits: big, estimatedInput: 1000, current: 4096 }), null);
+  assert.equal(preferredOutputTokens({ preferred: 16000, providerId: 'openrouter', limits: {}, estimatedInput: 1000, current: undefined }), null);
+  assert.equal(preferredOutputTokens({ preferred: undefined, providerId: 'openrouter', limits: big, estimatedInput: 1000, current: 4096 }), null);
+});
+
+test('Kairo (preservePrompt) keeps its own mode and history: no /plan switch, no "continue" archiving', async () => {
+  const { getMode, setMode } = await import('../src/utils/modeState.js');
+  const before = getMode();
+  try {
+    setMode('build');
+    const long = 'Here is the plan. '.repeat(20);
+    const msgs = [{ role: 'system', content: 'S' }, { role: 'user', content: 'fix the /plan route' }, { role: 'assistant', content: 'a' }, { role: 'user', content: 'q2' }, { role: 'assistant', content: long }, { role: 'user', content: 'continue' }];
+    const out = applySmartTokenSaver({ messages: structuredClone(msgs), tools: [tool] }, { preservePrompt: true });
+    assert.equal(getMode(), 'build', 'a /plan in Kairo text does not switch the shared mode');
+    assert.equal(out.messages.length, msgs.length, 'history kept whole');
+    assert.ok(!out.messages.some((m) => /APPROVED PLAN HANDOFF/.test(m.content)));
+    // Other clients keep the old behaviour.
+    const other = applySmartTokenSaver({ messages: structuredClone(msgs), tools: [tool] }, {});
+    assert.ok(other.messages.some((m) => /APPROVED PLAN HANDOFF/.test(m.content)));
+  } finally { setMode(before); }
+});

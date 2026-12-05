@@ -197,3 +197,24 @@ export function isContextOverflowError(status, error) {
   if (status !== 400 && status !== 413 && status !== 422) return false;
   return /context(?: window| length| limit)|prompt.{0,40}(?:too long|too large|exceed)|(?:too many|exceed(?:s|ed|ing)?).{0,40}tokens|token.{0,40}(?:limit|maximum|exceed)|maximum.{0,40}context/i.test(String(error || ''));
 }
+
+/**
+ * A client that wants room for long replies (Kairo: whole plans, file contents) sends
+ * gateway_output_tokens. The input budget is still computed with the normal reserve, so no model
+ * is skipped for it; the reply limit is then raised as far as this model allows: its output cap,
+ * and what is left of its context window after the estimated input (with a safety margin).
+ * Returns the new max_tokens, or null to keep the current one. Groq (TPM limits) and GonkaRouter
+ * (fixed 4096 cap) keep theirs; models with unknown limits are left alone.
+ */
+export function preferredOutputTokens({ preferred, providerId, limits = {}, estimatedInput, current }) {
+  const want = positiveInt(preferred);
+  if (!want || providerId === 'groq' || providerId === 'gonkarouter') return null;
+  const cap = positiveInt(limits.maxOutputTokens);
+  const contextWindow = positiveInt(limits.contextWindow);
+  if (!cap && !contextWindow) return null;
+  let value = Math.min(want, 65536);
+  if (cap) value = Math.min(value, cap);
+  if (contextWindow) value = Math.min(value, contextWindow - (positiveInt(estimatedInput) || 0) - Math.max(1024, Math.ceil(contextWindow * 0.05)));
+  const floor = positiveInt(current) || 0;
+  return value > floor ? value : null;
+}

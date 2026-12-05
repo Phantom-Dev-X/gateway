@@ -169,7 +169,7 @@ export class GatewayClient {
       gateway_stage_number?: number;
       gateway_turn_id?: string;
       gateway_preserve_prompt?: boolean;
-      gateway_reasoning?: boolean;
+      gateway_reasoning?: boolean; gateway_output_tokens?: number;
     },
     onDelta: (text: string) => void,
     signal?: AbortSignal,

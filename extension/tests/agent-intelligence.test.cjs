@@ -210,8 +210,9 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
   assert.match(plan, /run_command for commands that only look at things/);
   assert.ok(!plan.includes('# Editing standards'));
   assert.ok(!plan.includes('inspect_image'), 'image guidance only when images are attached');
-  // Kept compact for small-TPM free tiers (rough 4 chars/token: ~3k tokens).
-  assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 12000);
+  // Accuracy comes first (the user's rule): this is only a guard against accidental bloat, not a
+  // target to compress the prompt to.
+  assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 20000);
 });
 
 test('prompt makes the agent codebase-aware: callers, conventions, checks, evidence, early stop, self-review', () => {

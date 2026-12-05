@@ -741,6 +741,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         if (!GATEWAY_MODES.includes(msg.mode)) break;
         this.mode = msg.mode;
         this.post({ type: "state", mode: this.mode });
+        // A running request keeps the mode it started with; the switch is pointed out to the model next time.
+        if (this.loop.isBusy) this.post({ type: "toast", text: `${msg.mode[0].toUpperCase()}${msg.mode.slice(1)} mode applies from your next message — Kairo is finishing the current one` });
         if (!(await this.gateway.setMode(msg.mode))) this.post({ type: "toast", text: "Could not sync the mode with the gateway" });
         break;
       }

@@ -198,6 +198,14 @@ export interface AgentLoopDeps {
   changesDuringTurn?: () => Promise<RecordedChange[]>;
 }
 
+/** Ask for this much output room; the gateway lowers it to what each model allows. */
+export const LONG_OUTPUT_TOKENS = 16000;
+/** A reply cut off at the output limit is continued up to this many times. */
+const MAX_CONTINUATIONS = 3;
+export const CONTINUE_CUT_OFF_NOTE = "[Kairo: your reply was cut off at the output limit.] Continue exactly where it stopped: no repetition, no preamble, no restating; output only the rest (if you were writing JSON, continue the JSON from the last character).";
+const CUT_OFF_TOOL_HINT = "[Kairo: your previous reply was cut off at the output limit before it finished, so nothing was run.] Keep each step smaller: split a large file into several edit_file calls (or a short write_file followed by edits) and keep tool arguments short.";
+const QUIET_NO_TOOLS_HINT = "[Kairo: no tools are available in this step and none was run.] Reply with text only: the requested result itself, nothing else.";
+
 /** Sent when the user resumes a request whose last reply was already complete text. */
 const RESUME_NOTE = "[Kairo: the user pressed Continue] Continue the previous request from where it stopped. Some steps may already be done — check the current state (files may already be changed) and don't repeat finished work.";
 
@@ -245,6 +253,8 @@ export class AgentLoop {
   private lastRunLog: { stageNumber?: number; notes: string; actions: string[] } | null = null;
   /** Handover for the next try of a paused stage: its notes, actions and the error. */
   private stageHandover: { stage: number; text: string } | null = null;
+  /** Mode of the last user request, so a switch (e.g. Plan → Build) can be pointed out to the model. */
+  private lastRequestMode: GatewayMode | null = null;
   /** Terminal commands the user allowed for the rest of this session ("Allow this session"). */
   private sessionAllowedCommands = new Set<string>();
   private pendingTerminalCommand: string | null = null;
@@ -661,6 +671,14 @@ export class AgentLoop {
     if (!opts?.quiet && !opts?.resume) this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection })), turnId: opts?.internal ? undefined : turnId });
 
     const mode = opts?.forceMode ?? this.getMode();
+    // Earlier results in the conversation may say "Plan mode is read-only" (or the opposite): when
+    // the user has switched modes since the last request, say so plainly so the model follows the
+    // current mode instead of the old tool results.
+    const userRequest = !opts?.quiet && !opts?.internal && !opts?.stage;
+    const modeNote = userRequest && this.lastRequestMode && this.lastRequestMode !== mode
+      ? `[Kairo: the user switched from ${this.lastRequestMode.toUpperCase()} mode to ${mode.toUpperCase()} mode. Follow the ${mode.toUpperCase()} MODE rules in the system prompt from now on; earlier tool results about ${this.lastRequestMode} mode no longer apply.]`
+      : userRequest && opts?.resume ? `[Kairo: current mode is ${mode.toUpperCase()}.]` : "";
+    if (userRequest) this.lastRequestMode = mode;
     let environment = "";
     try { environment = await collectEnvironment(this.getRootName()); } catch { /* optional context */ }
     const hasImages = this.imageRefs.size > 0 || attachments.some((a) => a.kind === "image");
@@ -738,14 +756,14 @@ export class AgentLoop {
         // With text (the request was never saved, e.g. VS Code closed mid-request) it is sent again.
         // A handover (the stopped attempt's notes, actions and error) replaces the plain note.
         const last = this.history.at(-1);
-        const note = opts.handover ? `${RESUME_NOTE}\n\n${opts.handover}` : RESUME_NOTE;
+        const note = [RESUME_NOTE, modeNote, opts.handover].filter(Boolean).join("\n\n");
         if (userText.trim()) this.history.push({ role: "user", content: userText });
         else if (!last || last.role !== "user") this.history.push({ role: "user", content: note });
         messages = [system, ...this.history];
         // The conversation already ends with the request itself: add the handover for this request only.
-        if (!userText.trim() && last?.role === "user" && opts.handover) messages.push({ role: "user", content: note });
+        if (!userText.trim() && last?.role === "user" && (opts.handover || modeNote)) messages.push({ role: "user", content: note });
       } else {
-        const userContent = parts.length ? parts.join("\n\n") + "\n\n" + userText : userText;
+        const userContent = (parts.length ? parts.join("\n\n") + "\n\n" + userText : userText) + (modeNote ? `\n\n${modeNote}` : "");
         const userMessage: ChatMessage = { role: "user", content: userContent };
         messages = [system, ...this.history, userMessage];
         this.history.push(userMessage);
@@ -753,6 +771,8 @@ export class AgentLoop {
 
       let streamRetries = 0;
       let retryHint = "";
+      /** Reply cut off at the output limit: the text so far, where the continuation exchange starts, and how often. */
+      let cutText = ""; let cutStart = -1; let cutoffs = 0; let cutRetries = 0; let quietToolRetries = 0;
       while (true) {
         if (signal.aborted) break;
 
@@ -792,6 +812,8 @@ export class AgentLoop {
             // truncate/compact them, and to return model reasoning so it can be streamed.
             gateway_preserve_prompt: true,
             gateway_reasoning: true,
+            // Room for long replies (whole plans, file contents); the gateway lowers it per model.
+            gateway_output_tokens: LONG_OUTPUT_TOKENS,
           },
           onDelta,
           signal,
@@ -847,8 +869,34 @@ export class AgentLoop {
           finalContent = String((result as any).reasoning).trim();
           if (!opts?.quiet) this.post({ type: "assistantDelta", text: finalContent });
         }
-        if (result.finish_reason === "length") { error = "Model response was truncated; stage paused."; failed = true; break; }
-        if (opts?.quiet && result.tool_calls.length) { error = "Finalization unexpectedly requested a tool; no tool was run. Please retry."; failed = true; break; }
+        if (result.finish_reason === "length" && !signal.aborted) {
+          // Cut off at the model's output limit. Text (an answer, a JSON plan): ask it to carry on
+          // and join the parts. A cut-off tool call can't be continued: retry once with a hint.
+          if (!result.tool_calls.length && finalContent.trim() && cutoffs < MAX_CONTINUATIONS) {
+            cutoffs++;
+            if (cutStart < 0) cutStart = messages.length;
+            cutText += finalContent;
+            messages.push({ role: "assistant", content: finalContent }, { role: "user", content: CONTINUE_CUT_OFF_NOTE });
+            continue;
+          }
+          if ((result.tool_calls.length || !finalContent.trim()) && cutRetries < 1) {
+            cutRetries++;
+            retryHint = CUT_OFF_TOOL_HINT;
+            continue;
+          }
+          error = this.capturingPlan
+            ? "The plan was longer than the model's output limit, even after asking it to continue. Press Try again (the next model may have more room), or Keep discussing and ask for fewer or smaller stages."
+            : opts?.stage ? "Model response was truncated; stage paused."
+            : "The model's reply was cut off at its output limit. Press Continue to let it carry on.";
+          failed = true; break;
+        }
+        // The continued parts of a cut-off reply become one reply again.
+        if (cutStart >= 0) { finalContent = cutText + finalContent; messages.length = cutStart; cutText = ""; cutStart = -1; }
+        if (opts?.quiet && result.tool_calls.length) {
+          // No tools are offered here, but some models call one anyway: ask again for text only.
+          if (quietToolRetries < 2) { quietToolRetries++; retryHint = QUIET_NO_TOOLS_HINT; continue; }
+          error = "Finalization kept asking for a tool instead of writing the plan; no tool was run. Press Try again (or Keep discussing)."; failed = true; break;
+        }
         if (result.tool_calls.length === 0) {
           output = finalContent;
           if (finalContent) {

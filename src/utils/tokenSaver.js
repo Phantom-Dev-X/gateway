@@ -296,9 +296,13 @@ export function applySmartTokenSaver(payload, options = {}) {
   const messages = Array.isArray(out.messages) ? out.messages : [];
   const latestUserText = getLatestUserText(messages);
   const recentlyUsedTools = getRecentlyUsedToolNames(messages);
+  // Clients that manage their own prompt (Kairo) also manage their own mode and context: a "/plan"
+  // in their text or a short "continue" must not switch the shared mode or archive their history.
+  const ownsContext = options.preservePrompt === true;
 
   // Detect /build, /plan or /teach slash commands in the latest user message
-  if (!options.modeOverride && /(^|\s)\/build(\s|$)/i.test(latestUserText)) {
+  if (ownsContext) { /* the client's mode buttons decide */ }
+  else if (!options.modeOverride && /(^|\s)\/build(\s|$)/i.test(latestUserText)) {
     setMode('build');
   } else if (!options.modeOverride && /(^|\s)\/plan(\s|$)/i.test(latestUserText)) {
     setMode('plan');
@@ -406,7 +410,7 @@ export function applySmartTokenSaver(payload, options = {}) {
   // 3. Duplicate Read & old Write snapshot archiving
   if (Array.isArray(out.messages)) {
     out.messages = compactDuplicateReadsAndOldWrites(out.messages);
-    out.messages = compactPlanHandoff(out.messages);
+    if (!ownsContext) out.messages = compactPlanHandoff(out.messages);
   }
 
   const afterTokens = estimateTokens(out);

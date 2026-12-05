@@ -11,7 +11,7 @@ import { callOpenAICompat } from './adapters/openaiCompat.js';
 import { callGemini } from './adapters/gemini.js';
 import { tagOpenAICompletion } from './tagger.js';
 import { fitPayloadToContext } from '../utils/tokenSaver.js';
-import { getInputBudget, getModelLimits, isContextOverflowError } from './modelLimits.js';
+import { getInputBudget, getModelLimits, isContextOverflowError, preferredOutputTokens } from './modelLimits.js';
 import { recordRateLimits } from '../utils/usageLedger.js';
 
 const TRANSIENT_COOLDOWN_MS = 60 * 1000;
@@ -401,6 +401,12 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       } else {
         modelPayload.max_tokens = Math.min(Number(modelPayload.max_tokens) || outputTokens, outputTokens);
       }
+    }
+    // Room for long replies when the client asked for it and this model has it (see preferredOutputTokens).
+    if (options.outputTokens && payload.max_tokens === undefined && payload.max_completion_tokens === undefined) {
+      const usesCompletion = modelPayload.max_completion_tokens !== undefined && modelPayload.max_tokens === undefined;
+      const roomy = preferredOutputTokens({ preferred: options.outputTokens, providerId: provider.id, limits, estimatedInput: fitted.estimatedTokens, current: usesCompletion ? modelPayload.max_completion_tokens : modelPayload.max_tokens });
+      if (roomy) { if (usesCompletion) modelPayload.max_completion_tokens = roomy; else modelPayload.max_tokens = roomy; }
     }
 
     for (const keyRecord of eligibleKeys) {

@@ -43,7 +43,9 @@ router.post('/chat/completions', async (req, res) => {
   const wantReasoning = body.gateway_reasoning === true;
   // gateway_stage_number: which plan stage this is, so each stage starts from its own worker order.
   const stageNumber = Number.isSafeInteger(body.gateway_stage_number) ? body.gateway_stage_number : undefined;
-  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, ...providerBody } = body;
+  // gateway_output_tokens: room the client would like for long replies (raised per model as far as it allows).
+  const outputTokens = Number.isSafeInteger(body.gateway_output_tokens) && body.gateway_output_tokens > 0 ? Math.min(body.gateway_output_tokens, 65536) : undefined;
+  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, gateway_output_tokens, ...providerBody } = body;
   if (Array.isArray(providerBody.messages)) providerBody.messages = restoreToolCallExtras(providerBody.messages);
   // Images become accurate text descriptions first (the chat models read text only).
   if (hasImageParts(providerBody.messages)) providerBody.messages = (await describeImageParts(providerBody.messages)).messages;
@@ -61,7 +63,7 @@ router.post('/chat/completions', async (req, res) => {
     stream,
     stagePlan,
     turnId,
-    options: { reasoning: wantReasoning, preservePrompt, captureId, stageNumber }
+    options: { reasoning: wantReasoning, preservePrompt, captureId, stageNumber, outputTokens }
   });
 
   if (!result.ok) {

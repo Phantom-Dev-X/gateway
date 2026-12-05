@@ -104,3 +104,81 @@ test('text sizes are clamped to 80-200% and rounded', () => {
   assert.equal(clampTextSize(132.4), 132);
   assert.equal(clampTextSize('abc'), 100);
 });
+
+/* ---------- 0.16.18: cut-off replies, stray tool calls, mode switches ---------- */
+
+function loopWith(replies, mode = () => 'build') {
+  const bodies = []; const events = [];
+  const gateway = { url: 'http://x', async completeTurn() {}, async chatStream(body, onDelta) {
+    bodies.push(body);
+    const r = replies.shift() || { content: 'done', tool_calls: [], finish_reason: 'stop' };
+    if (r.content && onDelta) onDelta(r.content);
+    return { tool_calls: [], ...r };
+  } };
+  const agent = new AgentLoop({ gateway, post: (m) => events.push(m), getMode: mode, getRootName: () => 'proj', getPermissions: () => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true }) });
+  return { agent, bodies, events };
+}
+const PLAN = JSON.stringify({ title: 'Fix stats', stages: [{ title: 'Hook', summary: 's', group: 'SONNET', files: ['src/a.ts'], prompt: 'UPDATE src/a.ts\nFIND: a\nREPLACE WITH: b' }] });
+
+test('a finalized plan cut off at the output limit is continued and joined, not failed', async () => {
+  const cut = 70;
+  const { agent, bodies, events } = loopWith([
+    { content: PLAN.slice(0, cut), finish_reason: 'length' },
+    { content: PLAN.slice(cut), finish_reason: 'stop' },
+  ], () => 'plan');
+  agent.capturingPlan = true;
+  const res = await agent.send('Finalize', [], 'OPUS', { quiet: true });
+  assert.equal(res.error, undefined);
+  assert.equal(bodies.length, 2);
+  assert.match(bodies[1].messages.at(-1).content, /cut off at the output limit[\s\S]*continue the JSON from the last character/);
+  assert.equal(bodies[1].messages.at(-2).content, PLAN.slice(0, cut));
+  assert.ok(events.some((e) => e.type === 'planReady' && e.plan.title === 'Fix stats'));
+  assert.equal(bodies[0].gateway_output_tokens, 16000, 'asks the gateway for room for long replies');
+});
+
+test('cut off again and again: a clear message (not "stage paused") after 3 continuations', async () => {
+  const { agent, bodies } = loopWith(Array.from({ length: 6 }, () => ({ content: '{"title":"x",', finish_reason: 'length' })), () => 'plan');
+  agent.capturingPlan = true;
+  const res = await agent.send('Finalize', [], 'OPUS', { quiet: true });
+  assert.equal(bodies.length, 4);
+  assert.match(res.error, /longer than the model's output limit[\s\S]*Try again/);
+  assert.doesNotMatch(res.error, /stage paused/);
+});
+
+test('finalize: a stray tool call is retried for text only instead of failing', async () => {
+  const { agent, bodies, events } = loopWith([
+    { content: '', tool_calls: [{ id: 'x1', name: 'read_file', arguments: '{"path":"a"}' }], finish_reason: 'tool_calls' },
+    { content: PLAN, finish_reason: 'stop' },
+  ], () => 'plan');
+  agent.capturingPlan = true;
+  const res = await agent.send('Finalize', [], 'OPUS', { quiet: true });
+  assert.equal(res.error, undefined);
+  assert.match(bodies[1].messages.at(-1).content, /no tools are available in this step/);
+  assert.ok(events.some((e) => e.type === 'planReady'));
+});
+
+test('a cut-off tool call is retried once with a "smaller steps" hint; a normal answer is continued', async () => {
+  const { agent, bodies } = loopWith([
+    { content: '', tool_calls: [{ id: 'w1', name: 'write_file', arguments: '{"path":"big.ts","content":"aaa' }], finish_reason: 'length' },
+    { content: 'Part one, ', finish_reason: 'length' },
+    { content: 'part two.', finish_reason: 'stop' },
+  ]);
+  const res = await agent.send('write it', [], 'SONNET');
+  assert.equal(res.error, undefined);
+  assert.match(bodies[1].messages.at(-1).content, /split a large file into several edit_file calls/);
+  assert.equal(res.output, 'Part one, part two.');
+  assert.ok(!fs.existsSync(path.join(root, 'big.ts')), 'the cut-off write was not run');
+});
+
+test('switching Plan → Build is pointed out to the model on the next request (and on Continue)', async () => {
+  let mode = 'plan';
+  const { agent, bodies } = loopWith([], () => mode);
+  await agent.send('look at the stats bug', [], 'SONNET');
+  assert.doesNotMatch(bodies[0].messages.at(-1).content, /switched/);
+  mode = 'build';
+  await agent.send('now fix it', [], 'SONNET');
+  assert.match(bodies[1].messages.at(-1).content, /now fix it\n\n\[Kairo: the user switched from PLAN mode to BUILD mode/);
+  await agent.send('', [], 'SONNET', { resume: true, turnId: 'R' });
+  const resumeNote = bodies[2].messages.filter((m) => m.role === 'user').at(-1).content;
+  assert.doesNotMatch(resumeNote, /switched/);
+});
