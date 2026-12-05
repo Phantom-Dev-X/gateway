@@ -1,3 +1,4 @@
+import { buildHandover, handoverFromEntries } from "../agent/handover";
 import * as vscode from "vscode";
 import * as path from "path";
 import { randomUUID } from "crypto";
@@ -94,13 +95,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.loop.restoreConversation(current.messages, current.imageRefs || []);
     this.disposables.push(vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration(config.SECTION)) this.post({ type: "permissions", permissions: config.permissions() });
+      if (e.affectsConfiguration(`${config.SECTION}.appearance`)) this.post({ type: "textSizes", textSizes: config.textSizes() });
     }));
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView) {
     this.view = webviewView;
     webviewView.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "media")] };
-    webviewView.webview.html = kairoHtml(webviewView.webview, this.extensionUri);
+    webviewView.webview.html = kairoHtml(webviewView.webview, this.extensionUri, config.textSizes());
     webviewView.webview.onDidReceiveMessage((msg: FromWebview) => this.onMessage(msg), null, this.disposables);
     webviewView.onDidDispose(() => { this.view = undefined; if (this.pollTimer) clearInterval(this.pollTimer); });
     void this.refreshStatus();
@@ -149,6 +151,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       hasWorkspace: !!vscode.workspace.workspaceFolders?.length,
       rootName: vscode.workspace.workspaceFolders?.[0]?.name ?? "",
       permissions: config.permissions(),
+      textSizes: config.textSizes(),
     });
     void this.currentBranch().then((branch) => this.post({ type: "branch", branch }));
   }
@@ -535,7 +538,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     let turn: TurnInfo;
     try { turn = await this.beginTurn("resume", `Continue: ${original}`); } finally { this.starting = false; }
     this.post({ type: "resumeStart", turnId: turn.id, text: original.replace(/\s+/g, " ").slice(0, 140) });
-    void this.loop.send(nothingSaved ? original : "", [], this.model, { turnId: turn.id, resume: true });
+    // Hand the next attempt the stopped one's working notes, actions and error (see agent/handover.ts).
+    const handover = nothingSaved ? "" : buildHandover(handoverFromEntries(chat.entries || []));
+    void this.loop.send(nothingSaved ? original : "", [], this.model, { turnId: turn.id, resume: true, ...(handover ? { handover } : {}) });
   }
 
   /** "Task done": mark this chat complete and continue in a new chat that carries a summary. */
@@ -740,6 +745,12 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         break;
       }
       case "setPermission": await this.changePermission(msg.key, msg.value === true); break;
+      case "setTextSize": {
+        try { await config.setTextSize(msg.key, msg.value); }
+        catch (e: any) { this.post({ type: "toast", text: `Could not save the text size: ${e?.message || e}` }); }
+        this.post({ type: "textSizes", textSizes: config.textSizes() });
+        break;
+      }
       case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : "once", typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 2000) : undefined); break;
       case "answer": this.loop.answer(msg.callId, String(msg.answer ?? "")); break;
       case "planDecision": this.loop.decidePlan(msg.callId, msg.approved, msg.feedback); break;

@@ -2,9 +2,10 @@ import { $, el, esc, timeLabel } from "../core/dom";
 import type { UiHistEntry } from "../../shared/protocol";
 import { ICON } from "../core/icons";
 import { renderMarkdown, linkText } from "../core/markdown";
-import { record, schedulePersist, state } from "../core/state";
+import { flushPersist, record, schedulePersist, state } from "../core/state";
 import { modelLabel } from "../../shared/models";
 import { describeTool } from "./toolLabels";
+import { parseNoteItems, NOTE_CODE_PREVIEW_LINES } from "./noteItems";
 import { copyButton, rewindButton } from "./messageActions";
 import { send } from "../core/vscode";
 
@@ -177,35 +178,72 @@ function notesCard(onToggle?: (collapsed: boolean) => void): HTMLElement {
   const card = el("section", "approach-card");
   card.innerHTML = `<button class="approach-head" type="button"><span class="approach-spark">${ICON.spark}</span><span class="approach-title">Kairo’s working notes</span><span class="approach-state">Thinking…</span><span aria-hidden="true">⌄</span></button><div class="approach-body"></div>`;
   $(".approach-head", card).addEventListener("click", () => { const collapsed = card.classList.toggle("collapsed"); onToggle?.(collapsed); });
+  $(".approach-body", card).addEventListener("click", (e) => {
+    const fold = (e.target as HTMLElement).closest<HTMLElement>("[data-note-fold]");
+    const box = fold?.closest<HTMLElement>(".approach-code");
+    if (!fold || !box) return;
+    e.stopPropagation();
+    box.dataset.expanded = box.dataset.expanded === "1" ? "" : "1";
+    updateNoteCode(box);
+  });
   return card;
 }
 
+/** A code box in the notes: whole block in one place, folded to a few lines when it is long. */
+function noteCodeBox(): HTMLElement {
+  const box = el("div", "approach-code code-block");
+  box.innerHTML = `<div class="code-head"><span class="approach-code-lang"></span><span class="approach-code-actions"><button type="button" data-note-fold hidden></button><button type="button" data-copy>Copy</button></span></div><pre><code></code></pre>`;
+  return box;
+}
+
+function updateNoteCode(box: HTMLElement) {
+  const lines = (box.dataset.text || "").split("\n").length;
+  const long = lines > NOTE_CODE_PREVIEW_LINES;
+  const expanded = box.dataset.expanded === "1";
+  box.classList.toggle("folded", long && !expanded);
+  const fold = $("[data-note-fold]", box) as HTMLButtonElement;
+  fold.hidden = !long;
+  fold.textContent = expanded ? "Show less" : `Show all ${lines} lines`;
+}
+
 /**
- * Render segments as bullet lines, with a thin divider between segments. Updates the card in
+ * Render segments as bullet lines, with a thin divider between segments. Fenced code stays together
+ * as one code box (see parseNoteItems) instead of one bullet per line. Updates the card in
  * place: existing lines only get their text/state changed and new lines are appended, so the
  * text grows smoothly. Rebuilding the HTML every frame replayed every line's entrance animation,
  * which made the card blink while streaming.
  */
 function renderNoteLines(card: HTMLElement, segments: string[], done: boolean) {
   const body = $(".approach-body", card);
-  const want: { sep: boolean; text: string; done: boolean }[] = [];
-  const filled = segments.map((seg) => seg.split(/\n+/).map((l) => l.trim()).filter(Boolean)).filter((lines) => lines.length);
-  filled.forEach((lines, si) => {
-    if (si) want.push({ sep: true, text: "", done: true });
+  const want: { cls: "approach-sep" | "approach-line" | "approach-code"; text: string; lang?: string; done: boolean }[] = [];
+  const filled = segments.map(parseNoteItems).filter((items) => items.length);
+  filled.forEach((items, si) => {
+    if (si) want.push({ cls: "approach-sep", text: "", done: true });
     const lastSeg = si === filled.length - 1;
-    lines.forEach((l, i) => want.push({ sep: false, text: l, done: done || !lastSeg || i < lines.length - 1 }));
+    items.forEach((it, i) => {
+      const itemDone = done || !lastSeg || i < items.length - 1;
+      if (it.kind === "line") want.push({ cls: "approach-line", text: it.text, done: itemDone });
+      else want.push({ cls: "approach-code", text: it.code, lang: it.lang, done: itemDone && !it.open });
+    });
   });
   const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
   const kids = body.children;
   want.forEach((w, i) => {
     let node = kids[i] as HTMLElement | undefined;
-    const cls = w.sep ? "approach-sep" : "approach-line";
+    const cls = w.cls;
     if (!node || !node.classList.contains(cls)) {
-      const fresh = el("div", cls);
+      const fresh = cls === "approach-code" ? noteCodeBox() : el("div", cls);
       if (node) body.replaceChild(fresh, node); else body.appendChild(fresh);
       node = fresh;
     }
-    if (!w.sep) {
+    if (cls === "approach-code") {
+      if (node.dataset.text !== w.text || node.dataset.lang !== (w.lang || "")) {
+        node.dataset.text = w.text; node.dataset.lang = w.lang || "";
+        ($(".approach-code-lang", node) as HTMLElement).textContent = w.lang || "code";
+        ($("code", node) as HTMLElement).textContent = w.text;
+        updateNoteCode(node);
+      }
+    } else if (cls === "approach-line") {
       // Only the changed line is rewritten; the element stays, so nothing re-animates.
       if (node.dataset.text !== w.text) { node.dataset.text = w.text; node.innerHTML = linkText(w.text); }
       node.classList.toggle("done", w.done);
@@ -398,6 +436,7 @@ export function addError(text: string, doRecord = true, resumable = false, opts:
     b.addEventListener("click", () => {
       if (state.busy) return;
       clearResumeButtons();
+      flushPersist(); // the host builds the handover from the saved notes of this request
       send({ type: "resumeTurn" });
     });
     actions.appendChild(b);

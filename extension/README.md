@@ -4,6 +4,8 @@ An AI coding agent for VS Code, powered by the local Studio Index Gateway (`http
 
 ## Using Kairo
 
+- **Text size.** Settings (gear icon) → Text size has two sliders: everything in Kairo, and the working notes on their own (80–200%, saved in your user settings).
+- **Continue after a failure** hands the next model the stopped attempt's working notes, what it did and the error, marked as unverified so it checks them before relying on them.
 - **Teach.** The third mode (book icon). Kairo explains instead of changing anything: it reads your code, defines every new term, explains both what happens today and after a change, traces it step by step, and walks you through *how* a change would be implemented (current code → each change and why → how to test). It ends with one quick check question. When you are ready, switch to Build and say "apply it".
 - **Build / Plan.** Switch modes in the input box. Plan mode is always read-only. In Build mode Kairo reads freely. Before changing files it proposes a plan, and it waits for your approval unless *Auto-approve file edits* is on. Read-only plans continue on their own.
 - **Models.** **Optus** handles fast analysis and coordination, **Sonnet** reasoning and implementation, and **Haiku** focused tasks and verification. The chip under the toolbar shows which model is answering right now.

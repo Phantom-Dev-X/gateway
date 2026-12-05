@@ -515,3 +515,18 @@ test('the stage review screen also gets the gateway\'s worker order when availab
   assert.ok(events.some(e => e.type === 'planReady'));
   assert.deepEqual(events.find(e => e.type === 'stageWorkers').workers, workers);
 });
+
+test('retrying a paused stage hands the next attempt the failed attempt\'s actions and error', async () => {
+  const { agent, gateway, events } = setup('syntax');
+  await agent.executePlan('SONNET');
+  assert.ok(events.some(e => e.type === 'stageProgress' && e.phase === 'paused' && /checks failed/.test(e.detail)));
+  const firstPrompts = gateway.calls.filter(c => c.chat).map(c => c.chat.messages.find(m => m.role === 'user').content);
+  assert.ok(!firstPrompts.some(p => p.includes('[Kairo handover]')), 'first attempt has no handover');
+  gateway.calls.length = 0;
+  await agent.executePlan('SONNET');
+  const retryPrompt = gateway.calls.find(c => c.chat).chat.messages.find(m => m.role === 'user').content;
+  assert.match(retryPrompt, /\[Kairo handover\] The previous attempt at this stage stopped with: Stage 1 checks failed/);
+  assert.match(retryPrompt, /rolled back/);
+  assert.match(retryPrompt, /- write_file good\.js: done/);
+  assert.match(retryPrompt, /^Stage 1 of 1/);
+});

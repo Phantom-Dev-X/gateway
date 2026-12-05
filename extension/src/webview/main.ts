@@ -23,7 +23,8 @@ import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals } from
 import { addApprovalCard, addImageApprovalCard, closeOpenApprovals } from "./cards/approval";
 import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
-import { initSettings, renderPermissions } from "./views/settings";
+import { initSettings, renderPermissions, renderTextSizes } from "./views/settings";
+import { applyInitialTextSizes, applyTextSizes, textSizes } from "./core/textSize";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting, setStageWorkers } from "./views/planViews";
 import { initFiles, renderFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
 import { initUsage, renderTaskHeader, renderUsageView, openUsage } from "./views/usage";
@@ -57,6 +58,7 @@ function init() {
   const saved = webviewState.get();
   if (saved?.mode) renderMode(saved.mode);
   initToolbar();
+  applyInitialTextSizes();
   initSettings();
   initPlanViews();
   initFiles();
@@ -141,6 +143,7 @@ function onHost(msg: ToWebview) {
       renderMode(msg.mode);
       renderModel(msg.model);
       renderPermissions(msg.permissions);
+      if (msg.textSizes) { applyTextSizes(msg.textSizes); renderTextSizes(textSizes()); }
       state.rootName = msg.rootName;
       state.hasWorkspace = msg.hasWorkspace;
       $("#rootName").textContent = msg.rootName || "no folder open";
@@ -150,6 +153,7 @@ function onHost(msg: ToWebview) {
     case "state": renderMode(msg.mode); break;
     case "model": renderModel(msg.model); break;
     case "permissions": renderPermissions(msg.permissions); break;
+    case "textSizes": applyTextSizes(msg.textSizes); renderTextSizes(textSizes()); break;
     case "toast": toast(msg.text); break;
     case "notice": chat.notesDone(); chat.finishAssistant(); chat.addNote(msg.text); if (state.busy) chat.showThinking(msg.caption || "Working"); break;
     case "busy":

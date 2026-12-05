@@ -19,6 +19,7 @@ import { buildSystemPrompt, collectEnvironment } from "./prompts";
 import { loadProjectRules } from "./projectRules";
 import { autoContinueNote, looksLikeAnnouncement } from "./announce";
 import { stripGatewayTag } from "../gateway/reasoning";
+import { actionTarget, buildHandover } from "./handover";
 export { buildSystemPrompt } from "./prompts";
 import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
 
@@ -240,6 +241,10 @@ export class AgentLoop {
   private changesDuringTurn?: () => Promise<RecordedChange[]>;
   /** Accepted plan files of a request that failed or was stopped, so Continue can keep editing them. */
   private resumePlanFiles: string[] | null = null;
+  /** Notes and actions of the last send(), for the handover when a stage is retried. */
+  private lastRunLog: { stageNumber?: number; notes: string; actions: string[] } | null = null;
+  /** Handover for the next try of a paused stage: its notes, actions and the error. */
+  private stageHandover: { stage: number; text: string } | null = null;
   /** Terminal commands the user allowed for the rest of this session ("Allow this session"). */
   private sessionAllowedCommands = new Set<string>();
   private pendingTerminalCommand: string | null = null;
@@ -361,7 +366,7 @@ export class AgentLoop {
       // What the plan was, so the model keeps building on it instead of starting over.
       let current = "";
       try { current = this.finalizedPlan ? stagePlanSummary(parsePlan(this.finalizedPlan)) : this.lastDraft ? draftSummary(this.lastDraft) : ""; } catch { current = ""; }
-      this.hasDraftPlan = false; this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear(); this.stageCheckpoint = null; this.resumeNotBefore = 0;
+      this.hasDraftPlan = false; this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear(); this.stageCheckpoint = null; this.resumeNotBefore = 0; this.stageHandover = null;
       const lines = [
         "The user chose to keep discussing the plan, so it is open for changes.",
         current ? `Current plan:\n${current}` : "",
@@ -480,8 +485,11 @@ export class AgentLoop {
         }
         if (!this.stageCheckpoint) this.stageCheckpoint = new StageCheckpoint(stage.number);
         this.history = [];
+        const pendingHandover = this.stageHandover as { stage: number; text: string } | null;
+        const handover = pendingHandover && pendingHandover.stage === stage.number ? pendingHandover.text : "";
         const prompt = `Stage ${stage.number} of ${plan.stages.length}: ${stage.title || "stage"}. Apply these operations exactly, in order.\n${stage.prompt}\nApproved files for this stage: ${allowedFiles.join(", ")}. Never edit other files.\n` +
           (stage.previousReceipt ? `Previous cumulative receipt: ${stage.previousReceipt}\n` : "") +
+          (handover ? `\n${handover}\n\n` : "") +
           (this.imageRefs.size ? `Available image IDs (use recall_memory for descriptions): ${[...this.imageRefs].map(([id, name]) => `${name}: ${id}`).join("; ")}\n` : "") +
 
           (this.getAutoApproveShellCommands() ? `Shell commands may run automatically; use only necessary commands. ` : `Shell commands require explicit user approval. `) +
@@ -489,6 +497,7 @@ export class AgentLoop {
           `of important previous and current changes, at most 200 UTF-8 bytes total after the label. Do not claim checks you did not run. ` +
           `If an operation cannot be applied as written, end with one line beginning BLOCKED: and the reason instead of RECEIPT.`;
         this.lastModelName = "";
+        this.stageHandover = null;
         const result = await this.send(prompt, [], plan.stages[stage.number - 1]?.group || stage.group, { forceMode: "build", stage: true, stageNumber: stage.number, internal: true, allowedPaths, turnId: planTurnId, completeTurn: false });
         const stageModel = this.lastModelName || undefined;
         if (signal.aborted) break;
@@ -537,6 +546,12 @@ export class AgentLoop {
       this.post({ type: "planFinished" });
     } catch (e: any) {
       error = e?.name === "AbortError" || signal.aborted ? "Plan stopped. Review any partial changes before resuming." : String(e?.message || e);
+      // Resume retries this stage: hand the next attempt what this one thought and did.
+      const log = this.lastRunLog;
+      if (log && log.stageNumber === this.currentStage && this.finalizedPlan) {
+        const text = buildHandover({ notes: log.notes, actions: log.actions, error }, { stage: true });
+        this.stageHandover = text ? { stage: this.currentStage, text } : null;
+      }
       this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "paused", detail: error });
     } finally {
       void this.gateway.completeTurn?.(planTurnId);
@@ -630,7 +645,7 @@ export class AgentLoop {
     userText: string,
     attachments: Attachment[],
     model: GatewayModel,
-    opts?: { forceMode?: GatewayMode; stage?: boolean; stageNumber?: number; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[]; turnId?: string; completeTurn?: boolean; resume?: boolean }
+    opts?: { forceMode?: GatewayMode; stage?: boolean; stageNumber?: number; internal?: boolean; quiet?: boolean; reviewOnly?: boolean; allowedPaths?: string[]; turnId?: string; completeTurn?: boolean; resume?: boolean; handover?: string }
   ): Promise<{ output: string; error?: string; failed: boolean; touched: string[]; reads: number; rateLimited?: boolean }> {
     if (this.busy && !opts?.internal) return { output: "", error: "Agent is busy", failed: true, touched: [], reads: 0 };
     const turnId = opts?.turnId || randomUUID();
@@ -701,6 +716,8 @@ export class AgentLoop {
     let error: string | undefined;
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
     let offeredDraft: PlanDraft | null = null; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
+    const runLog: { stageNumber?: number; notes: string; actions: string[] } = { stageNumber: opts?.stage ? opts.stageNumber : undefined, notes: "", actions: [] };
+    this.lastRunLog = runLog;
     let executedToolCallIds = this.executedToolCallIdsByTurn.get(turnId);
     if (!executedToolCallIds) {
       executedToolCallIds = new Map<string, Set<string>>();
@@ -719,10 +736,14 @@ export class AgentLoop {
       if (opts?.resume) {
         // Continue the same request: the conversation already ends with its message or tool results.
         // With text (the request was never saved, e.g. VS Code closed mid-request) it is sent again.
+        // A handover (the stopped attempt's notes, actions and error) replaces the plain note.
         const last = this.history.at(-1);
+        const note = opts.handover ? `${RESUME_NOTE}\n\n${opts.handover}` : RESUME_NOTE;
         if (userText.trim()) this.history.push({ role: "user", content: userText });
-        else if (!last || last.role !== "user") this.history.push({ role: "user", content: RESUME_NOTE });
+        else if (!last || last.role !== "user") this.history.push({ role: "user", content: note });
         messages = [system, ...this.history];
+        // The conversation already ends with the request itself: add the handover for this request only.
+        if (!userText.trim() && last?.role === "user" && opts.handover) messages.push({ role: "user", content: note });
       } else {
         const userContent = parts.length ? parts.join("\n\n") + "\n\n" + userText : userText;
         const userMessage: ChatMessage = { role: "user", content: userContent };
@@ -746,6 +767,8 @@ export class AgentLoop {
           if (!opts?.quiet) this.post({ type: "assistantDelta", text: t });
         };
         const onReasoning = (t: string) => {
+          runLog.notes += t;
+          if (runLog.notes.length > 24000) runLog.notes = runLog.notes.slice(-12000);
           thinkingOpen = true;
           if (!opts?.quiet) this.post({ type: "thinkingDelta", text: t });
         };
@@ -1098,6 +1121,8 @@ export class AgentLoop {
           // Show the page screenshots fetch_url took (stored in the gateway) under the work log.
           if (toolOk && tc.name === "fetch_url") await this.showPageImages(tc.id, tc.arguments, toolOutput, signal);
 
+          const target = actionTarget(tc.arguments);
+          runLog.actions.push(`${tc.name}${target ? ` ${target}` : ""}: ${toolOk ? "done" : `failed (${toolOutput.replace(/\s+/g, " ").slice(0, 160)})`}`);
           const toolMsg: ChatMessage = {
             role: "tool",
             tool_call_id: tc.id,

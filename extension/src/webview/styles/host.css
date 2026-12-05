@@ -360,3 +360,27 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
   body.kairo .composercontrols .modebtn svg { display: none; }
   body.kairo .composercontrols .modebtn { padding: 0 6px; }
 }
+
+/* Code inside the working notes: one box per fenced block (not one bullet per line), folded when long. */
+.approach-code { margin: 4px 0 6px 12px; }
+.approach-code .code-head { text-transform: none; letter-spacing: .02em; }
+.approach-code-actions { display: inline-flex; gap: 8px; }
+.approach-code-actions button { cursor: pointer; }
+.approach-code-actions button:hover { color: #dce4f1; }
+.approach-code pre { padding: 6px 8px; }
+.approach-code code { display: block; white-space: pre; font: 7.5px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 2; }
+/* Folded: the first lines (6 x 1.6em) with a fade; "Show all N lines" opens it. */
+.approach-code.folded pre { overflow: hidden; max-height: calc(6 * 7.5px * 1.6 + 12px); -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+
+/* Text size: --kairo-scale (set from Settings → Text size) zooms the whole panel; the working
+   notes get their own extra zoom (--kz-notes). */
+.approach-body { zoom: var(--kz-notes, 1); }
+.sizerow .settingcopy { flex: 1; min-width: 0; }
+.sizeslider { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; margin: 8px 0 2px; border-radius: 4px; outline: none; cursor: pointer;
+  background: linear-gradient(90deg, #9b8bff var(--fill, 17%), rgba(166,183,213,.18) var(--fill, 17%)); }
+.sizeslider::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #e8edf8; border: 2px solid #9b8bff; box-shadow: 0 0 0 3px rgba(155,139,255,.18); }
+.sizeslider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(155,139,255,.4); }
+.sizeval { flex: none; min-width: 30px; text-align: right; font-size: 8px; font-weight: 700; color: #dce4f1; align-self: center; font-variant-numeric: tabular-nums; }
+.size-preview { margin-top: 6px; padding: 2px 8px; border: 1px solid rgba(152,136,255,.17); border-radius: 7px; background: rgba(19,24,39,.7); zoom: var(--kz-notes, 1); }
+.size-preview .approach-line { animation: none; }
+.sizeactions { display: flex; justify-content: flex-end; margin: 6px 0 10px; }

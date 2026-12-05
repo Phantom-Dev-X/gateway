@@ -1,10 +1,11 @@
+import { DEFAULT_TEXT_SIZES, TextSizes, clampTextSize } from "../shared/protocol";
 import * as vscode from "vscode";
 
 /**
  * The static Kairo shell (chrome + empty views), matching the design reference. Everything inside
  * the views is rendered by the webview script (src/webview).
  */
-export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
+export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri, textSizes: TextSizes = DEFAULT_TEXT_SIZES): string {
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "main.js"));
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "main.css"));
   const nonce = makeNonce();
@@ -18,7 +19,7 @@ export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
 <link href="${styleUri}" rel="stylesheet" />
 <title>Kairo</title>
 </head>
-<body class="kairo">
+<body class="kairo" data-text-size="${clampTextSize(textSizes.text)}" data-notes-size="${clampTextSize(textSizes.notes)}">
 <div class="stage">
   <main class="window" aria-label="Kairo AI coding agent">
     <header class="titlebar">

@@ -72,6 +72,16 @@ export interface Permissions {
 
 export type PermissionKey = keyof Permissions;
 
+/** Text size in percent: `text` scales all of Kairo, `notes` the working-notes text on top of that. */
+export interface TextSizes { text: number; notes: number }
+export const TEXT_SIZE_MIN = 80;
+export const TEXT_SIZE_MAX = 200;
+export const DEFAULT_TEXT_SIZES: TextSizes = { text: 100, notes: 100 };
+export function clampTextSize(v: unknown, fallback = 100): number {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(TEXT_SIZE_MAX, Math.max(TEXT_SIZE_MIN, n)) : fallback;
+}
+
 export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true };
 
 /* ------------------------------------------------------------------ */
@@ -204,11 +214,12 @@ export interface LastUsage { prompt: number; completion: number; total: number; 
 export type ApprovalKind = "read" | "edit" | "fetch";
 
 export type ToWebview =
-  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions }
+  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes }
   | { type: "health"; ok: boolean }
   | { type: "state"; mode: GatewayMode }
   | { type: "model"; model: GatewayModel }
   | { type: "permissions"; permissions: Permissions }
+  | { type: "textSizes"; textSizes: TextSizes }
   | { type: "branch"; branch?: string }
   | { type: "toast"; text: string }
   /** Finalizing the draft failed; the draft is back and can be finalized again. */
@@ -283,6 +294,7 @@ export type FromWebview =
   | { type: "setModel"; model: GatewayModel }
   | { type: "setMode"; mode: GatewayMode }
   | { type: "setPermission"; key: PermissionKey; value: boolean }
+  | { type: "setTextSize"; key: keyof TextSizes; value: number }
   | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session"; feedback?: string }
   | { type: "answer"; callId: string; answer: string }
   | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }

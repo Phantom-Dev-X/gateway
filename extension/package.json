@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.16",
+  "version": "0.16.17",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -198,6 +198,22 @@
           "type": "boolean",
           "default": true,
           "description": "After each answer, offer “Task done? Start a new chat”, which carries a summary of this task into the new chat."
+        },
+        "kairo.appearance.textSize": {
+          "type": "number",
+          "default": 100,
+          "minimum": 80,
+          "maximum": 200,
+          "scope": "application",
+          "description": "Size of all text in the Kairo panel, in percent (also in Kairo's Settings panel)."
+        },
+        "kairo.appearance.notesTextSize": {
+          "type": "number",
+          "default": 100,
+          "minimum": 80,
+          "maximum": 200,
+          "scope": "application",
+          "description": "Size of the text in Kairo's working notes, in percent, on top of the overall text size."
         }
       }
     }

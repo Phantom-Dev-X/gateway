@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { DEFAULT_PERMISSIONS, PermissionKey, Permissions } from "../shared/protocol";
+import { DEFAULT_PERMISSIONS, PermissionKey, Permissions, TextSizes, clampTextSize } from "../shared/protocol";
 import { DEFAULT_MODEL, GatewayModel, isGatewayModel } from "../shared/models";
 
 /** All Kairo settings live under this section (`kairo.*` in settings.json). */
@@ -51,6 +51,20 @@ export async function setPermission(key: PermissionKey, value: boolean): Promise
   if (!(key in PERMISSION_SETTINGS)) throw new Error(`Unknown permission: ${key}`);
   await cfg().update(PERMISSION_SETTINGS[key], value, vscode.ConfigurationTarget.Global);
   return permissions();
+}
+
+/** Text sizes (percent) from the user's settings, clamped to the allowed range. */
+export function textSizes(): TextSizes {
+  const c = cfg();
+  return { text: clampTextSize(c.get<number>("appearance.textSize", 100)), notes: clampTextSize(c.get<number>("appearance.notesTextSize", 100)) };
+}
+
+export async function setTextSize(key: keyof TextSizes, value: number): Promise<TextSizes> {
+  const setting = key === "notes" ? "appearance.notesTextSize" : key === "text" ? "appearance.textSize" : "";
+  if (!setting) throw new Error(`Unknown text size: ${key}`);
+  const v = clampTextSize(value);
+  await cfg().update(setting, v === 100 ? undefined : v, vscode.ConfigurationTarget.Global);
+  return textSizes();
 }
 
 export interface HistorySettings { recordHumanEdits: boolean; maxCheckpoints: number; maxDays: number; maxBytes: number; archiveThreshold: number; keepRequests: number; askTaskComplete: boolean }
