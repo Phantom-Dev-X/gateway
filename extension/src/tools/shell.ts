@@ -1,4 +1,6 @@
-import { spawn } from "child_process";
+import { spawn, execFileSync } from "child_process";
+import * as fs from "fs";
+import * as path from "path";
 
 /** What the model gets back: the tail of the output is the useful part (errors, summaries). */
 const MAX_RESULT_CHARS = 4000;
@@ -43,6 +45,66 @@ export function assessCommandRisk(command: string): string | null {
 export interface ShellResult { ok: boolean; output: string; exitCode: number | null }
 
 /**
+ * Windows runs commands in Git Bash (bash.exe from Git for Windows), the way Claude Code's Bash tool
+ * does: models write Linux-style commands (grep, head, ls, rm, 2>&1 | head -30), and Git Bash has
+ * those tools, so they work the first time. Looked up like Claude Code: the default install folders,
+ * then the git on PATH (its bin\bash.exe). Never WSL's System32\bash.exe, and never a git inside the
+ * workspace or node_modules (a project could plant one). Falls back to cmd.exe when none is found.
+ */
+export function locateGitBash(o: { env: NodeJS.ProcessEnv; exists: (p: string) => boolean; gitOnPath: string[]; workspaceRoot?: string }): string | null {
+  const w = path.win32;
+  const env = o.env;
+  const roots = [
+    w.join(env.ProgramFiles || "C:\\Program Files", "Git"),
+    w.join(env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Git"),
+    ...(env.LOCALAPPDATA ? [w.join(env.LOCALAPPDATA, "Programs", "Git")] : []),
+  ];
+  const ws = o.workspaceRoot ? w.resolve(o.workspaceRoot).toLowerCase() + "\\" : "";
+  for (const git of o.gitOnPath) {
+    const full = w.resolve(git.trim());
+    const lower = full.toLowerCase();
+    if (!git.trim() || (ws && lower.startsWith(ws)) || /\\node_modules\\|\\\.?venv\\/i.test(lower)) continue;
+    // ...\Git\cmd\git.exe, ...\Git\bin\git.exe or ...\Git\mingw64\bin\git.exe → ...\Git
+    let dir = w.dirname(full);
+    if (/\\mingw(32|64)\\bin$/i.test(dir)) dir = w.dirname(w.dirname(dir));
+    else if (/\\(cmd|bin)$/i.test(dir)) dir = w.dirname(dir);
+    roots.push(dir);
+  }
+  for (const root of roots) {
+    const bash = w.join(root, "bin", "bash.exe");
+    if (/\\system32\\/i.test(bash)) continue;
+    if (o.exists(bash)) return bash;
+  }
+  return null;
+}
+
+let gitBash: string | null | undefined;
+let gitBashRoot = "";
+function windowsGitBash(workspaceRoot: string): string | null {
+  if (gitBash !== undefined && gitBashRoot === workspaceRoot) return gitBash;
+  let gitOnPath: string[] = [];
+  try { gitOnPath = execFileSync("where", ["git"], { encoding: "utf8", timeout: 3000, windowsHide: true }).split(/\r?\n/).filter(Boolean); } catch { /* git not on PATH */ }
+  gitBashRoot = workspaceRoot;
+  gitBash = locateGitBash({ env: process.env, exists: (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }, gitOnPath, workspaceRoot });
+  return gitBash;
+}
+
+/** The program that runs run_command, and its arguments. */
+export function shellFor(command: string, workspaceRoot: string): { file: string; args: string[]; kind: "gitbash" | "cmd" | "bash" } {
+  if (process.platform !== "win32") return { file: "/bin/bash", args: ["-c", command], kind: "bash" };
+  const bash = windowsGitBash(workspaceRoot);
+  return bash ? { file: bash, args: ["-c", command], kind: "gitbash" } : { file: "cmd.exe", args: ["/d", "/s", "/c", command], kind: "cmd" };
+}
+
+/** How the prompt describes the run_command shell to the model. */
+export function shellDescription(workspaceRoot: string): string {
+  const kind = shellFor("", workspaceRoot).kind;
+  if (kind === "gitbash") return "bash (Git Bash on Windows): Linux-style commands work (grep, head, ls, cat, rm, mv, pipes); use forward slashes in paths";
+  if (kind === "cmd") return "cmd.exe (Windows, no bash): grep, head, tail, ls, cat and rm do not exist here; use Kairo's search_files / list_files / read_file tools, or dir, findstr, type, del, move";
+  return "/bin/bash";
+}
+
+/**
  * Run a command in the workspace and stream its output as it arrives.
  * Resolves (never rejects) with the exit code and the output tail for the model.
  */
@@ -53,9 +115,11 @@ export function runShell(
   return new Promise((resolve) => {
     if (!command.trim()) return resolve({ ok: false, output: "command required", exitCode: null });
     const isWin = process.platform === "win32";
-    const child = spawn(isWin ? "cmd.exe" : "/bin/bash", isWin ? ["/d", "/s", "/c", command] : ["-c", command], {
+    const shell = shellFor(command, opts.cwd);
+    const child = spawn(shell.file, shell.args, {
       cwd: opts.cwd,
-      env: { ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1" },
+      // CHERE_INVOKING keeps Git Bash in the workspace folder instead of switching to the home folder.
+      env: { ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1", ...(shell.kind === "gitbash" ? { CHERE_INVOKING: "1" } : {}) },
       windowsHide: true,
     });
     let tail = "";

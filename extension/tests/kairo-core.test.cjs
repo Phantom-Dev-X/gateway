@@ -18,7 +18,7 @@ function load(entry, name) {
   return m.exports;
 }
 const { gateTool } = load('src/agent/permissions.ts', 'kairo-perm-bundle');
-const { assessCommandRisk, runShell } = load('src/tools/shell.ts', 'kairo-shell-bundle');
+const { assessCommandRisk, runShell, locateGitBash, shellFor, shellDescription } = load('src/tools/shell.ts', 'kairo-shell-bundle');
 const { parseDraft } = load('src/agent/plan.ts', 'kairo-plan-bundle');
 const { AgentLoop } = load('src/agent/loop.ts', 'kairo-loop-bundle');
 
@@ -278,4 +278,25 @@ test('stage executor: short prompt, small toolset, read_file only on stage files
   assert.match(toolMsg.content, /read_file is limited to this stage's files/);
   assert.equal(stageBlocked(res.output), 'FIND text for step 1 is not in stage-a.ts.');
   assert.equal(stageBlocked('done\nRECEIPT: ok'), '');
+});
+
+test('Windows: Git Bash is found like Claude Code does (default folders, then git on PATH), never WSL or a project-planted git', () => {
+  const env = { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' };
+  const only = (...files) => (p) => files.map(f => f.toLowerCase()).includes(p.toLowerCase());
+  assert.equal(locateGitBash({ env, exists: only('C:\\Program Files\\Git\\bin\\bash.exe'), gitOnPath: [] }), 'C:\\Program Files\\Git\\bin\\bash.exe');
+  assert.equal(locateGitBash({ env, exists: only('C:\\Users\\me\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'), gitOnPath: [] }), 'C:\\Users\\me\\AppData\\Local\\Programs\\Git\\bin\\bash.exe');
+  // git on PATH in a custom folder: cmd\git.exe and mingw64\bin\git.exe both lead to <Git>\bin\bash.exe
+  assert.equal(locateGitBash({ env, exists: only('D:\\Tools\\Git\\bin\\bash.exe'), gitOnPath: ['D:\\Tools\\Git\\cmd\\git.exe'] }), 'D:\\Tools\\Git\\bin\\bash.exe');
+  assert.equal(locateGitBash({ env, exists: only('D:\\Tools\\Git\\bin\\bash.exe'), gitOnPath: ['D:\\Tools\\Git\\mingw64\\bin\\git.exe'] }), 'D:\\Tools\\Git\\bin\\bash.exe');
+  // a git inside the workspace or node_modules is ignored; WSL's System32 bash is never used
+  assert.equal(locateGitBash({ env, exists: () => false, gitOnPath: [] }), null);
+  assert.equal(locateGitBash({ env, exists: only('C:\\proj\\Git\\bin\\bash.exe'), gitOnPath: ['C:\\proj\\Git\\cmd\\git.exe'], workspaceRoot: 'C:\\proj' }), null);
+  assert.equal(locateGitBash({ env, exists: only('C:\\x\\node_modules\\Git\\bin\\bash.exe'), gitOnPath: ['C:\\x\\node_modules\\Git\\cmd\\git.exe'] }), null);
+  assert.equal(locateGitBash({ env, exists: only('C:\\Windows\\System32\\bin\\bash.exe'), gitOnPath: ['C:\\Windows\\System32\\git.exe'] }), null);
+});
+
+test('non-Windows keeps /bin/bash; the prompt names the shell', () => {
+  if (process.platform === 'win32') return;
+  assert.deepEqual(shellFor('echo hi', root), { file: '/bin/bash', args: ['-c', 'echo hi'], kind: 'bash' });
+  assert.equal(shellDescription(root), '/bin/bash');
 });

@@ -270,7 +270,11 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
-## 0.16.10 — Groq workers do the stages, main models are the brain
+## 0.16.11 — Windows commands run in Git Bash
+- On Windows, run_command uses Git Bash (bash.exe from Git for Windows), like Claude Code's Bash tool, instead of cmd.exe. Linux-style commands the models write (grep, head, ls, cat, rm, mv, `2>&1 | head -30`) now work the first time. npm, npx, node and git work as before.
+- Found like Claude Code: C:\Program Files\Git, C:\Program Files (x86)\Git, %LOCALAPPDATA%\Programs\Git, then the git on PATH (its bin\bash.exe). Never WSL's System32 bash, never a git inside the workspace or node_modules. No setting; if Git Bash isn't installed, cmd.exe is used as before.
+- The prompt names the shell: "bash (Git Bash on Windows): Linux-style commands work…", or for the cmd.exe fallback, that grep/head/ls/rm don't exist and to use Kairo's search/list/read tools.
+
 - Plan stages go to the Groq "stage workers" first: the stage group's workers in order, then the other groups' workers (each model once, on every Groq key). Only if every worker fails do the stage group's main models take over; then the stage pauses as before (Try again / Keep discussing).
 - Each stage starts from its own group's first worker (Kairo sends `gateway_stage_number`); tool rounds within a stage stay on the worker that answered.
 - Gateway dashboard: each group lists "Plan stage workers (Groq)" separately from its chat models, with ↑/↓ and On/Off. Defaults: Optus GPT-OSS 120B → Qwen 3.8 27B → GPT-OSS 20B; Sonnet Qwen 3.8 27B → GPT-OSS 120B → GPT-OSS 20B; Haiku GPT-OSS 20B → Qwen 3.8 27B → GPT-OSS 120B (config schema v6 adds them). `GET /api/stage-workers` returns the order.

@@ -4,6 +4,7 @@ import { GatewayMode } from "../shared/protocol";
 import { buildProjectTree } from "../tools";
 import { getWorkspaceRoot, toWorkspaceRelative } from "../host/paths";
 import { execFile } from "child_process";
+import { shellDescription } from "../tools/shell";
 
 /**
  * System prompt for Kairo.
@@ -222,7 +223,7 @@ Bad: edits only src/config.ts and never searches for the other uses.
  * small toolset: faster first tokens on free tiers, and nothing that invites exploring or redesigning.
  */
 export function buildExecutorPrompt(rootName: string, opts: PromptOptions, extra?: string): string {
-  const shell = process.platform === "win32" ? "cmd.exe" : "/bin/bash";
+  const shell = runShellName();
   const sections = [
     `You are Kairo's executor in the VS Code workspace "${rootName}". A planner has already researched the codebase and written the exact operations for this stage. Apply them quickly and literally; do not plan, explore or redesign.`,
     `# How to work
@@ -231,7 +232,7 @@ export function buildExecutorPrompt(rootName: string, opts: PromptOptions, extra
 - INSERT path / AFTER (or BEFORE) / ADD: edit_file with target = the anchor line(s), replacement = anchor + new code (or new code + anchor for BEFORE).
 - DELETE path / FIND: edit_file with target = the FIND code, replacement = "".
 - CREATE path / CONTENT: write_file with the complete content given.
-- DELETE FILE path, RENAME old TO new: run_command with the matching command for this OS (e.g. rm / mv, or del / move on Windows).
+- DELETE FILE path, RENAME old TO new: run_command with rm / mv (del / move only if the shell is cmd.exe).
 - RUN command: run_command with it and compare the result with what the plan expects.
 - Independent operations may go in one response.
 - If edit_file reports the target was not found: read_file that same file once, find the code the FIND text refers to, and make the same intended change using the file's exact current text (the code may have moved or changed slightly). read_file only works on this stage's files.
@@ -248,10 +249,17 @@ One or two short sentences on what you changed, then exactly one line: RECEIPT: 
   return sections.join("\n\n");
 }
 
+/** The run_command shell as the model should know it (Git Bash on Windows when installed). */
+function runShellName(): string {
+  let root = "";
+  try { root = getWorkspaceRoot(); } catch { /* no folder open */ }
+  return shellDescription(root);
+}
+
 /** Environment snapshot (like Roo Code's environment_details): saves many exploratory tool calls. */
 export async function collectEnvironment(rootName: string): Promise<string> {
   const lines: string[] = ["<environment>"];
-  const shell = process.platform === "win32" ? "cmd.exe" : "/bin/bash";
+  const shell = runShellName();
   lines.push(`OS: ${os.type()} ${os.release()} (${process.platform}); shell for run_command: ${shell}`);
   lines.push(`Workspace root: ${rootName} (all paths are relative to it)`);
   lines.push(`Date: ${new Date().toISOString().slice(0, 10)}`);
