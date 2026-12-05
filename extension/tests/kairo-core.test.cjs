@@ -18,7 +18,7 @@ function load(entry, name) {
   return m.exports;
 }
 const { gateTool } = load('src/agent/permissions.ts', 'kairo-perm-bundle');
-const { assessCommandRisk, runShell, locateGitBash, shellFor, shellDescription } = load('src/tools/shell.ts', 'kairo-shell-bundle');
+const { assessCommandRisk, runShell, locateGitBash, shellFor, shellDescription, searchCommandRedirect } = load('src/tools/shell.ts', 'kairo-shell-bundle');
 const { parseDraft } = load('src/agent/plan.ts', 'kairo-plan-bundle');
 const { AgentLoop } = load('src/agent/loop.ts', 'kairo-loop-bundle');
 
@@ -299,4 +299,30 @@ test('non-Windows keeps /bin/bash; the prompt names the shell', () => {
   if (process.platform === 'win32') return;
   assert.deepEqual(shellFor('echo hi', root), { file: '/bin/bash', args: ['-c', 'echo hi'], kind: 'bash' });
   assert.equal(shellDescription(root), '/bin/bash');
+});
+
+test('grep / rg / ls / cat / find in run_command are answered with the Kairo tool call, not run; build commands (even piped to grep/head) still run', () => {
+  const r = searchCommandRedirect;
+  assert.match(r('grep -rn "handleLogin" src/'), /search_files \{"query":"handleLogin","dir":"src"\}/);
+  assert.match(r('rg -g "*.tsx" -n Login'), /search_files \{"query":"Login","glob":"\*\.tsx"\}/);
+  assert.match(r('grep -A 3 -B 2 TODO src/x.ts'), /"after":3,"before":2/);
+  assert.match(r('cd src && ls && npm test'), /list_files \{"dir":"src"\}/);
+  assert.match(r('cat a.ts b.ts'), /read_file \{"files":\[\{"path":"a.ts"\},\{"path":"b.ts"\}\]\}/);
+  assert.match(r('head -n 40 src/app.ts'), /read_file \{"path":"src\/app.ts","start_line":1,"end_line":40\}/);
+  assert.match(r('find . -name "*.ts" | xargs grep foo'), /list_files/);
+  assert.match(r('dir /s src'), /list_files \{"dir":"src","depth":4\}/);
+  for (const ok of ['npx tsc --noEmit --skipLibCheck 2>&1 | head -30', 'npm test | grep fail', 'git grep foo', 'git ls-files', 'find dist -name "*.map" -delete', 'cat > out.txt <<EOF', 'grep -c foo a.txt > count.txt', 'node -e "console.log(1 && 2)"', 'npm run build'])
+    assert.equal(r(ok), null, ok);
+  assert.match(r('grep foo src', { stage: true }), /plan already quotes the code[\s\S]*BLOCKED/);
+});
+
+test('a grep in run_command shows no approval card, is not run, tells the model which tool to use, and the turn goes on', async () => {
+  const { agent, events, toolMsg } = terminalAgent('grep -rn "handleLogin" src/', { autoTerminal: true });
+  const res = await agent.send('find it', [], 'SONNET', { forceMode: 'build' });
+  assert.equal(events.some(e => e.type === 'terminalRequest'), false, 'no terminal card');
+  assert.match(toolMsg(), /^Not run: [\s\S]*search_files \{"query":"handleLogin","dir":"src"\}/);
+  const end = events.find(e => e.type === 'toolEnd' && e.name === 'run_command');
+  assert.equal(end.ok, false);
+  assert.equal(agent.conversationSnapshot().messages.at(-1).content, 'ok', 'the model got its turn back and finished');
+  assert.ok(!res || !res.failed, 'a redirected search is not a failed turn');
 });

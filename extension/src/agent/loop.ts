@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as fs from "fs/promises";
 import { randomUUID } from "crypto";
 import * as fsSync from "fs";
-import { planModeCommandCheck, PlanCommandCheck } from "../tools/shell";
+import { planModeCommandCheck, PlanCommandCheck, searchCommandRedirect } from "../tools/shell";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
@@ -56,7 +56,7 @@ Rules:
 - Keep each stage prompt under 10000 characters; split large changes across more stages (1–20 sequential stages).
 - Break the work into stages where it divides naturally (one area, layer or feature per stage); a small change can be one stage.
 - group per stage, by how demanding the stage is: HAIKU for small, simple stages (a few short changes in one or two files); SONNET for medium stages (several files or many operations that need steady care); OPUS for large, wide or delicate stages (many files, or intricate, tightly linked changes where one slip breaks things). The group decides which fast worker model runs the stage first and which stronger models take over if the workers fail.
-- Add RUN checks (type check, tests, build) where they prove the stage works; the last stage includes the final integration check. Shell commands are subject to the user's settings.
+- Add RUN checks (type check, tests, build) where they prove the stage works, never grep/ls/cat/find (they are refused); the last stage includes the final integration check. Shell commands are subject to the user's settings.
 - If a stage needs an attached image, give its exact imageId and say to recall its description with recall_memory; for a project asset give an approved new file path and say to use save_image.
 Do not execute any changes while planning.`;
 
@@ -933,6 +933,8 @@ export class AgentLoop {
           let toolOutput: string;
           let toolOk = true;
           const planCheck: PlanCommandCheck | null = mode === "plan" && tc.name === "run_command" ? planCommandCheck(tc.arguments) : null;
+          // grep / rg / ls / cat / find in the shell → answered with the matching Kairo tool call, not run.
+          const redirect = tc.name === "run_command" ? (() => { try { return searchCommandRedirect(String(JSON.parse(tc.arguments || "{}").command ?? ""), { stage: !!opts?.stage }); } catch { return null; } })() : null;
           let userRejected = false;
 
           // Plan mode makes no changes (inspection commands only); final review is read-only; shell auto-approval is explicit opt-in.
@@ -955,6 +957,8 @@ export class AgentLoop {
           }
           if (tc.prepError) {
             toolOk = false; toolOutput = tc.prepError;
+          } else if (redirect) {
+            toolOk = false; toolOutput = redirect;
           } else if (outsideScope) {
             toolOk = false; toolOutput = `Edit blocked: file is outside the approved scope for this stage. Approved files: ${(opts?.allowedPaths || []).map(p => { try { return toWorkspaceRelative(p); } catch { return p; } }).join(", ")}`;
           } else if (planFirst && FILE_WRITE_TOOLS.includes(tc.name) && planGate(tc.arguments)) {
@@ -1039,7 +1043,8 @@ export class AgentLoop {
             }
           }
 
-          const readOnlyFailure = !toolOk && !isMutating(tc.name) && !userRejected;
+          // A redirected search command is a wrong-tool choice, not a failed change: it never stops the turn or stage.
+          const readOnlyFailure = !toolOk && (!isMutating(tc.name) || !!redirect) && !userRejected;
           const recoverableEdit = !!opts?.stage && tc.name === "edit_file" && !toolOk && !userRejected && editRecoveryAttempts < 2 && /target not found|target is not unique|SHA-256 mismatch|changed since read|Line range is outside/i.test(toolOutput);
           if (recoverableEdit) {
             editRecoveryAttempts++;

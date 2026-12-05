@@ -99,8 +99,8 @@ export function shellFor(command: string, workspaceRoot: string): { file: string
 /** How the prompt describes the run_command shell to the model. */
 export function shellDescription(workspaceRoot: string): string {
   const kind = shellFor("", workspaceRoot).kind;
-  if (kind === "gitbash") return "bash (Git Bash on Windows): Linux-style commands work (grep, head, ls, cat, rm, mv, pipes); use forward slashes in paths";
-  if (kind === "cmd") return "cmd.exe (Windows, no bash): grep, head, tail, ls, cat and rm do not exist here; use Kairo's search_files / list_files / read_file tools, or dir, findstr, type, del, move";
+  if (kind === "gitbash") return "bash (Git Bash on Windows): Linux commands (rm, mv, head, pipes) work; use / in paths";
+  if (kind === "cmd") return "cmd.exe (Windows, Git Bash not installed): head, tail, grep, rm and mv do not exist here; use del / move, and Kairo's search_files / list_files / read_file to look at files";
   return "/bin/bash";
 }
 
@@ -237,4 +237,112 @@ export function planModeCommandCheck(command: string, scripts?: Record<string, s
   const segments = stripQuoted(String(command || "")).replace(/\d?>&\d|\d?>>?\s*(?:\/dev\/null|nul)\b/gi, "").split(/&&|\|\||;|\|/);
   if (segments.every(isInspection)) return { action: "run" };
   return { action: "ask", reason: "Plan mode: this command runs code that could change files, so it needs your OK" };
+}
+
+/** Split a command line into words, honouring quotes, and the top-level operators && || ; | and newlines. */
+function shellTokens(command: string): string[] {
+  const out: string[] = [];
+  let cur = ""; let quote = ""; let has = false;
+  const push = () => { if (has) out.push(cur); cur = ""; has = false; };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) { if (c === quote) quote = ""; else if (c === "\\" && quote === "\"" && i + 1 < command.length) cur += command[++i]; else cur += c; continue; }
+    if (c === "'" || c === "\"") { quote = c; has = true; continue; }
+    if (c === "\\" && i + 1 < command.length) { cur += command[++i]; has = true; continue; }
+    if (/\s/.test(c) && c !== "\n") { push(); continue; }
+    const two = command.slice(i, i + 2);
+    if (two === "&&" || two === "||") { push(); out.push(two); i++; continue; }
+    if (c === ";" || c === "|" || c === "\n") { push(); out.push(c === "\n" ? ";" : c); continue; }
+    cur += c; has = true;
+  }
+  push();
+  return out;
+}
+
+const SEARCH_CMDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr"]);
+const LIST_CMDS = new Set(["ls", "dir", "tree", "find"]);
+const READ_CMDS = new Set(["cat", "head", "tail"]);
+const OPERATORS = new Set(["&&", "||", ";", "|"]);
+const j = (o: object) => JSON.stringify(o);
+
+/**
+ * Plain searching, listing and reading in the shell (grep, rg, ls, cat, find…) is not run: Kairo's own
+ * tools do it faster, from the code index, and without an approval card. Returns the message for the
+ * model (naming the tool call to use instead), or null when the command runs normally. Only the first
+ * program of each pipeline counts, so `npx tsc 2>&1 | grep error` or `npm test | head` still run;
+ * `find … -exec/-delete`, `cat > file` / heredocs, and output written to a file are not plain reads.
+ */
+export function searchCommandRedirect(command: string, opts?: { stage?: boolean }): string | null {
+  const toks = shellTokens(String(command || ""));
+  const suggestions: string[] = [];
+  let atStart = true;
+  let seg: string[] = [];
+  let base = ""; // folder from an earlier `cd X &&`
+  const inBase = (p: string) => { const q = p.replace(/\\/g, "/").replace(/\/$/, ""); return base && q && !/^([a-zA-Z]:)?\//.test(q) ? `${base}/${q}`.replace(/\/\.$/, "") : q || base; };
+  const flush = (startOfPipeline: boolean) => {
+    const words = seg; seg = [];
+    if (!startOfPipeline || !words.length) return;
+    if ((words[0] === "cd" || words[0] === "pushd") && words.length <= 3) { const d = words.filter(w => w !== "/d")[1] || ""; base = d && d !== "." ? inBase(d) : base; return; }
+    let k = 0;
+    while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k])) k++; // FOO=bar grep …
+    if (words[k] === "sudo" || words[k] === "command") k++;
+    const prog = (words[k] || "").replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
+    const args = words.slice(k + 1);
+    if (!SEARCH_CMDS.has(prog) && !LIST_CMDS.has(prog) && !READ_CMDS.has(prog)) return;
+    // Writes to a file, deletes or runs something: not a plain read.
+    if (args.some(a => /^\d?>>?/.test(a) && !/^(2>&1|>&2|1>&2|\d?>>?\/dev\/null|\d?>>?nul)$/i.test(a) || /^<</.test(a))) return;
+    if (prog === "find" && args.some(a => /^-(exec|execdir|ok|delete|fprint\w*)$/.test(a))) return;
+    if (prog === "cat" && args.some(a => a === "-" )) return;
+    // Words that are flags, or values of flags that take one (grep -A 3, rg -g '*.ts', head -n 20), are not paths.
+    const VALUE_FLAGS = READ_CMDS.has(prog) ? /^(-n|-c|--lines|--bytes)$/ : /^(-[ABCmefgtT]|--(regexp|file|glob|type|type-not|max-count|context|before-context|after-context|lines|include|exclude))$/;
+    const plain: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (VALUE_FLAGS.test(a)) { i++; continue; }
+      if (a.startsWith("-") || /^\d?>/.test(a) || ((prog === "dir" || prog === "findstr" || prog === "tree") && /^\/[a-zA-Z:]+$/.test(a))) continue;
+      plain.push(a);
+    }
+    const flagValue = (re: RegExp) => { const i = args.findIndex(a => re.test(a)); if (i < 0) return undefined; const m = /=(.*)$/.exec(args[i]); return m ? m[1] : args[i + 1]; };
+    if (SEARCH_CMDS.has(prog)) {
+      const eIdx = args.findIndex(a => a === "-e" || a === "--regexp");
+      const query = eIdx >= 0 ? args[eIdx + 1] : plain[0];
+      const where = inBase((eIdx >= 0 ? plain : plain.slice(1)).filter(p => p !== ".")[0] || "");
+      const call: any = { query: query || "text to find" };
+      if (where) call.dir = where;
+      const glob = flagValue(/^(--include(=.*)?|-g|--glob(=.*)?)$/);
+      if (glob) call.glob = glob;
+      if (args.some(a => /^-[a-zA-Z]*[EP]/.test(a) || a === "--regexp") || prog === "rg" && /[\\()[\]|+*?^$]/.test(query || "")) call.regex = true;
+      args.forEach((a, i) => {
+        const v = Number(args[i + 1]);
+        if (!/^-[ABC]$/.test(a) || !Number.isInteger(v)) return;
+        if (a !== "-A") call.before = v;
+        if (a !== "-B") call.after = v;
+      });
+      suggestions.push(opts?.stage ? `${prog} → not needed: the plan already quotes the code` : `${prog} → search_files ${j(call)}`);
+    } else if (LIST_CMDS.has(prog)) {
+      let dir = plain.find(p => p !== "." && !/[*?]/.test(p)) || "";
+      if (prog === "find") dir = (args[0] && !args[0].startsWith("-") && args[0] !== "." ? args[0] : "");
+      dir = inBase(dir);
+      const call: any = {}; if (dir) call.dir = dir;
+      if (prog === "tree" || prog === "find" || args.some(a => /^-[a-zA-Z]*R/.test(a) || /^\/s$/i.test(a))) call.depth = 4;
+      suggestions.push(opts?.stage ? `${prog} → not needed: the plan lists the files` : `${prog} → list_files ${j(call)}${prog === "find" ? " (to find a definition: find_symbol; text inside files: search_files with glob)" : ""}`);
+    } else {
+      const files = plain.filter(p => !/^\d+$/.test(p)).map(inBase);
+      const n = (() => { const i = args.findIndex(a => a === "-n"); const v = i >= 0 ? args[i + 1] : (args.find(a => /^-\d+$/.test(a)) || "").slice(1); return /^\d+$/.test(v || "") ? Number(v) : undefined; })();
+      const call: any = files.length > 1 ? { files: files.slice(0, 10).map(path => ({ path })) } : { path: files[0] || "path/to/file" };
+      if (prog === "head" && n && files.length <= 1) { call.start_line = 1; call.end_line = n; }
+      suggestions.push(`${prog} → read_file ${j(call)}${prog === "tail" ? " (it reports the line count; then read the last range)" : ""}`);
+    }
+  };
+  for (const t of toks) {
+    if (OPERATORS.has(t)) { flush(atStart); atStart = t !== "|"; continue; }
+    seg.push(t);
+  }
+  flush(atStart);
+  if (!suggestions.length) return null;
+  const head = `Not run: searching, listing and reading files go through Kairo's own tools, not the shell (they are faster, use the code index and need no approval). Use instead: ${suggestions.join("; ")}.`;
+  const tail = opts?.stage
+    ? " If the plan's operations cannot be applied as written, read_file this stage's file once, or end with BLOCKED: <reason>."
+    : " run_command is for builds, tests, type checks, git and package managers; piping their output (e.g. `npx tsc 2>&1 | grep error`) is fine. If this command also did something else, run that part on its own.";
+  return head + tail;
 }

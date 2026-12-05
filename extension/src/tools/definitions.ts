@@ -149,7 +149,7 @@ export const TOOL_DEFS: ToolDef[] = [
   fn(
     "run_command",
     "Run a shell command in the workspace root and return its output (last 4000 characters; 60 s timeout). " +
-      "Use for builds, tests, type checks, linters, git, and package managers. Do NOT use it to read, list, search or edit files — the dedicated tools are faster and safer. " +
+      "Use for builds, tests, type checks, linters, git, and package managers. Do NOT use it to read, list, search or edit files: grep, rg, ls, dir, tree, find, cat, head and tail are refused — use search_files, list_files and read_file (faster, no approval). Filtering a command's output (`npx tsc 2>&1 | grep error`) is fine. " +
       "Use the syntax of the user's shell shown in <environment>. Never run long-lived servers/watchers (they time out) or destructive commands without being asked. " +
       "Example: {\"command\":\"npm test\"}",
     { command: { type: "string", description: "The command line to execute." } },
