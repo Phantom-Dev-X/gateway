@@ -21,7 +21,10 @@ import {
   markKeyStatus,
   resetGroupsToDefault,
   updateGroup,
-  updateKey
+  updateKey,
+  getVision,
+  updateVision,
+  resetVisionToDefault
 } from '../config/store.js';
 import { buildStagePlanCandidates, completeTurnState, testProviderKey, testProviderModelRequest } from '../router/failover.js';
 import { getProviderModels } from '../router/modelLimits.js';
@@ -164,21 +167,23 @@ router.post('/mcp/read-tool', async (req, res) => {
   if (!['ask_opus', 'ask_sonnet', 'ask_haiku', 'fetch_url'].includes(name) || !args || typeof args !== 'object' || Array.isArray(args) || JSON.stringify(args).length > 12000) {
     return res.status(400).json({ error: 'Invalid MCP tool or arguments.' });
   }
-  if (name === 'fetch_url' && (typeof args.url !== 'string' || args.url.length > 2000 || !/^https?:\/\//i.test(args.url) || (args.screenshot !== undefined && typeof args.screenshot !== 'boolean'))) {
-    return res.status(400).json({ error: 'Invalid URL or screenshot flag.' });
+  if (name === 'fetch_url' && (typeof args.url !== 'string' || args.url.length > 2000 || !/^https?:\/\//i.test(args.url) || (args.screenshot !== undefined && typeof args.screenshot !== 'boolean') || (args.include_html !== undefined && typeof args.include_html !== 'boolean'))) {
+    return res.status(400).json({ error: 'Invalid URL, screenshot or include_html flag.' });
   }
   if (name.startsWith('ask_') && (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 10000 || (args.system !== undefined && (typeof args.system !== 'string' || args.system.length > 2000)))) {
     return res.status(400).json({ error: 'Invalid model prompt.' });
   }
-  const safeArgs = name === 'fetch_url' ? { url: args.url, screenshot: args.screenshot === true } : { prompt: args.prompt, ...(args.system ? { system: args.system } : {}) };
+  const safeArgs = name === 'fetch_url' ? { url: args.url, screenshot: args.screenshot === true, include_html: args.include_html === true } : { prompt: args.prompt, ...(args.system ? { system: args.system } : {}) };
+  // A full-page capture describes up to 4 screenshot sections with the image models: allow it time.
+  const limitMs = name === 'fetch_url' ? (safeArgs.screenshot ? 300000 : 90000) : 60000;
   const client = new McpClient({ name: 'studio-index-extension-tools', version: '1.0.0' }, { capabilities: {} });
   let closed = false;
   const close = () => { if (!closed) { closed = true; void client.close().catch(() => {}); } };
-  const timer = setTimeout(close, 60000); res.once('close', close);
+  const timer = setTimeout(close, limitMs); res.once('close', close);
   try {
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_SERVER_PATH], cwd: PROJECT_ROOT, stderr: 'pipe' }));
-    const result = await client.callTool({ name, arguments: safeArgs });
-    if (!res.destroyed) res.json({ ok: !result.isError, content: (result.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').slice(0, 24000) });
+    const result = await client.callTool({ name, arguments: safeArgs }, undefined, { timeout: limitMs });
+    if (!res.destroyed) res.json({ ok: !result.isError, content: (result.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').slice(0, name === 'fetch_url' ? 60000 : 24000) });
   } catch (err) {
     if (!res.destroyed) res.status(502).json({ error: `MCP tool failed: ${String(err?.message || err).slice(0, 300)}` });
   } finally { clearTimeout(timer); close(); }
@@ -307,6 +312,7 @@ router.get('/state', (_req, res) => {
     customProviders: listCustomProviders(),
     keys: listKeys(),
     groups: getGroups(),
+    vision: getVision(),
     groupDescriptions: GROUP_DESCRIPTIONS,
     tokenStats: getTokenStats(),
     archiveStats: getArchiveStats(),
@@ -544,6 +550,19 @@ router.get('/stage-workers', (_req, res) => {
     out[group] = { workers: chain.filter((m) => m.worker), mains: chain.filter((m) => !m.worker) };
   }
   res.json(out);
+});
+
+// Image reading: every image becomes a text description made by these models, top to bottom.
+router.get('/vision', (_req, res) => {
+  const keyed = new Set(listKeys().filter((k) => k.enabled !== false && k.status !== 'Invalid').map((k) => k.providerId));
+  res.json({ models: getVision().map((m) => ({ ...m, ready: keyed.has(m.providerId) })) });
+});
+router.put('/vision', (req, res) => {
+  try { res.json({ models: updateVision(req.body?.models) }); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.post('/vision/reset', (_req, res) => {
+  res.json({ models: resetVisionToDefault() });
 });
 
 router.post('/groups/reset', (_req, res) => {

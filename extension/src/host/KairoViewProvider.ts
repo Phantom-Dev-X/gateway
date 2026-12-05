@@ -77,7 +77,6 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       getRootName: () => vscode.workspace.workspaceFolders?.[0]?.name ?? "workspace",
       getExtraPrompt: config.customInstructions,
       getPermissions: config.permissions,
-      getVisionProvider: config.visionProvider,
       getContextNotes: () => this.contextNotes(),
       changesDuringTurn: async () => {
         const turn = this.openTurn;

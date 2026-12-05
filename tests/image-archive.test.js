@@ -13,7 +13,7 @@ after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const url = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0WkAAAAASUVORK5CYII=';
 test('image cache analyzes once, indexes description, and re-inspects only on request', async () => {
   let calls = 0;
-  const vision = async (_url, prompt, provider) => { calls++; await new Promise(r => setTimeout(r, 5)); assert.equal(provider, 'groq'); return prompt.startsWith('Provide a careful') ? 'The button says Save.' : 'Layout: blue navigation. Colors: estimated #1122aa. Text: Save.'; };
+  const vision = async (_url, prompt) => { calls++; await new Promise(r => setTimeout(r, 5)); return prompt.startsWith('Provide a careful') ? 'The button says Save.' : 'Layout: blue navigation. Colors: estimated #1122aa. Text: Save.'; };
   const [a, b] = await Promise.all([analyzeImage({ dataUrl: url, filename: 'screen.png' }, vision), analyzeImage({ dataUrl: url, filename: 'screen.png' }, vision)]);
   try {
     assert.equal(a.imageId, b.imageId); assert.equal(calls, 1);
@@ -38,11 +38,11 @@ test('rejects malformed, mismatched or unsupported image data before making a vi
   let calls = 0; const vision = async () => { calls++; return 'bad'; };
   await assert.rejects(analyzeImage({ dataUrl: 'data:image/jpeg;base64,aGVsbG8=' }, vision));
   await assert.rejects(analyzeImage({ dataUrl: 'https://example.com/image.jpg' }, vision));
-  await assert.rejects(analyzeImage({ dataUrl: url, provider: 'invalid' }, vision));
+  await assert.rejects(analyzeImage({ dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }, vision));
   assert.equal(calls, 0);
 });
 
-test('HTTP image analysis, memory, original and inspection use the configured Groq vision model', async () => {
+test('HTTP image analysis, memory, original and inspection use the first ready model of the image chain (Groq here)', async () => {
   const { default: express } = await import('express');
   fs.mkdirSync(path.join(temp, 'data'), { recursive: true });
   fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({ keys: [
@@ -92,20 +92,48 @@ test('HTTP image analysis, memory, original and inspection use the configured Gr
   } finally { globalThis.fetch = nativeFetch; await new Promise(r => server.close(r)); }
 });
 
-test('explicit OpenRouter selection uses only its free vision router', async () => {
+test('image chain fails over across models and providers, and reports who described the image', async () => {
   fs.mkdirSync(path.join(temp, 'data'), { recursive: true });
   fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({ keys: [
-    { id: 'test', providerId: 'openrouter', apiKey: 'fake-key', enabled: true, status: 'Active' }
+    { id: 'or', providerId: 'openrouter', apiKey: 'fake-key', enabled: true, status: 'Active' },
+    { id: 'mi', providerId: 'mistral', apiKey: 'fake-key-2', enabled: true, status: 'Active' }
   ], customProviders: [], groups: { OPUS: [], SONNET: [], HAIKU: [] } }));
-  const original = globalThis.fetch; let calls = 0;
+  const original = globalThis.fetch; const seen = [];
   globalThis.fetch = async (endpoint, opts) => {
-    assert.match(String(endpoint), /^https:\/\/openrouter\.ai\//); calls++;
-    assert.equal(JSON.parse(opts.body).model, 'openrouter/free');
-    return new Response(JSON.stringify({ choices: [{ message: { content: 'Green button.' } }] }), { status: 200 });
+    const model = JSON.parse(opts.body).model; seen.push(`${new URL(String(endpoint)).hostname} ${model}`);
+    if (/openrouter/.test(String(endpoint))) return new Response(JSON.stringify({ error: { message: 'rate limited' } }), { status: 429 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Screenshot of a form. TEXT: "Sign in". One green button.' } }] }), { status: 200 });
   };
   try {
-    const image = await analyzeImage({ dataUrl: url, filename: 'button.png', provider: 'openrouter' });
-    assert.equal(image.provider, 'openrouter'); assert.equal(calls, 1);
+    const image = await analyzeImage({ dataUrl: url, filename: 'button.png' });
+    assert.deepEqual(seen, ['openrouter.ai nvidia/nemotron-3.5-super-vl:free', 'openrouter.ai google/gemma-4-31b-it:free', 'api.mistral.ai mistral-small-latest']);
+    assert.equal(image.provider, 'mistral'); assert.equal(image.model, 'mistral-small-latest');
+    assert.match(image.describedBy, /mistral/i); assert.match(image.summary, /Sign in/);
     deleteImage(image.imageId);
   } finally { globalThis.fetch = original; }
+});
+
+test('image chain: dashboard order and On/Off are respected; nothing ready gives a clear error', async () => {
+  const store = await import(pathToFileURL(path.join(temp, 'src/config/store.js')).href);
+  fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({ keys: [
+    { id: 'or', providerId: 'openrouter', apiKey: 'fake-key', enabled: true, status: 'Active' },
+    { id: 'mi', providerId: 'mistral', apiKey: 'fake-key-2', enabled: true, status: 'Active' }
+  ], customProviders: [], groups: { OPUS: [], SONNET: [], HAIKU: [] } }));
+  const defaults = store.getVision();
+  assert.equal(defaults[0].providerId, 'gemini');
+  const reordered = [...defaults].sort((a, b) => (a.providerId === 'mistral' ? -1 : b.providerId === 'mistral' ? 1 : 0)).map((m) => (m.providerId === 'openrouter' ? { ...m, enabled: false } : m));
+  store.updateVision(reordered);
+  assert.equal(store.getVision()[0].providerId, 'mistral');
+  assert.throws(() => store.updateVision([{ providerId: 'mistral' }]), /model/i);
+  const original = globalThis.fetch; const seen = [];
+  globalThis.fetch = async (endpoint, opts) => { seen.push(JSON.parse(opts.body).model); return new Response(JSON.stringify({ choices: [{ message: { content: 'A dark terminal window.' } }] }), { status: 200 }); };
+  const other = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  try {
+    const image = await analyzeImage({ dataUrl: other, filename: 'term.png' });
+    assert.deepEqual(seen, ['mistral-small-latest']); assert.equal(image.provider, 'mistral');
+    deleteImage(image.imageId);
+  } finally { globalThis.fetch = original; }
+  store.updateVision(store.getVision().map((m) => ({ ...m, enabled: false })));
+  await assert.rejects(analyzeImage({ dataUrl: other, filename: 'term.png' }), /No image model is ready/);
+  assert.equal(store.resetVisionToDefault()[0].providerId, 'gemini');
 });

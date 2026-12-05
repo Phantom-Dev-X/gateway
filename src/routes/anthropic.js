@@ -4,6 +4,7 @@ import { executeGroupChat, markStreamFailure } from '../router/failover.js';
 import { formatModelTag } from '../router/tagger.js';
 import { writeDebugLog } from '../utils/debugLog.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
+import { describeImageParts, hasImageParts } from '../utils/imageParts.js';
 import { recordUsage, estimateTokensFromText } from '../utils/usageLedger.js';
 
 const router = express.Router();
@@ -95,8 +96,18 @@ export function convertAnthropicMessages(messages = [], system = null) {
           parts.push({ type: 'file', file: { filename: block.title || 'document', file_data: `data:${block.source.media_type || 'application/octet-stream'};base64,${block.source.data}` } });
         } else if (block.type === 'tool_result') {
           flushParts();
-          const toolContent = typeof block.content === 'string' ? block.content : Array.isArray(block.content)
-            ? block.content.map(c => typeof c === 'string' ? c : c?.text || JSON.stringify(c)).join('\n') : JSON.stringify(block.content ?? '');
+          // Images inside a tool result (e.g. a screenshot tool) stay image parts here; they are turned
+          // into text descriptions before routing (describeImageParts), never sent as base64 text.
+          const imageBlock = (c) => c?.type === 'image' && ((c.source?.type === 'base64' && /^image\/(png|jpeg|gif|webp)$/.test(c.source.media_type || '')) || (c.source?.type === 'url' && typeof c.source.url === 'string'));
+          let toolContent;
+          if (Array.isArray(block.content) && block.content.some(imageBlock)) {
+            toolContent = block.content.map((c) => imageBlock(c)
+              ? { type: 'image_url', image_url: { url: c.source.type === 'base64' ? `data:${c.source.media_type};base64,${c.source.data}` : c.source.url } }
+              : { type: 'text', text: typeof c === 'string' ? c : c?.text || JSON.stringify(c) });
+          } else {
+            toolContent = typeof block.content === 'string' ? block.content : Array.isArray(block.content)
+              ? block.content.map(c => typeof c === 'string' ? c : c?.text || JSON.stringify(c)).join('\n') : JSON.stringify(block.content ?? '');
+          }
           out.push({ role: 'tool', tool_call_id: block.tool_use_id, content: toolContent });
         } else {
           throw new Error(`Unsupported Anthropic user content block: ${block.type || 'unknown'}. The attachment was not sent.`);
@@ -209,6 +220,8 @@ router.post('/messages', async (req, res) => {
   let convertedMessages;
   try { convertedMessages = convertAnthropicMessages(body.messages, body.system); }
   catch (err) { return res.status(400).json({ type: 'error', error: { type: 'invalid_request_error', message: err.message } }); }
+  // Images become accurate text descriptions first (the chat models read text only).
+  if (hasImageParts(convertedMessages)) convertedMessages = (await describeImageParts(convertedMessages)).messages;
   const openAIPayload = {
     model: requestedModel,
     messages: convertedMessages,

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { BUILTIN_PROVIDERS, DEFAULT_GROUPS } from './providers.js';
+import { BUILTIN_PROVIDERS, DEFAULT_GROUPS, DEFAULT_VISION } from './providers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,7 +38,8 @@ function ensureStore() {
       customProviders: Array.isArray(parsed.customProviders) ? parsed.customProviders : [],
       groups: parsed.groups && parsed.groups.OPUS && parsed.groups.SONNET && parsed.groups.HAIKU
         ? parsed.groups
-        : structuredClone(DEFAULT_GROUPS)
+        : structuredClone(DEFAULT_GROUPS),
+      ...(Array.isArray(parsed.vision) ? { vision: parsed.vision } : {})
     };
     const fromVersion = Number(parsed.schemaVersion) || 0;
     if (fromVersion < CONFIG_VERSION) {
@@ -392,6 +393,39 @@ export function addModelToGroup(groupName, { providerId, modelId, displayName, c
   store.groups[groupName].push(entry);
   saveStore(store);
   return entry;
+}
+
+/** The image-reading chain (see DEFAULT_VISION); the defaults until the user edits it. */
+export function getVision() {
+  const store = ensureStore();
+  return Array.isArray(store.vision) ? store.vision : structuredClone(DEFAULT_VISION);
+}
+
+export function updateVision(models) {
+  if (!Array.isArray(models) || models.length > 40) throw new Error('models must be a list of at most 40 entries.');
+  const clean = models.map((m, i) => {
+    const providerId = String(m?.providerId || '').trim();
+    const modelId = String(m?.modelId || '').trim();
+    if (!providerId || !modelId || modelId.length > 200) throw new Error(`Entry ${i + 1} needs a providerId and a modelId.`);
+    return {
+      id: String(m.id || `vision-${crypto.randomBytes(3).toString('hex')}`).slice(0, 60),
+      providerId,
+      modelId,
+      displayName: String(m.displayName || modelId).trim().slice(0, 120),
+      enabled: m.enabled !== false
+    };
+  });
+  const store = ensureStore();
+  store.vision = clean;
+  saveStore(store);
+  return clean;
+}
+
+export function resetVisionToDefault() {
+  const store = ensureStore();
+  store.vision = structuredClone(DEFAULT_VISION);
+  saveStore(store);
+  return store.vision;
 }
 
 export function resetGroupsToDefault() {

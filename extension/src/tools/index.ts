@@ -821,7 +821,7 @@ export async function executeTool(
       case "fetch_url": {
         const res = await fetch(`${gatewayUrl.replace(/\/+$/, "")}/api/mcp/read-tool`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, arguments: args }), signal: signal || AbortSignal.timeout(65000),
+          body: JSON.stringify({ name, arguments: args }), signal: signal || AbortSignal.timeout(args?.screenshot === true ? 310000 : 100000),
         });
         const data: any = await res.json().catch(() => ({}));
         return { ok: res.ok && data.ok === true, output: String(data.content || data.error || `MCP tool failed (HTTP ${res.status}).`) };

@@ -37,7 +37,7 @@ function wire(callId: string, c: HTMLElement, allowLabel: string) {
 export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string) {
   const d = describeTool(name, args);
   const title = kind === "read" ? "File access request" : name === "fetch_url" ? "Page screenshot request" : "Action approval";
-  const desc = kind === "read" ? `Kairo wants to ${d.label.charAt(0).toLowerCase()}${d.label.slice(1)}.` : name === "fetch_url" ? "Kairo wants to send a screenshot of this page to Gemini for analysis." : `Kairo wants to run ${name}.`;
+  const desc = kind === "read" ? `Kairo wants to ${d.label.charAt(0).toLowerCase()}${d.label.slice(1)}.` : name === "fetch_url" ? "Kairo wants to screenshot this whole page and send the sections to your image models (dashboard order) for a description." : `Kairo wants to run ${name}.`;
   wire(callId, card(title, kind === "read" ? ICON.read : ICON.eye, desc, d.detail || undefined), kind === "read" ? "Allow" : "Approve");
 }
 

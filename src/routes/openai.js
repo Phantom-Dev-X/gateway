@@ -3,6 +3,7 @@ import { executeGroupChat, markStreamFailure } from '../router/failover.js';
 import { createOpenAIStreamTagger } from '../router/tagger.js';
 import { GROUP_DESCRIPTIONS } from '../config/providers.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
+import { describeImageParts, hasImageParts } from '../utils/imageParts.js';
 import { appendGatewayLog } from '../utils/debugLog.js';
 import { newCaptureId, saveCapture, settleCapture } from '../utils/requestCapture.js';
 import { createStreamExtrasRecorder, rememberCompletionExtras, restoreToolCallExtras } from '../utils/toolCallExtras.js';
@@ -44,6 +45,8 @@ router.post('/chat/completions', async (req, res) => {
   const stageNumber = Number.isSafeInteger(body.gateway_stage_number) ? body.gateway_stage_number : undefined;
   const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, ...providerBody } = body;
   if (Array.isArray(providerBody.messages)) providerBody.messages = restoreToolCallExtras(providerBody.messages);
+  // Images become accurate text descriptions first (the chat models read text only).
+  if (hasImageParts(providerBody.messages)) providerBody.messages = (await describeImageParts(providerBody.messages)).messages;
   const captureId = newCaptureId();
   let savedPayload;
   try { savedPayload = applySmartTokenSaver(providerBody, { ...(stagePlan ? { modeOverride: 'build' } : {}), preservePrompt }); }

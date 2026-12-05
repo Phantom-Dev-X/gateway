@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.12",
+  "version": "0.16.13",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -138,17 +138,6 @@
           "default": true,
           "scope": "application",
           "description": "Always ask before risky commands (recursive deletes, git reset --hard, force push, curl | sh, sudo, publishing…), even when terminal auto-approve is on."
-        },
-        "kairo.visionProvider": {
-          "type": "string",
-          "enum": [
-            "groq",
-            "openrouter",
-            "cloudflare"
-          ],
-          "default": "groq",
-          "scope": "application",
-          "description": "Vision provider for uploaded images. Images are sent to this provider for descriptions and optional re-inspection. Requires an active key configured in the gateway. OpenRouter uses openrouter/free. Cloudflare uses Workers AI Llama 3.2 11B Vision and requires an account ID."
         },
         "kairo.history.recordHumanEdits": {
           "type": "boolean",

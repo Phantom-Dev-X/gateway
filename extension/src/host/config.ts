@@ -34,11 +34,6 @@ export function customInstructions(): string {
   return cfg().get<string>("customInstructions", "");
 }
 
-export type VisionProvider = "groq" | "openrouter" | "cloudflare";
-export function visionProvider(): VisionProvider {
-  return cfg().inspect<VisionProvider>("visionProvider")?.globalValue || "groq";
-}
-
 /**
  * Permissions are read from USER settings only: a cloned repository's .vscode/settings.json
  * must never be able to switch approvals off.

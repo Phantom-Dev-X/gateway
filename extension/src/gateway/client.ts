@@ -81,10 +81,11 @@ export class GatewayClient {
     }
   }
 
-  async analyzeImage(dataUrl: string, filename: string, provider: "groq" | "openrouter" | "cloudflare", signal?: AbortSignal): Promise<{ imageId: string; cached: boolean }> {
+  /** The gateway's image-model chain (editable on the dashboard) describes the image; first working model wins. */
+  async analyzeImage(dataUrl: string, filename: string, signal?: AbortSignal): Promise<{ imageId: string; cached: boolean }> {
     const res = await fetch(`${this.baseUrl}/api/images/analyze`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dataUrl, filename, provider }), signal,
+      body: JSON.stringify({ dataUrl, filename }), signal,
     });
     const body: any = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`Image analysis failed: ${body.error || res.statusText}`);

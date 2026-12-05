@@ -141,7 +141,7 @@ test('image attachments become placeholders instead of raw image data in model c
   const imageId = 'image_' + 'a'.repeat(64);
   const raw = 'data:image/png;base64,c2VjcmV0';
   let calls = 0, sent;
-  gateway.analyzeImage = async (dataUrl, name, provider) => { calls++; assert.equal(dataUrl, raw); assert.equal(name, 'mock.png'); assert.equal(provider, 'groq'); return { imageId, cached: false }; };
+  gateway.analyzeImage = async (dataUrl, name, signal) => { calls++; assert.equal(dataUrl, raw); assert.equal(name, 'mock.png'); assert.ok(signal === undefined || typeof signal === 'object'); return { imageId, cached: false }; };
   gateway.chatStream = async body => { sent = body; return { content: 'Image noted.', tool_calls: [], finish_reason: 'stop' }; };
   const result = await agent.send('Explain the colors', [{ name: 'mock.png', content: raw, kind: 'image' }], 'SONNET');
   assert.equal(result.error, undefined); assert.equal(calls, 1);

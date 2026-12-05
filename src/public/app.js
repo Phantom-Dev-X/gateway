@@ -56,6 +56,7 @@ async function loadState() {
   renderModelTestKeys();
   renderCustomProviders();
   renderGroups();
+  renderVision();
 }
 
 $('#mode-toggle-btn')?.addEventListener('click', async () => {
@@ -409,6 +410,70 @@ function renderGroups() {
         await loadState();
       }
     });
+  });
+}
+
+// Image models: every image (uploads, Claude Desktop images, website screenshots, inspect_image) is
+// turned into a text description by the first of these that works, top to bottom.
+function renderVision() {
+  const box = $('#vision-card');
+  if (!box) return;
+  const models = state.vision || [];
+  const readyCount = models.filter((m) => m.enabled !== false && hasActiveKey(m.providerId)).length;
+  box.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2>IMAGE MODELS</h2>
+          <p class="muted">Every image — Kairo uploads, images sent from Claude Desktop, website screenshots and inspect_image — is turned into a detailed text description by the first model here that works, top to bottom. Models without an active key are skipped.</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="pill pill-muted" style="white-space:nowrap">${readyCount} ready</span>
+          <button class="btn btn-ghost btn-sm" id="reset-vision-btn" style="white-space:nowrap">Reset Default Order</button>
+        </div>
+      </div>
+      <div class="group-model-list">
+        ${models.map((m, idx) => {
+          const ready = hasActiveKey(m.providerId);
+          return `
+          <div class="group-model-item ${m.enabled === false ? 'disabled' : ''}">
+            <div class="group-model-meta">
+              <span class="group-model-name">${idx + 1}. ${escapeHtml(m.displayName || m.modelId)}</span>
+              <span class="group-model-sub">
+                ${escapeHtml(getProviderName(m.providerId))} · <code>${escapeHtml(m.modelId)}</code> ·
+                ${ready ? '<span style="color:#86efac">Key Ready</span>' : '<span style="color:#8b98a9">No Key</span>'}
+              </span>
+            </div>
+            <div class="group-model-controls">
+              <button class="btn btn-ghost btn-sm" data-vision-swap="${idx}:${idx - 1}" ${idx === 0 ? 'disabled' : ''}>↑</button>
+              <button class="btn btn-ghost btn-sm" data-vision-swap="${idx}:${idx + 1}" ${idx === models.length - 1 ? 'disabled' : ''}>↓</button>
+              <button class="btn btn-ghost btn-sm" data-vision-toggle="${idx}">${m.enabled === false ? 'Off' : 'On'}</button>
+            </div>
+          </div>`;
+        }).join('') || '<p class="muted">No image models.</p>'}
+      </div>
+    </div>`;
+  const save = async (list) => {
+    try { await api('/api/vision', { method: 'PUT', body: JSON.stringify({ models: list }) }); }
+    catch (err) { showToast(err.message); }
+    await loadState();
+  };
+  box.querySelectorAll('[data-vision-swap]').forEach((btn) => btn.addEventListener('click', () => {
+    const [a, b] = btn.dataset.visionSwap.split(':').map(Number);
+    if (b < 0 || b >= models.length) return;
+    const list = [...models];
+    [list[a], list[b]] = [list[b], list[a]];
+    save(list);
+  }));
+  box.querySelectorAll('[data-vision-toggle]').forEach((btn) => btn.addEventListener('click', () => {
+    const idx = Number(btn.dataset.visionToggle);
+    save(models.map((m, i) => (i === idx ? { ...m, enabled: m.enabled === false } : m)));
+  }));
+  $('#reset-vision-btn')?.addEventListener('click', async () => {
+    if (!confirm('Reset the image models to the default order?')) return;
+    await api('/api/vision/reset', { method: 'POST' });
+    showToast('Image models reset to default order');
+    await loadState();
   });
 }
 

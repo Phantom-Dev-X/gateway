@@ -42,7 +42,6 @@ An AI coding agent for VS Code, powered by the local Studio Index Gateway (`http
 | `kairo.autoApprove.terminal` | `false` | Run commands without a per-command approval |
 | `kairo.confirmDestructive` | `true` | Always confirm risky commands |
 | `kairo.customInstructions` | `""` | Extra instructions added to every request |
-| `kairo.visionProvider` | `groq` | `groq`, `openrouter` or `cloudflare` for image descriptions |
 | `kairo.history.recordHumanEdits` | `true` | Record your saves in the change history |
 | `kairo.history.maxCheckpoints` | `200` | Restore points kept before older ones are sealed |
 | `kairo.history.maxDays` | `30` | Age after which restore points are sealed |

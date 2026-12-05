@@ -18,9 +18,10 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { recallMemory } from '../src/utils/memoryArchive.js';
 import { searchFileChunks } from '../src/utils/fileChunker.js';
-import { recallImage, recallImageNote, listImageNotes, imageInspectionStatus, findImages, inspectImage } from '../src/utils/imageArchive.js';
+import { recallImage, recallImageNote, listImageNotes, imageInspectionStatus, findImages, inspectImage, analyzeImage, pageSectionPrompt } from '../src/utils/imageArchive.js';
 import { setMode } from '../src/utils/modeState.js';
 import { shellFor, runCommandDescription } from './shell.js';
+import { capturePage, formatPage, MAX_SECTIONS, SECTION_HEIGHT } from './pageCapture.js';
 
 const GATEWAY_URL = process.env.GATEWAY_URL || 'http://localhost:4000';
 const MAX_SINGLE_FILE_RECALL_CHARS = 1_000_000;
@@ -111,12 +112,13 @@ const TOOLS = [
   },
   {
     name: 'fetch_url',
-    description: 'Fetch and read a webpage (including JavaScript-rendered React/Vite sites) using headless Microsoft Edge, and optionally capture a screenshot so you can visually see its colors and layout.',
+    description: 'Open a web page in headless Microsoft Edge (JavaScript-rendered React/Vite sites work) and return its structure (landmarks, headings, buttons, links, form fields, images), its real CSS values (colours, fonts, key element styles, CSS variables) and its visible text. With screenshot, the full page (up to 4 sections of 1100 px) is captured and each section is turned into an accurate text description by the image models. include_html adds the cleaned HTML.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'The http/https URL to inspect.' },
-        screenshot: { type: 'boolean', description: 'Set true (default true) to capture a screenshot and analyze its visual layout, colors, and typography using Gemini Vision.' }
+        screenshot: { type: 'boolean', description: 'Capture the full page and describe it section by section (default true).' },
+        include_html: { type: 'boolean', description: 'Also return the cleaned HTML (scripts removed), e.g. to copy a design exactly (default false).' }
       },
       required: ['url']
     }
@@ -333,53 +335,6 @@ function getActiveGeminiKeys() {
   }
 }
 
-async function describeScreenshotWithGemini(base64Png, url) {
-  const keys = getActiveGeminiKeys();
-  if (keys.length === 0) return 'Vision analysis skipped: no active Gemini key.';
-
-  const prompt = [
-    `Analyze this screenshot of ${url} in complete detail so a developer can recreate its exact look and feel.`,
-    'Include:',
-    '1. Exact color palette with estimated hex codes (page background, card/surface backgrounds, primary/secondary text, accent colors, borders, buttons).',
-    '2. Typography (font styles: serif/sans/mono, heading sizes/weights, body text contrast).',
-    '3. Page layout & section-by-section breakdown (navbar, hero, feature grids, cards, spacing, alignment, footer).',
-    '4. UI component styling (button shapes, gradients, shadows, borders, badges, imagery/illustrations).',
-    'Be thorough and specific.'
-  ].join('\n');
-
-  let lastErr = '';
-  for (const apiKey of keys) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{
-            role: 'user',
-            parts: [
-              { text: prompt },
-              { inlineData: { mimeType: 'image/png', data: base64Png } }
-            ]
-          }],
-          generationConfig: { maxOutputTokens: 4096 }
-        })
-      });
-      if (!res.ok) {
-        lastErr = `HTTP ${res.status}: ${(await res.text()).slice(0, 150)}`;
-        continue;
-      }
-      const data = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const text = parts.map((p) => p.text || '').join('').trim();
-      if (text) return text;
-    } catch (err) {
-      lastErr = err.message;
-    }
-  }
-  return `Vision analysis unavailable (${lastErr || 'unknown error'}).`;
-}
-
 async function searchWithGeminiGrounding(query) {
   const keys = getActiveGeminiKeys();
   if (keys.length === 0) return null;
@@ -591,16 +546,38 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return { isError: true, content: [{ type: 'text', text: 'Please provide a valid http:// or https:// URL.' }] };
     }
     const wantScreenshot = args?.screenshot !== false;
+    const includeHtml = args?.include_html === true;
+    let host = 'page';
+    try { host = new URL(url).hostname.replace(/[^a-z0-9.-]/gi, '') || 'page'; } catch { /* keep */ }
+
+    // 1. Full capture: structure, real CSS values, text, optional HTML, full-page screenshot sections.
+    try {
+      const page = await capturePage(url, { screenshot: wantScreenshot, includeHtml });
+      const described = [];
+      const total = page.sections.length;
+      // Each section becomes an accurate text description (image model chain), two at a time.
+      const queue = page.sections.map((sec, i) => ({ ...sec, index: i + 1 }));
+      const worker = async () => {
+        for (let sec = queue.shift(); sec; sec = queue.shift()) {
+          try {
+            const meta = await analyzeImage({ dataUrl: `data:image/jpeg;base64,${sec.data}`, filename: `${host}-section-${sec.index}.jpg`, prompt: pageSectionPrompt(page.url || url, sec.index, total, sec.top, sec.bottom) });
+            described.push({ index: sec.index, total, top: sec.top, bottom: sec.bottom, imageId: meta.imageId, by: meta.describedBy || meta.model, text: meta.summary });
+          } catch (err) {
+            described.push({ index: sec.index, total, top: sec.top, bottom: sec.bottom, text: `(This section could not be turned into text: ${String(err?.message || err).slice(0, 300)})` });
+          }
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      described.sort((a, b) => a.index - b.index);
+      if (wantScreenshot && page.totalHeight > MAX_SECTIONS * SECTION_HEIGHT) page.sectionsSkipped = MAX_SECTIONS * SECTION_HEIGHT;
+      return { content: [{ type: 'text', text: formatPage(page, { described, includeHtml }) }] };
+    } catch (err) {
+      console.error(`[fetch_url] full capture failed, using the simple reader: ${err?.message || err}`);
+    }
+
+    // 2. Fallback: rendered DOM as text and a single viewport screenshot.
     const tempShot = path.join(os.tmpdir(), `mcp-shot-${crypto.randomBytes(4).toString('hex')}.png`);
-
-    const domRes = await runEdge([
-      '--headless',
-      '--disable-gpu',
-      '--virtual-time-budget=4000',
-      '--dump-dom',
-      url
-    ]);
-
+    const domRes = await runEdge(['--headless', '--disable-gpu', '--virtual-time-budget=4000', '--dump-dom', url]);
     let text = domRes.stdout ? htmlToReadableText(domRes.stdout) : '';
     if (!text) {
       try {
@@ -610,38 +587,22 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         text = `Failed to fetch URL: ${e.message}`;
       }
     }
-
-    let visualDescription = null;
+    const sections = [`URL: ${url}`, `Rendered Text:\n${text.slice(0, 15000)}`];
+    if (includeHtml && domRes.stdout) sections.push(`HTML (scripts removed):\n${domRes.stdout.replace(/<script[\s\S]*?<\/script>/gi, '').slice(0, 30000)}`);
     if (wantScreenshot) {
-      await runEdge([
-        '--headless',
-        '--disable-gpu',
-        '--window-size=1440,900',
-        '--virtual-time-budget=4000',
-        `--screenshot=${tempShot}`,
-        url
-      ]);
+      await runEdge(['--headless', '--disable-gpu', '--window-size=1440,900', '--virtual-time-budget=4000', `--screenshot=${tempShot}`, url]);
       if (fs.existsSync(tempShot)) {
         const b64 = fs.readFileSync(tempShot).toString('base64');
         fs.unlinkSync(tempShot);
-        visualDescription = await describeScreenshotWithGemini(b64, url);
+        try {
+          const meta = await analyzeImage({ dataUrl: `data:image/png;base64,${b64}`, filename: `${host}-top.png`, prompt: pageSectionPrompt(url, 1, 1, 0, 900) });
+          sections.push(`Screenshot of the top 900 px (imageId=${meta.imageId}, described by ${meta.describedBy || meta.model}):\n${meta.summary}`);
+        } catch (err) {
+          sections.push(`Screenshot could not be turned into text: ${String(err?.message || err).slice(0, 300)}`);
+        }
       }
     }
-
-    const sections = [
-      `URL: ${url}`,
-      `Rendered Text:\n${text.slice(0, 15000)}`
-    ];
-    if (visualDescription) {
-      sections.push(`Visual Design & Layout Analysis (via Gemini 3 Flash Vision):\n${visualDescription}`);
-    }
-
-    return {
-      content: [{
-        type: 'text',
-        text: sections.join('\n\n---\n\n')
-      }]
-    };
+    return { content: [{ type: 'text', text: sections.join('\n\n---\n\n') }] };
   }
 
   if (name === 'inspect_image') {

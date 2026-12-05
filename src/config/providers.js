@@ -286,6 +286,24 @@ export const DEFAULT_GROUPS = {
   ]
 };
 
+/**
+ * Image reading (vision): every image is turned into a text description first, and the chat models
+ * get that description. Tried top to bottom (each model on every key of its provider) until one
+ * answers; edited on the dashboard. Strongest image readers first, so the description is accurate.
+ */
+export const DEFAULT_VISION = [
+  { id: 'vision-gemini-3-flash', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash', enabled: true },
+  { id: 'vision-groq-qwen', providerId: 'groq', modelId: 'qwen/qwen3.8-27b', displayName: 'Groq Qwen 3.8 27B', enabled: true },
+  { id: 'vision-nvidia-super-vl', providerId: 'nvidia', modelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b', displayName: 'NVIDIA Nemotron 3.5 Super VL', enabled: true },
+  { id: 'vision-openrouter-super-vl', providerId: 'openrouter', modelId: 'nvidia/nemotron-3.5-super-vl:free', displayName: 'OpenRouter Nemotron 3.5 Super VL (free)', enabled: true },
+  { id: 'vision-kilo-super-vl', providerId: 'kilo', modelId: 'nvidia/nemotron-3.5-super-vl:free', displayName: 'Kilo Nemotron 3.5 Super VL (free)', enabled: true },
+  { id: 'vision-openrouter-gemma', providerId: 'openrouter', modelId: 'google/gemma-4-31b-it:free', displayName: 'OpenRouter Gemma 4 31B (free)', enabled: true },
+  { id: 'vision-mistral-small', providerId: 'mistral', modelId: 'mistral-small-latest', displayName: 'Mistral Small', enabled: true },
+  { id: 'vision-cohere', providerId: 'cohere', modelId: 'command-a-vision-07-2025', displayName: 'Cohere Command A Vision', enabled: true },
+  { id: 'vision-cloudflare-llama', providerId: 'cloudflare', modelId: '@cf/meta/llama-3.2-11b-vision-instruct', displayName: 'Cloudflare Llama 3.2 11B Vision', enabled: true },
+  { id: 'vision-gemini-lite', providerId: 'gemini', modelId: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', enabled: true }
+];
+
 export const GROUP_DESCRIPTIONS = {
   OPUS: 'Architecture & Hard Debugging',
   SONNET: 'Everyday React / Tailwind / Supabase',
