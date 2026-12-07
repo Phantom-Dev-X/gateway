@@ -62,8 +62,13 @@ export interface Attachment {
 export interface Permissions {
   /** read_file / list_files / search_files run without asking. */
   autoReads: boolean;
-  /** Plans that change files start without waiting (edits are always behind an accepted plan). */
+  /**
+   * File edits go ahead without asking. With planFirst on: plans that change files start without
+   * waiting. With it off: each file Kairo edits is asked for once per request (Allow / Deny).
+   */
   autoEdits: boolean;
+  /** Build mode shows a plan (propose_plan) for approval before the first edit. Off by default. */
+  planFirst?: boolean;
   /** Terminal commands run without a Run once / Reject card. */
   autoTerminal: boolean;
   /** Risky commands (rm -rf, force push, curl | sh …) always ask, even with auto-approve on. */
@@ -82,7 +87,7 @@ export function clampTextSize(v: unknown, fallback = 100): number {
   return Number.isFinite(n) ? Math.min(TEXT_SIZE_MAX, Math.max(TEXT_SIZE_MIN, n)) : fallback;
 }
 
-export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true };
+export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, planFirst: false };
 
 /* ------------------------------------------------------------------ */
 /* Plans                                                               */
@@ -211,7 +216,7 @@ export interface LastUsage { prompt: number; completion: number; total: number; 
 /* Host → webview                                                      */
 /* ------------------------------------------------------------------ */
 
-export type ApprovalKind = "read" | "edit" | "fetch";
+export type ApprovalKind = "read" | "edit" | "fetch" | "file" | "planFile";
 
 export type ToWebview =
   | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes }
@@ -247,7 +252,7 @@ export type ToWebview =
   | { type: "thinkingDone" }
   | { type: "toolStart"; callId: string; name: string; args: string }
   | { type: "toolEnd"; callId: string; name: string; ok: boolean; summary: string }
-  | { type: "approvalRequest"; callId: string; kind: ApprovalKind; name: string; args: string; diff?: string }
+  | { type: "approvalRequest"; callId: string; kind: ApprovalKind; name: string; args: string; diff?: string; path?: string }
   | { type: "imageApprovalRequest"; callId: string; filename: string; provider: string; reason: string; question: string }
   | { type: "questionRequest"; callId: string; question: string; options?: string[] }
   /** Terminal card: status "pending" waits for Run once / Reject; "auto" runs straight away. */

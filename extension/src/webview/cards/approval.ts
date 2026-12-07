@@ -33,8 +33,16 @@ function wire(callId: string, c: HTMLElement, allowLabel: string) {
   append(c, true);
 }
 
-/** Reads (when auto-approve reads is off) and screenshot fetches. */
-export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string) {
+/** Reads (when auto-approve reads is off), screenshot fetches and file edits. */
+export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string, path?: string) {
+  if (kind === "file" || kind === "planFile") {
+    const verb = name === "write_file" ? "create or overwrite" : name === "save_image" ? "save an image to" : "edit";
+    const desc = kind === "planFile"
+      ? `This file is not in the approved plan. Kairo wants to ${verb} it too.`
+      : `Kairo wants to ${verb} this file. Allowing it covers more edits to this file in this request.`;
+    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, path || describeTool(name, args).detail || undefined), "Allow");
+    return;
+  }
   const d = describeTool(name, args);
   const title = kind === "read" ? "File access request" : name === "fetch_url" ? "Page screenshot request" : "Action approval";
   const desc = kind === "read" ? `Kairo wants to ${d.label.charAt(0).toLowerCase()}${d.label.slice(1)}.` : name === "fetch_url" ? "Kairo wants to screenshot this whole page and send the sections to your image models (dashboard order) for a description." : `Kairo wants to run ${name}.`;

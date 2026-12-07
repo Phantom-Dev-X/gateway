@@ -51,6 +51,8 @@ export interface PromptOptions {
   environment?: string;
   /** User setting: plans that change files are approved automatically. */
   autoPlans?: boolean;
+  /** User setting: Build mode proposes a plan before the first edit. */
+  planFirst?: boolean;
   /** Archived-conversation index and carried-over task summary (host supplied). */
   contextNotes?: string;
   /** Pre-rendered <project_rules> block (AGENTS.md, CLAUDE.md, .kairo/rules …). */
@@ -76,7 +78,7 @@ export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: s
   );
 
   // Build mode (outside an approved staged plan): research → plan → (approval) → act.
-  const planFirst = mode === "build" && !opts.stage && !opts.reviewOnly;
+  const planFirst = mode === "build" && !!opts.planFirst && !opts.stage && !opts.reviewOnly;
   if (teach) {
     sections.push(`# Workflow (Teach mode)
 1. Work out what they are really asking and what they already know. Their words are evidence: "I've never heard of X" means start from zero; correct use of jargon means you can go faster. If the conversation already covers it, build on that instead of starting over.
@@ -121,7 +123,7 @@ End with: "When you're ready, switch to Build and say 'apply it' — or try it y
    - Any task that changes files needs an accepted plan before the first edit_file/write_file — edits are blocked until then${opts.autoPlans ? " (the user has auto-approve on, so it is accepted immediately)" : ", and the user may need to approve it first"}.
    - Read-only tasks with several steps (explain, investigate, review): you may call propose_plan with files: [] to show your approach; it continues automatically.
    - If the result says the user wants changes, revise and call propose_plan again. If they rejected it, do not edit — ask what they want instead.
-4. Act: carry out the accepted plan step by step with edit_file (write_file only for new files). Edit only the plan's files; if another file must change, call propose_plan again with the updated list.
+4. Act: carry out the accepted plan step by step with edit_file (write_file only for new files). List every file in the plan (no "various pages"). If another file turns out to need a change, just edit it: the user is asked with one click; if they deny it, continue without it.
 5. Verify: run the relevant check (tests, type check, build, lint) and fix what it reports. Then do the self-review.
 6. Finish with a short reply. Stop calling tools as soon as the task is done.`);
   } else {

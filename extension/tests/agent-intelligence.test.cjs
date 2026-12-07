@@ -368,7 +368,7 @@ test('models with built-in reasoning are not asked for a second <think> block, a
 
 /* ---------------- research → plan → approval → act ---------------- */
 
-function planAgent(script, { autoPlans = false, mode = 'build' } = {}) {
+function planAgent(script, { autoPlans = false, mode = 'build', planFirst = true } = {}) {
   const loopMod = load('src/agent/loop.ts', 'intel-loop-plan-bundle');
   const bodies = []; const events = []; let n = 0;
   const gateway = {
@@ -380,7 +380,7 @@ function planAgent(script, { autoPlans = false, mode = 'build' } = {}) {
       return { content: '', reasoning: 'Goal: x', tool_calls: step.map((c, i) => ({ id: `c${n}_${i}`, name: c[0], arguments: JSON.stringify(c[1]) })), finish_reason: 'tool_calls' };
     }
   };
-  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => mode, getRootName: () => 'proj', getPermissions: () => ({ autoReads: true, autoEdits: autoPlans, autoTerminal: false, confirmDestructive: true }) });
+  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => mode, getRootName: () => 'proj', getPermissions: () => ({ autoReads: true, autoEdits: autoPlans, autoTerminal: false, confirmDestructive: true, planFirst }) });
   return { agent, bodies, events, toolMsgs: () => agent.conversationSnapshot().messages.filter(m => m.role === 'tool').map(m => m.content) };
 }
 const EDIT = ['edit_file', { path: 'src/app.js', target: 'const port = 3000;', replacement: 'const port = 4000;' }];
@@ -414,7 +414,7 @@ test('a read-only plan is shown and continues automatically without waiting', as
   assert.ok(!events.some(e => e.type === 'toolStart' && e.name === 'propose_plan'), 'plan has its own card, not a tool row');
 });
 
-test('an editing plan waits for approval; then only the plan files may be edited', async () => {
+test('an editing plan waits for approval; a file outside the plan gets a one-click card (deny keeps it untouched)', async () => {
   setup();
   const { agent, events, toolMsgs } = planAgent([[PLAN], [EDIT, ['write_file', { path: 'src/other.js', content: 'x' }]]]);
   const running = agent.send('Change the port', [], 'SONNET');
@@ -424,14 +424,66 @@ test('an editing plan waits for approval; then only the plan files may be edited
   await new Promise(r => setTimeout(r, 20));
   assert.equal(toolMsgs().length, 0, 'nothing runs while waiting');
   agent.decidePlan(card.callId, true);
+  await waitFor(() => events.some(e => e.type === 'approvalRequest'));
+  const extra = events.find(e => e.type === 'approvalRequest');
+  assert.equal(extra.kind, 'planFile'); assert.equal(extra.path, 'src/other.js');
+  agent.approve(extra.callId, false);
   const r = await running;
   assert.equal(r.error, undefined);
   const out = toolMsgs();
-  assert.match(out[0], /The user APPROVED the plan[\s\S]*You may edit only: src\/app\.js/);
+  assert.match(out[0], /The user APPROVED the plan[\s\S]*Files: src\/app\.js/);
   assert.ok(!/Blocked/.test(out[1]), out[1]);
   assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /4000/);
-  assert.match(out[2], /Blocked: this file is not in the accepted plan[\s\S]*propose_plan again/);
+  assert.match(out[2], /did not allow editing src\/other\.js[\s\S]*not in the approved plan/);
   assert.ok(!fs.existsSync(path.join(root, 'src', 'other.js')));
+  assert.equal(events.filter(e => e.type === 'planProposal').length, 1, 'no second plan');
+});
+
+test('allowing an extra file lets the plan continue, and later edits of it do not ask again', async () => {
+  setup();
+  const OTHER1 = ['write_file', { path: 'src/other.js', content: 'one' }];
+  const OTHER2 = ['write_file', { path: 'src/other.js', content: 'two' }];
+  const { agent, events, toolMsgs } = planAgent([[PLAN], [EDIT, OTHER1], [OTHER2]], { autoPlans: true });
+  const running = agent.send('Change the port', [], 'SONNET');
+  await waitFor(() => events.some(e => e.type === 'approvalRequest'));
+  agent.approve(events.find(e => e.type === 'approvalRequest').callId, true);
+  const r = await running;
+  assert.equal(r.error, undefined);
+  assert.equal(events.filter(e => e.type === 'approvalRequest').length, 1, 'asked once for the file');
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'other.js'), 'utf8'), 'two');
+  assert.ok(toolMsgs().every(m => !/Blocked|did not allow/.test(m)));
+});
+
+test('plan first OFF (default): Build edits without a plan; with auto-approve edits off each file asks once', async () => {
+  setup();
+  const EDIT2 = ['edit_file', { path: 'src/app.js', target: 'const port = 4000;', replacement: 'const port = 5000;' }];
+  const { agent, bodies, events, toolMsgs } = planAgent([[EDIT], [EDIT2], [['write_file', { path: 'src/new.js', content: 'n' }]]], { planFirst: false });
+  const running = agent.send('Change the port', [], 'SONNET');
+  await waitFor(() => events.some(e => e.type === 'approvalRequest'));
+  const first = events.find(e => e.type === 'approvalRequest');
+  assert.equal(first.kind, 'file'); assert.equal(first.path, 'src/app.js');
+  agent.approve(first.callId, true);
+  await waitFor(() => events.filter(e => e.type === 'approvalRequest').length === 2);
+  const second = events.filter(e => e.type === 'approvalRequest')[1];
+  assert.equal(second.path, 'src/new.js', 'the second edit of app.js did not ask again');
+  agent.approve(second.callId, false);
+  const r = await running;
+  assert.equal(r.error, undefined);
+  assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /5000/);
+  assert.ok(!fs.existsSync(path.join(root, 'src', 'new.js')));
+  assert.match(toolMsgs()[2], /did not allow editing src\/new\.js/);
+  assert.ok(!events.some(e => e.type === 'planProposal'));
+  assert.ok(!bodies[0].tools.some(t => t.function.name === 'propose_plan'), 'no propose_plan tool');
+  assert.doesNotMatch(bodies[0].messages[0].content, /research → plan → act/);
+});
+
+test('plan first OFF with auto-approve edits ON: Build just edits, no cards', async () => {
+  setup();
+  const { agent, events } = planAgent([[EDIT]], { planFirst: false, autoPlans: true });
+  const r = await agent.send('Change the port', [], 'SONNET');
+  assert.equal(r.error, undefined);
+  assert.ok(!events.some(e => e.type === 'approvalRequest' || e.type === 'planProposal'));
+  assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /4000/);
 });
 
 test('requesting changes sends the feedback back; rejecting blocks edits', async () => {
@@ -458,7 +510,7 @@ test('with auto-approve on, an editing plan is shown and carried out immediately
   assert.equal(events.find(e => e.type === 'planProposal').status, 'auto');
   assert.match(toolMsgs()[0], /auto-approved/);
   assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /4000/);
-  assert.match(prompts.buildSystemPrompt('proj', 'build', '', { autoPlans: true }), /auto-approve on/);
+  assert.match(prompts.buildSystemPrompt('proj', 'build', '', { autoPlans: true, planFirst: true }), /auto-approve on/);
 });
 
 test('stopping while a plan waits unblocks the loop without editing', async () => {

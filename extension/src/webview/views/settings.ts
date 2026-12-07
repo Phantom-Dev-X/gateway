@@ -11,7 +11,8 @@ interface Row { key: PermissionKey; title: string; desc: string; icon: string }
 const SECTIONS: { label: string; rows: Row[] }[] = [
   { label: "Workspace access", rows: [
     { key: "autoReads", title: "Auto-approve file reads", desc: "Read, search and inspect files in this workspace", icon: ICON.read },
-    { key: "autoEdits", title: "Auto-approve file edits", desc: "Plans that create or modify files start without waiting", icon: ICON.edit },
+    { key: "autoEdits", title: "Auto-approve file edits", desc: "Edit files without asking (off: asks once per file, or waits for plan approval)", icon: ICON.edit },
+    { key: "planFirst", title: "Plan first in Build mode", desc: "Show a plan to approve before Build edits anything", icon: ICON.plan },
   ] },
   { label: "Terminal access", rows: [
     { key: "autoTerminal", title: "Auto-approve terminal commands", desc: "Run commands without a one-time approval", icon: ICON.terminal },

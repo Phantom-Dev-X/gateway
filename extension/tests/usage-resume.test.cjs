@@ -151,7 +151,7 @@ function makeLoop(chatStream, extra = {}) {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-resume-'));
   const events = [];
   const gateway = { url: 'http://localhost:4000', async completeTurn() {}, chatStream };
-  const agent = new AgentLoop({ gateway, post: (m) => events.push(m), getMode: () => 'build', getRootName: () => 'workspace', getPermissions: () => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true }), ...extra });
+  const agent = new AgentLoop({ gateway, post: (m) => events.push(m), getMode: () => 'build', getRootName: () => 'workspace', getPermissions: () => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true, planFirst: true }), ...extra });
   return { agent, events };
 }
 

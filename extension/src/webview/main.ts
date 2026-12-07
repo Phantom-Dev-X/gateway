@@ -195,7 +195,7 @@ function onHost(msg: ToWebview) {
       if (["edit_file", "write_file", "save_image"].includes(msg.name) && msg.ok) renderFiles();
       break;
     }
-    case "approvalRequest": chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args); break;
+    case "approvalRequest": chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args, msg.path); break;
     case "imageApprovalRequest": chat.hideThinking(); addImageApprovalCard(msg.callId, msg.filename, msg.provider, msg.reason, msg.question); break;
     case "questionRequest": chat.notesDone(); chat.finishAssistant(); chat.hideThinking(); addQuestionCard(msg.callId, msg.question, msg.options); break;
     case "terminalRequest":

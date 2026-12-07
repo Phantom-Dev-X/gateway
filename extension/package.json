@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.20",
+  "version": "0.16.21",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -125,7 +125,13 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "description": "Plans that create or modify files start without waiting for your approval. Kairo always shows the plan first; read-only plans never wait."
+          "description": "File edits go ahead without asking. Off: Kairo asks once per file in each request (Allow / Deny), or, with 'Plan first in Build mode' on, waits for you to approve the plan."
+        },
+        "kairo.build.planFirst": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Build mode shows a plan for your approval before the first file edit. Off: Build edits straight away (file approvals still follow 'Auto-approve file edits'). Use Plan mode for a plan you discuss and finalize."
         },
         "kairo.autoApprove.terminal": {
           "type": "boolean",

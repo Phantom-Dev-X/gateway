@@ -24,7 +24,7 @@ import { compactOlderResults, currentRequestStart, findHiddenText } from "./comp
 import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { loadOutput, viewText } from "../tools/outputStore";
 export { buildSystemPrompt } from "./prompts";
-import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
+import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, ApprovalKind, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
 
 
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
@@ -257,6 +257,8 @@ export class AgentLoop {
   private changesDuringTurn?: () => Promise<RecordedChange[]>;
   /** Accepted plan files of a request that failed or was stopped, so Continue can keep editing them. */
   private resumePlanFiles: string[] | null = null;
+  /** Files the user allowed with a one-click file card in the request being resumed. */
+  private resumeAllowedFiles: string[] | null = null;
   /** Notes and actions of the last send(), for the handover when a stage is retried. */
   private lastRunLog: { stageNumber?: number; notes: string; actions: string[] } | null = null;
   /** Handover for the next try of a paused stage: its notes, actions and the error. */
@@ -700,6 +702,7 @@ export class AgentLoop {
         hasImages,
         environment,
         autoPlans: this.getAutoApprovePlans(),
+        planFirst: !!this.getPermissions().planFirst,
         contextNotes,
         projectRules: safeRules(),
       }),
@@ -709,10 +712,15 @@ export class AgentLoop {
     const inspectOnly = (mode === "plan" || mode === "teach") && !opts?.reviewOnly;
     const readOnlyTools = inspectOnly || !!opts?.reviewOnly;
     // Build mode outside a staged plan: research → propose_plan → (approval) → edit.
-    const planFirst = mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet;
+    const planFirst = mode === "build" && !!this.getPermissions().planFirst && !opts?.stage && !opts?.reviewOnly && !opts?.quiet;
+    /** Build without a plan: file edits ask once per file unless auto-approve edits is on. */
+    const askPerFile = mode === "build" && !planFirst && !opts?.stage && !opts?.reviewOnly && !opts?.quiet;
     /** Files of the accepted plan (resolved absolute paths); null until a plan that edits is accepted. */
     let acceptedPlanFiles: string[] | null = opts?.resume ? this.resumePlanFiles : null;
     this.resumePlanFiles = null;
+    /** Files allowed one by one (resolved paths): extra files of a plan, or each file when there is no plan. */
+    const allowedFiles = new Set<string>(opts?.resume ? this.resumeAllowedFiles || [] : []);
+    this.resumeAllowedFiles = null;
     /** The post-task plan check runs once per request. */
     let selfChecked = false;
     let autoContinues = 0;
@@ -724,6 +732,27 @@ export class AgentLoop {
       if (acceptedPlanFiles.some(p => samePath(p, target))) return null;
       const allowed = acceptedPlanFiles.map(p => { try { return toWorkspaceRelative(p); } catch { return p; } }).join(", ");
       return `Blocked: this file is not in the accepted plan (plan files: ${allowed}). If it really must change, call propose_plan again with the updated files list.`;
+    };
+    /**
+     * Edits of a file outside the accepted plan, or (without plan-first) the first edit of each file
+     * when auto-approve edits is off: one Allow / Deny card, remembered for the rest of the request.
+     * Returns null when the edit may go ahead, otherwise the tool result for the model.
+     */
+    const fileGate = async (callId: string, name: string, rawArgs: string): Promise<string | null> => {
+      if (planFirst && !acceptedPlanFiles) return planGate(rawArgs);
+      if (!planFirst && (!askPerFile || this.getPermissions().autoEdits)) return null;
+      let target = "";
+      try { target = resolveWorkspacePath(JSON.parse(rawArgs).path); } catch { return null; /* the tool reports the bad path itself */ }
+      if (planFirst && acceptedPlanFiles!.some(p => samePath(p, target))) return null;
+      if ([...allowedFiles].some(p => samePath(p, target))) return null;
+      const rel = (() => { try { return toWorkspaceRelative(target); } catch { return target; } })();
+      const approved = await this.waitApproval(callId, name, rawArgs, undefined, planFirst ? "planFile" : "file", rel);
+      if (signal.aborted) return "The user stopped the agent before deciding on this file.";
+      if (!approved) return planFirst
+        ? `The user did not allow editing ${rel} (it is not in the approved plan). Continue the plan without changing it; if the task cannot be finished without it, say why in your reply.`
+        : `The user did not allow editing ${rel}. Continue without changing it; if the task cannot be finished without it, say why in your reply.`;
+      allowedFiles.add(target);
+      return null;
     };
     const baseTools = TOOLS.filter((t) => {
       const n = t.function.name;
@@ -1059,6 +1088,7 @@ export class AgentLoop {
           // grep / rg / ls / cat / find in the shell → answered with the matching Kairo tool call, not run.
           const redirect = tc.name === "run_command" ? (() => { try { return searchCommandRedirect(String(JSON.parse(tc.arguments || "{}").command ?? ""), { stage: !!opts?.stage }); } catch { return null; } })() : null;
           let userRejected = false;
+          let fileBlock: string | null = null;
           /** The user answered a terminal card with an instruction ("use npm, not pnpm"): the model carries on with it. */
           let userSteered = false;
 
@@ -1105,8 +1135,8 @@ export class AgentLoop {
             toolOk = false; toolOutput = redirect;
           } else if (outsideScope) {
             toolOk = false; toolOutput = `Edit blocked: file is outside the approved scope for this stage. Approved files: ${(opts?.allowedPaths || []).map(p => { try { return toWorkspaceRelative(p); } catch { return p; } }).join(", ")}`;
-          } else if (planFirst && FILE_WRITE_TOOLS.includes(tc.name) && planGate(tc.arguments)) {
-            toolOk = false; toolOutput = planGate(tc.arguments)!;
+          } else if ((planFirst || askPerFile) && FILE_WRITE_TOOLS.includes(tc.name) && (fileBlock = await fileGate(tc.id, tc.name, tc.arguments))) {
+            toolOk = false; toolOutput = fileBlock;
           } else if (tc.name === "propose_plan") {
             const res = await this.handlePlanProposal(tc.id, tc.arguments, planFirst, signal);
             shownInCard = true;
@@ -1273,7 +1303,7 @@ export class AgentLoop {
       this.pendingPlan = null;
       if (!opts?.quiet) this.post({ type: "assistantDone" });
       if (error || signal.aborted) this.closeDanglingToolCalls(signal.aborted ? "Not run: the user stopped the request before this tool ran." : "Not run: the request ended with an error before this tool ran.");
-      if ((error || signal.aborted) && !opts?.quiet && !opts?.internal) this.resumePlanFiles = acceptedPlanFiles;
+      if ((error || signal.aborted) && !opts?.quiet && !opts?.internal) { this.resumePlanFiles = acceptedPlanFiles; this.resumeAllowedFiles = [...allowedFiles]; }
       if (!opts?.internal) {
         const stopped = signal.aborted && !error;
         this.post({ type: "chatEnd", error, ...(stopped ? { stopped } : {}), ...((error || stopped) && !opts?.quiet && !this.capturingPlan ? { resumable: true } : {}) });
@@ -1339,7 +1369,7 @@ export class AgentLoop {
       if (kind === "read") return { ok: true, output: "Plan shown to the user. It only reads, so no approval is needed — carry it out now." };
       return {
         ok: true, acceptedFiles: resolved,
-        output: `${auto ? "Plan auto-approved (the user's setting)." : "The user APPROVED the plan."} Carry it out now, step by step. You may edit only: ${fileList}.` +
+        output: `${auto ? "Plan auto-approved (the user's setting)." : "The user APPROVED the plan."} Carry it out now, step by step. Files: ${fileList}. If another file turns out to need a change, edit it: the user is asked with one click.` +
           (decision.feedback ? ` User note: ${decision.feedback}` : ""),
       };
     }
@@ -1360,12 +1390,12 @@ export class AgentLoop {
     return this.planRunning && this.stageCheckpoint ? this.stageCheckpoint.run(name, rawArgs, invoke) : invoke();
   }
 
-  private waitApproval(callId: string, name: string, args: string, diff?: string, kind: "read" | "edit" | "fetch" = "fetch"): Promise<boolean> {
+  private waitApproval(callId: string, name: string, args: string, diff?: string, kind: ApprovalKind = "fetch", path?: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       this.pendingApproval = { callId, resolve };
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
       // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
-      if (name !== "run_command") this.post({ type: "approvalRequest", callId, kind, name, args, diff });
+      if (name !== "run_command") this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}) });
     });
   }
 
