@@ -8,6 +8,7 @@ import { appendGatewayLog } from '../utils/debugLog.js';
 import { newCaptureId, saveCapture, settleCapture } from '../utils/requestCapture.js';
 import { createStreamExtrasRecorder, rememberCompletionExtras, restoreToolCallExtras } from '../utils/toolCallExtras.js';
 import { recordUsage, estimateTokensFromText } from '../utils/usageLedger.js';
+import { recordProviderError } from '../utils/errorLog.js';
 
 const router = express.Router();
 
@@ -130,8 +131,21 @@ router.post('/chat/completions', async (req, res) => {
   let reportedUsage = null;
   let streamedChars = 0;
   let streamFailed = false;
+  /**
+   * The provider said the reply is complete: a finish_reason, or [DONE] (some providers send only
+   * that). A stream that ends with neither was cut off.
+   */
+  let sawFinish = false;
+  /** A stream that broke off: the model is skipped for the rest of this turn (Kairo's retry goes to the next one) and it is logged. */
+  const streamBroke = (message) => {
+    if (streamFailed) return;
+    streamFailed = true;
+    markStreamFailure(turnId, result.candidate?.providerId, result.candidate?.modelId, message);
+    recordProviderError({ group: result.group, provider: result.provider?.name, providerId: result.provider?.id, modelId: result.candidate?.modelId, status: 200, kind: 'stream_error', error: message, capture: keptCapture || undefined, stagePlan });
+  };
   const transformPayload = (payloadStr) => {
-    if (payloadStr !== '[DONE]') {
+    if (payloadStr === '[DONE]') sawFinish = true;
+    else {
       try {
         const chunk = JSON.parse(payloadStr);
         if (chunk?.error && !streamFailed) {
@@ -139,6 +153,7 @@ router.post('/chat/completions', async (req, res) => {
           markStreamFailure(turnId, result.candidate?.providerId, result.candidate?.modelId, chunk.error.message || chunk.error);
         }
         recordExtras(chunk);
+        if (Array.isArray(chunk?.choices) && chunk.choices.some((c) => c?.finish_reason)) sawFinish = true;
         if (chunk?.usage && (chunk.usage.prompt_tokens || chunk.usage.completion_tokens)) reportedUsage = chunk.usage;
         const d = chunk?.choices?.[0]?.delta;
         if (d) {
@@ -185,8 +200,9 @@ router.post('/chat/completions', async (req, res) => {
         res.write(`${buffer}\n`);
       }
     }
+    if (!sawFinish && !streamFailed) streamBroke(`The stream ended without a finish reason after ${streamedChars} characters: the provider dropped the connection or cut the reply short.`);
   } catch (err) {
-    if (!streamFailed) markStreamFailure(turnId, result.candidate?.providerId, result.candidate?.modelId, err?.message || 'Stream interrupted');
+    streamBroke(`Stream interrupted: ${err?.message || 'connection lost'}`);
     res.write(`data: ${JSON.stringify({ error: { message: err?.message || 'Stream interrupted' } })}\n\n`);
   } finally {
     res.end();

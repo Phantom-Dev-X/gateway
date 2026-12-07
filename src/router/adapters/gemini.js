@@ -217,6 +217,68 @@ function createGeminiToOpenAISSEStream(upstreamBody, modelId) {
   let buffer = '';
   let toolIndex = 0;
   let lastUsage = null;
+  // Gemini puts finishReason on its last candidate. Only then is the reply complete: a stream that
+  // stops without it ends here without [DONE] too, so the gateway sees it was cut off.
+  let finished = false;
+
+  const send = (controller, obj) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+  const handleLine = (controller, line) => {
+    if (!line.startsWith('data:')) return;
+    const raw = line.slice(5).trim();
+    if (!raw || raw === '[DONE]') return;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+
+    if (parsed?.usageMetadata) lastUsage = parsed.usageMetadata;
+    const candidate = parsed?.candidates?.[0];
+    if (!candidate) {
+      // A blocked prompt comes back with no candidates at all, only promptFeedback.
+      const blocked = parsed?.promptFeedback?.blockReason;
+      if (blocked && !finished) {
+        finished = true;
+        send(controller, { error: { message: `Gemini blocked the prompt (${blocked})`, code: 'prompt_blocked' } });
+      }
+      return;
+    }
+
+    const { text, reasoning, toolCalls } = extractGeminiParts(candidate);
+    const delta = {};
+    if (reasoning) delta.reasoning_content = reasoning;
+    if (text) delta.content = text;
+    if (toolCalls.length > 0) {
+      delta.tool_calls = toolCalls.map((tc) => ({
+        index: toolIndex++,
+        id: tc.id,
+        type: 'function',
+        function: tc.function,
+        ...(tc.extra_content ? { extra_content: tc.extra_content } : {})
+      }));
+    }
+
+    const finishReason = candidate.finishReason
+      ? (toolIndex > 0 ? 'tool_calls' : mapGeminiFinishReason(candidate.finishReason))
+      : null;
+    if (finishReason) finished = true;
+
+    if (Object.keys(delta).length > 0 || finishReason) {
+      send(controller, {
+        id: completionId,
+        object: 'chat.completion.chunk',
+        created,
+        model: modelId,
+        choices: [{
+          index: 0,
+          delta,
+          finish_reason: finishReason
+        }]
+      });
+    }
+  };
 
   return new ReadableStream({
     async pull(controller) {
@@ -224,15 +286,18 @@ function createGeminiToOpenAISSEStream(upstreamBody, modelId) {
         while (true) {
           const { done, value } = await reader.read();
           if (done) {
+            // The last event may arrive without a trailing newline: it often carries finishReason.
+            buffer += decoder.decode();
+            for (const line of buffer.split(/\r?\n/)) handleLine(controller, line);
+            buffer = '';
             if (lastUsage) {
-              const usageChunk = { id: completionId, object: 'chat.completion.chunk', created, model: modelId, choices: [], usage: {
+              send(controller, { id: completionId, object: 'chat.completion.chunk', created, model: modelId, choices: [], usage: {
                 prompt_tokens: lastUsage.promptTokenCount ?? 0,
                 completion_tokens: (lastUsage.candidatesTokenCount ?? 0) + (lastUsage.thoughtsTokenCount ?? 0),
                 total_tokens: lastUsage.totalTokenCount ?? 0
-              } };
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+              } });
             }
-            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            if (finished) controller.enqueue(encoder.encode('data: [DONE]\n\n'));
             controller.close();
             return;
           }
@@ -240,56 +305,7 @@ function createGeminiToOpenAISSEStream(upstreamBody, modelId) {
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split(/\r?\n/);
           buffer = lines.pop() ?? '';
-
-          for (const line of lines) {
-            if (!line.startsWith('data:')) continue;
-            const raw = line.slice(5).trim();
-            if (!raw || raw === '[DONE]') continue;
-
-            let parsed;
-            try {
-              parsed = JSON.parse(raw);
-            } catch {
-              continue;
-            }
-
-            if (parsed?.usageMetadata) lastUsage = parsed.usageMetadata;
-            const candidate = parsed?.candidates?.[0];
-            if (!candidate) continue;
-
-            const { text, reasoning, toolCalls } = extractGeminiParts(candidate);
-            const delta = {};
-            if (reasoning) delta.reasoning_content = reasoning;
-            if (text) delta.content = text;
-            if (toolCalls.length > 0) {
-              delta.tool_calls = toolCalls.map((tc) => ({
-                index: toolIndex++,
-                id: tc.id,
-                type: 'function',
-                function: tc.function,
-                ...(tc.extra_content ? { extra_content: tc.extra_content } : {})
-              }));
-            }
-
-            const finishReason = candidate.finishReason
-              ? (toolCalls.length > 0 ? 'tool_calls' : mapGeminiFinishReason(candidate.finishReason))
-              : null;
-
-            if (Object.keys(delta).length > 0 || finishReason) {
-              const chunk = {
-                id: completionId,
-                object: 'chat.completion.chunk',
-                created,
-                model: modelId,
-                choices: [{
-                  index: 0,
-                  delta,
-                  finish_reason: finishReason
-                }]
-              };
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
-            }
-          }
+          for (const line of lines) handleLine(controller, line);
         }
       } catch (err) {
         controller.error(err);

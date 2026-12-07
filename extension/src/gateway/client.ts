@@ -37,6 +37,18 @@ export class GatewayChatError extends Error {
   constructor(message: string, public readonly rateLimited: boolean) { super(message); }
 }
 
+/**
+ * The reply stream ended before the model said it was finished (the provider dropped the
+ * connection or cut the reply short). Carries what arrived so the agent can have the next model
+ * carry on from there instead of failing.
+ */
+export class IncompleteStreamError extends Error {
+  constructor(public readonly content: string, public readonly hadToolCalls: boolean) {
+    super("The model's reply stopped before it finished (the provider's connection dropped). Press Continue to let it carry on.");
+    this.name = "IncompleteStreamError";
+  }
+}
+
 export class GatewayClient {
   constructor(private baseUrl: string) {}
 
@@ -232,6 +244,8 @@ export class GatewayClient {
     // Accumulate tool_calls by index — OpenAI splits `function.arguments` across chunks.
     const toolAcc = new Map<number, { id: string; name: string; arguments: string; extra_content?: unknown }>();
     let finish_reason: string | null = null;
+    // [DONE] also means the reply is complete (some providers never send a finish_reason).
+    let sawDone = false;
 
     // The gateway prefixes its routing label ("*[BUILD | SONNET -> Groq / qwen]*") to the first
     // content chunk. Kairo shows it as a model chip, so it is taken out of the answer text.
@@ -250,7 +264,7 @@ export class GatewayClient {
       const line = rawLine.trim();
       if (!line.startsWith("data:")) return;
       const data = line.slice(5).trim();
-      if (data === "[DONE]") return;
+      if (data === "[DONE]") { sawDone = true; return; }
       let json: any;
       try {
         json = JSON.parse(data);
@@ -304,7 +318,8 @@ export class GatewayClient {
     if (buf) handleLine(buf);
     emit(splitter.flush());
 
-    if (!finish_reason) throw new Error("Gateway stream ended without a completion reason; response may be incomplete.");
+    if (!finish_reason && sawDone) finish_reason = toolAcc.size > 0 ? "tool_calls" : "stop";
+    if (!finish_reason) throw new IncompleteStreamError(content, toolAcc.size > 0);
     const tool_calls = [...toolAcc.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([, v]) => ({

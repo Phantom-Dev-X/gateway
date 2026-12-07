@@ -10,8 +10,8 @@ import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { parsePlan, parseReceipt, parseDraft } from "./plan";
 import { gateTool, READ_TOOLS } from "./permissions";
 const execFileAsync = promisify(execFile);
-import { GatewayClient, GatewayChatError } from "../gateway/client";
-export { GatewayChatError } from "../gateway/client";
+import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gateway/client";
+export { GatewayChatError, IncompleteStreamError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
 import { executeTool, forgetSeen, isMutating, prepareToolCall, TOOLS } from "../tools";
@@ -205,6 +205,11 @@ export interface AgentLoopDeps {
 export const LONG_OUTPUT_TOKENS = 16000;
 /** A reply cut off at the output limit is continued up to this many times. */
 const MAX_CONTINUATIONS = 3;
+/** Replies whose stream broke off: how often the next model is asked to carry on (per request). */
+const MAX_INTERRUPTIONS = 3;
+export const INTERRUPTED_NOTE = "[Kairo: your reply was interrupted (the connection to the model dropped) before it finished.] Continue exactly where it stopped: no repetition, no preamble, no restating; output only the rest (if you were writing JSON, continue the JSON from the last character).";
+export const INTERRUPTED_TOOL_NOTE = "[Kairo: your reply was interrupted (the connection to the model dropped) while you were writing a tool call, so nothing was run.] Continue where the text stopped, without repeating it, then make the tool call again in full.";
+const INTERRUPTED_RETRY_HINT = "[Kairo: your previous reply was interrupted before it finished (the connection dropped), so nothing was run.] Answer again in full.";
 export const CONTINUE_CUT_OFF_NOTE = "[Kairo: your reply was cut off at the output limit.] Continue exactly where it stopped: no repetition, no preamble, no restating; output only the rest (if you were writing JSON, continue the JSON from the last character).";
 const CUT_OFF_TOOL_HINT = "[Kairo: your previous reply was cut off at the output limit before it finished, so nothing was run.] Keep each step smaller: split a large file into several edit_file calls (or a short write_file followed by edits) and keep tool arguments short.";
 const QUIET_NO_TOOLS_HINT = "[Kairo: no tools are available in this step and none was run.] Reply with text only: the requested result itself, nothing else.";
@@ -789,7 +794,7 @@ export class AgentLoop {
       let streamRetries = 0;
       let retryHint = "";
       /** Reply cut off at the output limit: the text so far, where the continuation exchange starts, and how often. */
-      let cutText = ""; let cutStart = -1; let cutoffs = 0; let cutRetries = 0; let quietToolRetries = 0;
+      let cutText = ""; let cutStart = -1; let cutoffs = 0; let cutRetries = 0; let quietToolRetries = 0; let interruptions = 0;
       while (true) {
         if (signal.aborted) break;
 
@@ -846,6 +851,19 @@ export class AgentLoop {
           // The gateway has marked that model as failed for this turn, so retrying the same round
           // goes to the backup model. Only when no answer text was shown yet, to avoid duplicates.
           const reason = String(e?.message || e);
+          // The stream broke off mid-reply. The gateway skips that model for the rest of this turn, so
+          // the next model carries on from where the text stopped (or answers again if nothing arrived).
+          if (e instanceof IncompleteStreamError && !signal.aborted && interruptions < MAX_INTERRUPTIONS) {
+            interruptions++;
+            const partial = stripGatewayTag(e.content || assistantText);
+            if (partial.trim()) {
+              if (cutStart < 0) cutStart = messages.length;
+              cutText += partial;
+              messages.push({ role: "assistant", content: partial }, { role: "user", content: e.hadToolCalls ? INTERRUPTED_TOOL_NOTE : INTERRUPTED_NOTE });
+            } else retryHint = INTERRUPTED_RETRY_HINT;
+            if (!opts?.quiet) this.post({ type: "notice", text: `The model's reply stopped before it finished (its connection dropped). ${partial.trim() ? "Asking the next model to carry on from where it stopped" : "Asking the next model"} (attempt ${interruptions} of ${MAX_INTERRUPTIONS})…`, caption: "Retrying" });
+            continue;
+          }
           const retryable = !signal.aborted && !(e instanceof GatewayChatError) && streamRetries < 2 && !assistantText.trim()
             && /Gateway stream error|stream ended without a completion reason/i.test(reason);
           if (!retryable) throw e;

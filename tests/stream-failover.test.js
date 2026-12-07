@@ -134,3 +134,73 @@ test('tool-call rejections are recognised and corrected without touching other e
   assert.match(fixed.messages[1].content, /ONLY call these tools.*read_file, search_files/);
   assert.match(fixed.messages[1].content, /rejected by the provider: all generated tool calls were hallucinated/);
 });
+
+test('a stream that ends without a finish reason is treated as cut off: logged, and the retry goes to the next model', async () => {
+  const temp = fs.mkdtempSync(path.resolve('.test-stream-cutoff-'));
+  const originalFetch = globalThis.fetch;
+  const http = await import('node:http');
+  let server;
+  try {
+    fs.cpSync(path.resolve('src'), path.join(temp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+    fs.mkdirSync(path.join(temp, 'data'));
+    fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      keys: [
+        { id: 'kilo-test', providerId: 'kilo', apiKey: 'mock-kilo', enabled: true, status: 'Active' },
+        { id: 'or-test', providerId: 'openrouter', apiKey: 'mock-or', enabled: true, status: 'Active' }
+      ],
+      groups: {
+        OPUS: [
+          { id: 'main', providerId: 'kilo', modelId: 'particle-1:free', displayName: 'Particle', enabled: true },
+          { id: 'backup', providerId: 'openrouter', modelId: 'backup-model', displayName: 'Backup', enabled: true }
+        ],
+        SONNET: [], HAIKU: []
+      },
+      customProviders: []
+    }));
+    const calls = [];
+    globalThis.fetch = async (url, options = {}) => {
+      if (!/chat\/completions/.test(String(url))) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      const body = JSON.parse(options.body);
+      calls.push(body.model);
+      // The main model's stream stops half-way: no finish_reason, no [DONE].
+      if (body.model === 'particle-1:free') return body.messages.some((m) => m.content === 'Done only.') ? sse([chunk('All of it.'), 'data: [DONE]\n\n']) : sse([chunk('I will run the li')]);
+      return sse([chunk('nt with npm.'), chunk('', 'stop'), 'data: [DONE]\n\n']);
+    };
+    const express = (await import('express')).default;
+    const route = (await import(pathToFileURL(path.join(temp, 'src/routes/openai.js')).href)).default;
+    const app = express(); app.use(express.json({ limit: '5mb' })); app.use('/v1', route);
+    server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+    const port = server.address().port;
+    const post = (payload) => new Promise((resolve, reject) => {
+      const data = JSON.stringify(payload);
+      const req = http.request({ host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+        let text = ''; res.setEncoding('utf8'); res.on('data', (c) => { text += c; }); res.on('end', () => resolve(text));
+      });
+      req.on('error', reject); req.end(data);
+    });
+    const turn = '66666666-6666-4666-8666-666666666666';
+    const first = await post({ model: 'OPUS', stream: true, gateway_turn_id: turn, messages: [{ role: 'user', content: 'Lint it.' }] });
+    assert.match(first, /I will run the li/);
+    assert.doesNotMatch(first, /"finish_reason":"(stop|length|tool_calls)"/);
+    // Kairo carries on in the same turn: the broken model is skipped.
+    const second = await post({ model: 'OPUS', stream: true, gateway_turn_id: turn, messages: [{ role: 'user', content: 'Lint it.' }, { role: 'assistant', content: 'I will run the li' }, { role: 'user', content: 'Continue.' }] });
+    assert.match(second, /nt with npm\./);
+    assert.deepEqual(calls, ['particle-1:free', 'backup-model']);
+    // A provider that ends with [DONE] but never sends a finish_reason finished properly: not a failure.
+    const done = await post({ model: 'OPUS', stream: true, gateway_turn_id: '77777777-7777-4777-8777-777777777777', messages: [{ role: 'user', content: 'Done only.' }] });
+    assert.match(done, /All of it\./);
+    assert.deepEqual(calls, ['particle-1:free', 'backup-model', 'particle-1:free']);
+    const log = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'error-log.json'), 'utf8'));
+    assert.equal(log.filter((e) => e.kind === 'stream_error').length, 1, 'only the real cut-off is logged');
+    const entries = Array.isArray(log) ? log : (log.entries || log.errors || []);
+    const hit = entries.find((e) => e.kind === 'stream_error');
+    assert.ok(hit, 'the cut-off stream is in the error log');
+    assert.equal(hit.model, 'particle-1:free');
+    assert.match(hit.error, /without a finish reason/);
+  } finally {
+    if (server) await new Promise((r) => server.close(r));
+    globalThis.fetch = originalFetch;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
