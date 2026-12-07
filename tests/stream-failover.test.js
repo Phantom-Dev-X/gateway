@@ -204,3 +204,26 @@ test('a stream that ends without a finish reason is treated as cut off: logged, 
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('the per-turn call limit is 250 by default, counted per stage for staged plans, and reset when the turn completes', async () => {
+  await withGateway(async ({ executeGroupChat, completeTurnState, MAX_TURN_MODEL_REQUESTS, behaviour }) => {
+    behaviour.particle = 'ok';
+    assert.equal(MAX_TURN_MODEL_REQUESTS, 250);
+    const turnId = '88888888-8888-4888-8888-888888888888';
+    const payload = { messages: [{ role: 'user', content: 'x' }], stream: false };
+    for (let i = 0; i < 250; i++) {
+      const r = await executeGroupChat({ requestedModel: 'OPUS', stream: false, turnId, payload });
+      assert.notEqual(r.turnLimitExceeded, true, `call ${i + 1} allowed`);
+    }
+    const over = await executeGroupChat({ requestedModel: 'OPUS', stream: false, turnId, payload });
+    assert.equal(over.turnLimitExceeded, true);
+    assert.match(over.summaryMessage, /250-request safety limit/);
+    // A stage of a staged plan has its own count within the same turn.
+    const stage = await executeGroupChat({ requestedModel: 'OPUS', stream: false, turnId, payload, stagePlan: true, options: { stageNumber: 2 } });
+    assert.notEqual(stage.turnLimitExceeded, true);
+    // Kairo completes the turn (end of request, or after hitting the limit): Continue starts fresh.
+    completeTurnState(turnId);
+    const fresh = await executeGroupChat({ requestedModel: 'OPUS', stream: false, turnId, payload });
+    assert.notEqual(fresh.turnLimitExceeded, true);
+  });
+});

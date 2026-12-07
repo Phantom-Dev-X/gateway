@@ -18,7 +18,7 @@ const vscode = { workspace: { isTrusted: true, get workspaceFolders() { return [
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) { if (request === 'vscode') return vscode; return originalLoad.call(this, request, parent, isMain); };
 const client = load('src/gateway/client.ts', 'kairo-interrupt-client-bundle');
-const { AgentLoop, IncompleteStreamError } = load('src/agent/loop.ts', 'kairo-interrupt-loop-bundle');
+const { AgentLoop, IncompleteStreamError, GatewayChatError } = load('src/agent/loop.ts', 'kairo-interrupt-loop-bundle');
 
 const enc = new TextEncoder();
 const sse = (events) => new Response(new ReadableStream({ start(c) { for (const e of events) c.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`)); c.close(); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -88,4 +88,21 @@ test('agent: an interrupted reply with no text is simply asked again; after 3 in
   const end = events.filter((e) => e.type === 'chatEnd').at(-1);
   assert.match(String(end.error), /stopped before it finished/);
   assert.equal(end.resumable, true);
+});
+
+test('the gateway call limit shows a plain message with Continue and resets the count', async () => {
+  const completed = [];
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-limit-'));
+  const events = [];
+  const gateway = {
+    url: 'http://localhost:4000',
+    async completeTurn(id) { completed.push(id); },
+    async chatStream() { throw new GatewayChatError('Gateway error 503: This turn reached the 250-request safety limit. Start a new turn or reduce the number of tool rounds.', false); },
+  };
+  const agent = new AgentLoop({ gateway, post: (m) => events.push(m), getMode: () => 'build', getRootName: () => 'workspace', getPermissions: () => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true }) });
+  await agent.send('Fix all warnings', [], 'SONNET', { turnId: 'T9' });
+  const end = events.filter((e) => e.type === 'chatEnd').at(-1);
+  assert.match(end.error, /limit of 250 AI calls[\s\S]*Nothing is lost[\s\S]*Continue/);
+  assert.equal(end.resumable, true);
+  assert.ok(completed.includes('T9'), 'the gateway count is reset');
 });

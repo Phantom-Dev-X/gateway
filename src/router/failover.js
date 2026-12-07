@@ -21,7 +21,15 @@ const CIRCUIT_MAX_ENTRIES = 1000;
 const circuitBreakers = new Map();
 const TURN_STATE_TTL_MS = 30 * 60 * 1000;
 const MAX_TURN_STATES = 1000;
-const MAX_TURN_MODEL_REQUESTS = 100;
+/**
+ * Model calls allowed per turn (per stage for staged plans): a guard against a stuck agent loop
+ * using up quotas. Big multi-file jobs need a few hundred tool rounds; Kairo's Continue starts a
+ * new count. Override with GATEWAY_MAX_TURN_REQUESTS.
+ */
+export const MAX_TURN_MODEL_REQUESTS = (() => {
+  const n = Number(process.env.GATEWAY_MAX_TURN_REQUESTS);
+  return Number.isFinite(n) && n >= 10 ? Math.floor(n) : 250;
+})();
 const turnStates = new Map();
 
 function circuitOpen(key, now = Date.now()) {
@@ -81,7 +89,8 @@ function getTurnState(turnId) {
       unavailableModels: new Set(),
       contextLimitedModels: new Set(),
       lastSuccessfulModel: null,
-      modelRequestCount: 0,
+      /** Model calls so far, per scope: 'chat', or 'stage:<n>' for each stage of a staged plan. */
+      requestCounts: new Map(),
       lastTouched: now
     };
     turnStates.set(id, state);
@@ -291,7 +300,9 @@ export function buildStagePlanCandidates(group, groups) {
 export async function executeGroupChat({ requestedModel, payload, stream = false, stagePlan = false, turnId, options = {} }) {
   const group = resolveModelGroup(requestedModel);
   const turnState = getTurnState(turnId);
-  if (turnState && turnState.modelRequestCount >= MAX_TURN_MODEL_REQUESTS) {
+  const countScope = stagePlan ? `stage:${options.stageNumber ?? ''}` : 'chat';
+  const used = turnState?.requestCounts.get(countScope) || 0;
+  if (turnState && used >= MAX_TURN_MODEL_REQUESTS) {
     return {
       ok: false,
       group,
@@ -300,7 +311,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       turnLimitExceeded: true
     };
   }
-  if (turnState) turnState.modelRequestCount++;
+  if (turnState) turnState.requestCounts.set(countScope, used + 1);
 
   const groups = getGroups();
   const configuredCandidates = stagePlan

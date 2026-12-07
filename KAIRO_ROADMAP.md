@@ -270,6 +270,11 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.22 — "100-request safety limit" no longer cuts big jobs short
+- **What it was:** the gateway allows a fixed number of AI calls per request (every file read, edit or command is one), so a stuck loop can't use up your quotas. It was 100, too low for jobs like fixing warnings across 14 files, and a staged plan shared those 100 across all its stages.
+- **Now 250 per request, and per stage** for staged plans. Change it with `GATEWAY_MAX_TURN_REQUESTS` in the gateway's environment (minimum 10).
+- **Plain message instead of "Gateway error 503":** "Kairo paused: this request reached the gateway's limit of 250 AI calls… Nothing is lost. Press Continue to keep going." Continue (and a stage retry) starts a fresh count.
+
 ## 0.16.21 — Build mode edits straight away; plans are a setting
 - **New setting "Plan first in Build mode"** (Settings → Workspace access, `kairo.build.planFirst`), **off by default**. Off: Build researches and edits straight away, with no plan card. On: the old flow (research → plan → approve → edit). Plan mode is unchanged for plans you discuss and finalize.
 - **File approvals without a plan:** with "Auto-approve file edits" off, Kairo asks once per file per request ("File edit", Allow / Deny); more edits to an allowed file don't ask again. Denied: it continues without that file. With auto-approve on it just edits. (Before, edits were only ever approved through a plan.)

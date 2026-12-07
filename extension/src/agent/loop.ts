@@ -1290,6 +1290,13 @@ export class AgentLoop {
       } else {
         rateLimited = e instanceof GatewayChatError && e.rateLimited;
         error = e?.message ? String(e.message) : String(e);
+        if (/request safety limit/i.test(error)) {
+          // The gateway's per-request cap on model calls (a guard against a stuck loop). Nothing is
+          // lost; reset the count so Continue / a stage retry starts fresh.
+          const cap = error.match(/(\d+)-request safety limit/)?.[1];
+          error = `Kairo paused: this request reached the gateway's limit of ${cap || "allowed"} AI calls (a safety stop so a stuck task can't run forever). Nothing is lost. Press Continue to keep going from where it stopped.`;
+          void this.gateway.completeTurn?.(turnId);
+        }
       }
     } finally {
       if (opts?.completeTurn !== false) {
