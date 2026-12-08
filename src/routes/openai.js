@@ -52,7 +52,7 @@ router.post('/chat/completions', async (req, res) => {
   if (hasImageParts(providerBody.messages)) providerBody.messages = (await describeImageParts(providerBody.messages)).messages;
   const captureId = newCaptureId();
   let savedPayload;
-  try { savedPayload = applySmartTokenSaver(providerBody, { ...(stagePlan ? { modeOverride: 'build' } : {}), preservePrompt }); }
+  try { savedPayload = applySmartTokenSaver(providerBody, { ...(stagePlan ? { modeOverride: 'build', stagePlan: true } : {}), preservePrompt }); }
   catch (err) {
     saveCapture(captureId, { endpoint: '/v1/chat/completions', requestedModel, status: 400, summary: err.message, incoming: body });
     return res.status(400).json({ error: { message: err.message, type: 'invalid_request_error' } });

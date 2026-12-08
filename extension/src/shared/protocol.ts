@@ -73,6 +73,8 @@ export interface Permissions {
   autoTerminal: boolean;
   /** Risky commands (rm -rf, force push, curl | sh …) always ask, even with auto-approve on. */
   confirmDestructive: boolean;
+  /** Build mode: the project's checks (build, type check, lint, tests) run without a card. On by default. */
+  autoChecks?: boolean;
 }
 
 export type PermissionKey = keyof Permissions;
@@ -87,7 +89,7 @@ export function clampTextSize(v: unknown, fallback = 100): number {
   return Number.isFinite(n) ? Math.min(TEXT_SIZE_MAX, Math.max(TEXT_SIZE_MIN, n)) : fallback;
 }
 
-export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, planFirst: false };
+export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, planFirst: false, autoChecks: true };
 
 /* ------------------------------------------------------------------ */
 /* Plans                                                               */

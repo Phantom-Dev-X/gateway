@@ -20,6 +20,11 @@ function estimateTokens(obj) {
   return Math.ceil(serialized.length / 4);
 }
 
+/** Gateway notes for clients without their own mode handling (Claude Desktop, Claude Code). */
+export const ASK_RULE = '- Understand first. If something important is missing (which project or folder, which file, what exactly should happen, which of several options), ask the user a short question before searching or changing anything; use your ask-the-user tool if you have one (e.g. AskUserQuestion). A quick targeted look is fine (e.g. a folder named after what the user said); scanning the whole disk or guessing is not.';
+export const SEARCH_RULE = '- Search smart: start inside the project folder with the names the user gave. Keep node_modules, .git, dist, build, out, .next and coverage out of file searches and globs (search a path inside the project, use patterns or ignore options that skip them) unless the task really is about a dependency or build output.';
+export const CHECK_RULE = '- Final check before you say it is done: after changing code, run the project\'s existing checks without asking (see its package.json scripts or equivalent: build, type check, lint, tests). If one fails, fix the cause and run it again; keep going until everything passes. Never weaken or delete tests to make them pass. Ask the user before writing NEW tests. Stop only when you are truly stuck (the same error after several different fixes), and then say exactly what still fails.';
+
 function isDeferredTool(toolName = '') {
   if (toolName.startsWith('mcp__plugins__') || toolName.startsWith('mcp__skills__')) {
     return 'always_strip';
@@ -315,6 +320,9 @@ export function applySmartTokenSaver(payload, options = {}) {
   // injected mode notes that reference tools the client doesn't have make models
   // pick the wrong tool and send invalid arguments.
   const preservePrompt = options.preservePrompt === true;
+  // Clients with their own long agent prompt and tool guide (Claude Desktop / Claude Code): keep all
+  // of it. Cutting it removed how to search, when to ask and how to check the work.
+  const keepClientPrompt = preservePrompt || options.keepClientPrompt === true;
 
   // 1. On-Demand Tool Filtering + Plan/Build Mode Enforcement
   const deferredNames = [];
@@ -351,7 +359,7 @@ export function applySmartTokenSaver(payload, options = {}) {
 
     if (filteredTools.length > 0) {
       out.tools = filteredTools.map((t) => {
-        if (!t?.function) return t;
+        if (!t?.function || keepClientPrompt) return t;
         const desc = typeof t.function.description === 'string' && t.function.description.length > 160
           ? `${t.function.description.slice(0, 160)}...`
           : t.function.description;
@@ -372,11 +380,13 @@ export function applySmartTokenSaver(payload, options = {}) {
 
   // Inject compact Mode instruction + 1-line deferred tool catalog
   const hasSetMode = Array.isArray(payload.tools) && payload.tools.some((t) => (t?.function?.name || t?.name || '').endsWith('set_mode'));
-  const modeNote = activeMode === 'teach'
+  const modeNote = options.stagePlan && activeMode === 'build'
+    ? `[BUILD MODE ACTIVE: Execute the approved plan step-by-step.\n${CHECK_RULE}]`
+    : activeMode === 'teach'
     ? '[TEACH MODE ACTIVE: The user wants to understand. Read the relevant code first, then teach: the big idea in plain words, define each new term, use their real code (path:line), explain both sides of any before/after, trace what happens step by step, answer the likely next question, and end with one short check question. For "how do we implement it", walk through the current code, each change and why, without editing anything. Do NOT edit files or run commands that change anything.]'
     : activeMode === 'plan'
-    ? '[PLAN MODE ACTIVE: Present a clear step-by-step plan and ask clarifying questions. Do NOT edit files or run commands until the user types /build.]'
-    : `[BUILD MODE ACTIVE: Execute the approved plan step-by-step.${hasSetMode ? ' Once ALL steps are completely finished and verified, call set_mode("plan") to return to Plan Mode before any new task.' : ''}]`;
+    ? `[PLAN MODE ACTIVE: Present a clear step-by-step plan and ask clarifying questions. Do NOT edit files or run commands until the user types /build.\n${ASK_RULE}\n${SEARCH_RULE}]`
+    : `[BUILD MODE ACTIVE: how to work\n${ASK_RULE}\n${SEARCH_RULE}\n- Do what was asked. If a tool or command is blocked or denied, tell the user plainly what was blocked and why, and ask how to go on; do not quietly hand over something different from what they asked for.\n${CHECK_RULE}\n- Report: what you did, what you ran and its result, and anything the user must do. Never claim you ran or checked something you did not.${hasSetMode ? '\n- Once ALL steps are completely finished and verified, call set_mode("plan") to return to Plan Mode before any new task.' : ''}]`;
   const catalogNote = deferredNames.length > 0
     ? `\n[Other available tools loaded on demand when mentioned: ${deferredNames.join(', ')}]`
     : '';
@@ -395,7 +405,7 @@ export function applySmartTokenSaver(payload, options = {}) {
   }
 
   // 2. Follow-up system prompt boilerplate compaction (after turn 2)
-  if (!preservePrompt && Array.isArray(out.messages) && out.messages.length > 4) {
+  if (!keepClientPrompt && Array.isArray(out.messages) && out.messages.length > 4) {
     out.messages = out.messages.map((m) => {
       if (m?.role === 'system' && typeof m.content === 'string' && m.content.length > 2200) {
         return {

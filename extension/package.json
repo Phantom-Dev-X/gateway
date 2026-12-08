@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.24",
+  "version": "0.16.25",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -138,6 +138,12 @@
           "default": false,
           "scope": "application",
           "description": "Run terminal commands without a Run once / Reject card. WARNING: commands can execute arbitrary code, delete files and access the network. Plan mode stays read-only."
+        },
+        "kairo.autoApprove.checks": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Build mode: run the project's checks (build, type check, lint, existing tests, e.g. npm run build, npx tsc, npm test) without a Run once / Reject card, so Kairo can test its work and fix what fails. Note: npm run build / npm test run the scripts in the project's package.json. Other commands still ask unless terminal auto-approve is on."
         },
         "kairo.confirmDestructive": {
           "type": "boolean",

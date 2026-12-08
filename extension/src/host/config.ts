@@ -10,6 +10,7 @@ export const PERMISSION_SETTINGS: Record<PermissionKey, string> = {
   autoReads: "autoApprove.reads",
   autoEdits: "autoApprove.edits",
   autoTerminal: "autoApprove.terminal",
+  autoChecks: "autoApprove.checks",
   confirmDestructive: "confirmDestructive",
   planFirst: "build.planFirst",
 };

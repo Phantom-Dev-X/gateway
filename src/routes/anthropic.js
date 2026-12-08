@@ -4,6 +4,7 @@ import { executeGroupChat, markStreamFailure } from '../router/failover.js';
 import { formatModelTag } from '../router/tagger.js';
 import { writeDebugLog } from '../utils/debugLog.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
+import { sideCallKind, sideCallGroup, sideCallPreview, SIDE_CALL_MIN_TOKENS } from '../utils/sideCalls.js';
 import { describeImageParts, hasImageParts } from '../utils/imageParts.js';
 import { recordUsage, estimateTokensFromText } from '../utils/usageLedger.js';
 
@@ -210,12 +211,18 @@ router.post('/messages/count_tokens', (_req, res) => {
 
 router.post('/messages', async (req, res) => {
   const body = req.body || {};
-  const requestedModel = body.model || 'SONNET';
+  // Claude's background calls (Auto mode safety check, titles) pass through untouched and unlabelled;
+  // the safety check also goes to a fast group, with room for models that think first.
+  const sideCall = sideCallKind(body);
+  const safetyCheck = sideCall === 'safety-check';
+  const requestedModel = safetyCheck ? sideCallGroup() : (body.model || 'SONNET');
   const stream = Boolean(body.stream);
   const turnId = body.metadata?.gateway_turn_id || req.get('x-gateway-turn-id');
-  const requestedMaxTokens = typeof body.max_tokens === 'number' && body.max_tokens > 0
+  const askedMaxTokens = typeof body.max_tokens === 'number' && body.max_tokens > 0
     ? body.max_tokens
     : 16000;
+  const requestedMaxTokens = safetyCheck ? Math.max(askedMaxTokens, SIDE_CALL_MIN_TOKENS) : askedMaxTokens;
+  if (sideCall) console.log('[ANTHROPIC side call]', { kind: sideCall, model: body.model, routedTo: requestedModel, maxTokens: body.max_tokens, tools: Array.isArray(body.tools) ? body.tools.length : 0, instructions: sideCallPreview(body) });
 
   let convertedMessages;
   try { convertedMessages = convertAnthropicMessages(body.messages, body.system); }
@@ -243,7 +250,7 @@ router.post('/messages', async (req, res) => {
   }
 
   let savedPayload;
-  try { savedPayload = applySmartTokenSaver(openAIPayload); }
+  try { savedPayload = sideCall ? openAIPayload : applySmartTokenSaver(openAIPayload, { keepClientPrompt: true }); }
   catch (err) { return res.status(400).json({ type: 'error', error: { type: 'invalid_request_error', message: err.message } }); }
   const estimatedInputTokens = Math.ceil(JSON.stringify(savedPayload).length / 4);
 
@@ -314,7 +321,7 @@ router.post('/messages', async (req, res) => {
     const u = result.data?.usage;
     if (u && (u.prompt_tokens || u.completion_tokens)) recordUsage({ ...usageBase, prompt: u.prompt_tokens, completion: u.completion_tokens });
     else recordUsage({ ...usageBase, prompt: estimateTokensFromText(JSON.stringify(savedPayload.messages || [])), completion: estimateTokensFromText(JSON.stringify(result.data?.choices || [])), estimated: true });
-    return res.json(openAIToAnthropicResponse(result.data, requestedModel));
+    return res.json(openAIToAnthropicResponse(result.data, safetyCheck ? (body.model || requestedModel) : requestedModel));
   }
 
   // Stream OpenAI SSE -> Anthropic SSE
@@ -331,7 +338,7 @@ router.post('/messages', async (req, res) => {
       type: 'message',
       role: 'assistant',
       content: [],
-      model: requestedModel,
+      model: safetyCheck ? (body.model || requestedModel) : requestedModel,
       stop_reason: null,
       stop_sequence: null,
       usage: { input_tokens: 0, output_tokens: 0 }
@@ -384,7 +391,7 @@ router.post('/messages', async (req, res) => {
           content_block: { type: 'text', text: '' }
         });
       }
-      const textChunk = !tagSent ? `${tag}${delta.content}` : delta.content;
+      const textChunk = !tagSent && !sideCall ? `${tag}${delta.content}` : delta.content;
       tagSent = true;
       sendAnthropicEvent(res, 'content_block_delta', {
         type: 'content_block_delta',

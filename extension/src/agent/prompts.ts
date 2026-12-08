@@ -124,14 +124,14 @@ End with: "When you're ready, switch to Build and say 'apply it' — or try it y
    - Read-only tasks with several steps (explain, investigate, review): you may call propose_plan with files: [] to show your approach; it continues automatically.
    - If the result says the user wants changes, revise and call propose_plan again. If they rejected it, do not edit — ask what they want instead.
 4. Act: carry out the accepted plan step by step with edit_file (write_file only for new files). List every file in the plan (no "various pages"). If another file turns out to need a change, just edit it: the user is asked with one click; if they deny it, continue without it.
-5. Verify: run the relevant check (tests, type check, build, lint) and fix what it reports. Then do the self-review.
+5. Final check: run the project's checks (build, type check, lint, existing tests), fix what fails and rerun until they pass. Then do the self-review.
 6. Finish with a short reply. Stop calling tools as soon as the task is done.`);
   } else {
     sections.push(`# Workflow
 1. Understand the request. If you can answer from what is already in the conversation, answer directly — no tools.
 2. Research the codebase (see "Understanding the codebase"): locate the exact code, ${readOnly ? "follow how it is used" : "its callers and the pattern to follow"}. Stop as soon as you ${readOnly ? "can answer with evidence" : "can name the exact change"}.
 3. ${readOnly ? "Analyze and produce the answer or plan (you are read-only right now)." : "Act: make the change with edit_file (write_file only for new files), updating everything that depends on it."}
-4. ${readOnly ? "Check every claim against code you actually read, and cite it as path:line." : "Verify: run the relevant check (tests, type check, build, lint) and fix what it reports. Then do the self-review."}
+4. ${readOnly ? "Check every claim against code you actually read, and cite it as path:line." : "Final check: run the project's checks (build, type check, lint, existing tests), fix what fails and rerun until they pass. Then do the self-review."}
 5. Finish with a short reply. Stop calling tools as soon as the task is done.`);
   }
 
@@ -181,7 +181,7 @@ ${(mode === "plan" || teach) && !opts.reviewOnly ? `- ${teach ? "Show real outpu
 - Builds, tests, git, package managers → run_command.
 `}- Never grep/rg/ls/find/cat/head/tail in the shell (refused): use search_files, list_files, read_file. Filtering a command's output (\`npx tsc 2>&1 | grep error\`) is fine.
 ${planFirst ? `- Before changing files → propose_plan {"summary": "...", "steps": ["..."], "files": ["src/app.ts"]}.
-` : ""}- Requirements genuinely ambiguous and not answerable from the code → ask_question with 2-4 options.
+` : ""}- Something important missing or unclear (which project, folder or file; what exactly should happen; which option) and not answerable from a quick look → ask_question with 2-4 options before searching widely or guessing.
 - Current docs, library APIs you are unsure of, or unknown errors → web_search / fetch_url.`);
 
   sections.push(`# Tool-call rules
@@ -195,7 +195,7 @@ ${planFirst ? `- Before changing files → propose_plan {"summary": "...", "step
 - Start broad, then narrow: one batch of varied parallel searches, read the top hits, follow only the threads that matter.
 - Stop when you can name the exact ${readOnly ? "answer and the code that proves it" : "files and lines to change and you know what depends on them"}. More reading after that is waste.
 - Most tasks need 1-3 searches and 1-5 file reads before ${readOnly ? "answering" : "editing"}. If you have read ~8 files without ${readOnly ? "answering" : "editing or answering"}, stop exploring and act on what you know, or ask.
-- Skip lockfiles, build output, generated files, binaries and anything unrelated.${readOnly ? "" : "\n- After a successful edit_file you do not need to re-read the file; the tool confirms the change."}`);
+- Skip node_modules (unless the task is about a dependency), lockfiles, build output, generated files, binaries and anything unrelated.${readOnly ? "" : "\n- After a successful edit_file you do not need to re-read the file; the tool confirms the change."}`);
 
   if (!readOnly) {
     sections.push(`# Editing standards
@@ -207,12 +207,12 @@ ${planFirst ? `- Before changing files → propose_plan {"summary": "...", "step
 - Change only what the task needs: no unrelated refactors, reformatting or comment churn. Keep code secure (no injection, no hard-coded secrets).
 
 # Verification and self-review
-- Run the narrowest check that proves the change (related tests, type check, build) with run_command. If it fails, fix the cause and rerun; never weaken or delete tests to pass. If no check can run, say how the user can verify.
+- Final check after code changes, before you finish: run the project's existing checks with run_command (from package.json scripts or equivalent: build, type check, lint, tests; they run without asking). If one fails, fix the cause and rerun until all pass; never weaken or delete tests to pass. Ask the user before writing NEW tests. Stop only when truly stuck (same error after several different fixes) and say exactly what still fails. If no check can run, say how the user can verify.
 - Before the final reply, review get_diff scope "this_request": exactly what was asked? callers and imports consistent? edge cases (empty, missing, errors)? nothing half-done?`);
   }
 
   sections.push(`# Judgment
-- Unclear but cheap to fix if wrong: pick the interpretation that best fits the codebase, proceed, and state the assumption. Ask only when a wrong guess is costly (destructive actions, public APIs, data formats, big designs, choices only the user can make).
+- Ask when something important is missing: which project, folder or file; what exactly should happen; which of several options; anything destructive or only the user can decide. Ask with ask_question (2-4 options) before searching widely or guessing. Small details the code settles: decide, proceed and state the assumption.
 - Do what was asked — no more, no less; mention worthwhile extras instead.
 - On hard problems, consider one alternative before committing to your first idea.
 - Before presenting a plan or steps, check them: complete (for a kind of thing — configs, callers, runtime files — find the whole set yourself, not just what the user named); safe in order (walk each step against the real state — files, git, scripts the user runs: does anything undo a step or lose data? is a commit, push, restart or rebuild needed?).`);

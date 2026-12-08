@@ -157,7 +157,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   fn(
     "ask_question",
-    "Pause and ask the user a clarifying question; returns their answer. Use only when a requirement is genuinely ambiguous and the code cannot tell you — not for things you can find out yourself. Provide 2-4 short options when possible.",
+    "Pause and ask the user a clarifying question; returns their answer. Use it when something important is missing or unclear (which project, folder or file; what exactly should happen; which option) — before searching widely or guessing. Not for small details a quick look at the code answers. Provide 2-4 short options when possible.",
     {
       question: { type: "string", description: "One clear question." },
       options: { type: "array", items: { type: "string" }, description: "Optional suggested answers." },

@@ -16,6 +16,7 @@ const SECTIONS: { label: string; rows: Row[] }[] = [
   ] },
   { label: "Terminal access", rows: [
     { key: "autoTerminal", title: "Auto-approve terminal commands", desc: "Run commands without a one-time approval", icon: ICON.terminal },
+    { key: "autoChecks", title: "Run checks without asking", desc: "Build mode: build, type check, lint and existing tests (npm run build, npx tsc, npm test…) run straight away so Kairo can test and fix its work", icon: ICON.terminal },
   ] },
   { label: "Safety controls", rows: [
     { key: "confirmDestructive", title: "Always confirm destructive actions", desc: "Keep a confirmation for deletes, resets and high-impact commands", icon: ICON.shield },

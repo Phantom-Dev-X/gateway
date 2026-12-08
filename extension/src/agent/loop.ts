@@ -8,7 +8,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { parsePlan, parseReceipt, parseDraft } from "./plan";
-import { gateTool, READ_TOOLS } from "./permissions";
+import { gateTool, isCheckCommand, READ_TOOLS } from "./permissions";
 const execFileAsync = promisify(execFile);
 import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gateway/client";
 export { GatewayChatError, IncompleteStreamError } from "../gateway/client";
@@ -153,6 +153,15 @@ function planCommandCheck(rawArgs: string): PlanCommandCheck {
 
 const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan", "run_command"]);
 const FILE_WRITE_TOOLS = ["edit_file", "write_file", "save_image"];
+/** Edits to these files need no build / test run afterwards. */
+const NOT_CODE = /\.(md|mdx|markdown|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|bmp|pdf|log|csv)$|(^|\/)(LICENSE|CHANGELOG|\.gitignore|\.gitattributes)$/i;
+
+/** Hidden reminder when a Build reply ends without checking its code changes (sent at most twice per request). */
+export function finalCheckPrompt(state: "needed" | "failed"): string {
+  return state === "failed"
+    ? "[Kairo: final check] The last check failed. Fix the cause and run it again until it passes (never weaken or delete tests to make them pass). If you are truly stuck after several different fixes, stop and tell the user exactly what still fails and what you tried."
+    : "[Kairo: final check] You changed code but have not run a check since your last edit. Run the project's existing checks now with run_command (see the package.json scripts or equivalent: build, type check, lint, tests; they run without asking), fix anything that fails and run them again until they pass. Do not write new tests without asking the user. If no check applies to this project, or you already ran one under another name, say so in one line and finish.";
+}
 
 export type { PlanProposal } from "../shared/protocol";
 
@@ -738,6 +747,9 @@ export class AgentLoop {
     this.resumeAllowedFiles = null;
     /** The post-task plan check runs once per request. */
     let selfChecked = false;
+    // Final check: code edited since the last check (build / type check / lint / tests) → remind before finishing.
+    let checkState: "none" | "needed" | "failed" | "passed" | "declined" = "none";
+    let checkReminders = 0;
     let autoContinues = 0;
     const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
     const planGate = (rawArgs: string): string | null => {
@@ -1044,6 +1056,15 @@ export class AgentLoop {
               continue;
             }
           }
+          // Final check: the reply ends but the code changed since the last check, or the last check failed.
+          if (mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet && !signal.aborted && (checkState === "needed" || checkState === "failed") && checkReminders < 2) {
+            checkReminders++;
+            const note: ChatMessage = { role: "user", content: finalCheckPrompt(checkState) };
+            messages.push(note);
+            this.history.push(note);
+            this.post({ type: "assistantDone" });
+            continue;
+          }
           break;
         }
 
@@ -1273,8 +1294,12 @@ export class AgentLoop {
           }
           if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code"].includes(tc.name)) reads++;
           if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
-            try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); } }
+            try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && !NOT_CODE.test(args.path)) checkState = "needed"; } }
             catch { failed = true; }
+          }
+          if (tc.name === "run_command" && checkState !== "none") {
+            const cmd = (() => { try { return String(JSON.parse(tc.arguments || "{}").command ?? ""); } catch { return ""; } })();
+            if (isCheckCommand(cmd)) checkState = userRejected || userSteered ? "declined" : toolOk ? "passed" : "failed";
           }
           // A card-tool that was blocked before its card appeared (plan mode, untrusted workspace…)
           // still reports as a failed work-log row, so the user sees why nothing happened.
