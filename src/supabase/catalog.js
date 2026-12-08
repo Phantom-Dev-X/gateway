@@ -3,7 +3,7 @@
 import { lit } from './sql.js';
 
 /** Schemas Supabase manages itself; hidden unless asked for by name. */
-export const INTERNAL_SCHEMAS = ['auth', 'storage', 'realtime', '_realtime', 'extensions', 'graphql', 'graphql_public', 'vault', 'pgsodium', 'pgsodium_masks', 'supabase_functions', 'supabase_migrations', 'net', 'cron', 'pgbouncer', '_analytics', 'information_schema', 'pgmq', 'topology', 'tiger', 'tiger_data'];
+export const INTERNAL_SCHEMAS = ['auth', 'storage', 'realtime', '_realtime', 'extensions', 'graphql', 'graphql_public', 'vault', 'pgsodium', 'pgsodium_masks', 'supabase_functions', 'supabase_migrations', 'net', 'cron', 'pgbouncer', '_analytics', 'information_schema', 'pgmq', 'topology', 'tiger', 'tiger_data', 'kairo', 'kairo_trash'];
 
 /** SQL condition on a namespace alias: the requested schemas, or every user schema. */
 function schemaFilter(alias, schemas) {

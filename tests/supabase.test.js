@@ -155,6 +155,8 @@ test('callTool runs SQL read-only for reads, migrations for schema, storage with
         if (/^select pg_terminate/.test(b.query)) return jsonRes([{ ok: true }], 201);
         if (b.query.startsWith('select json_build_object')) return jsonRes([{ overview: { tables: [{ name: 'orders' }] } }], 201);
         if (b.read_only) return jsonRes([{ id: 1 }, { id: 2 }], 201);
+        // Changes run with their backup: the last statement returns what was changed.
+        if (b.query.includes('delete from kairo.undo_log')) return jsonRes([{ kairo: { log: /insert into public.orders/.test(b.query) ? [{ seq: 1, kind: 'insert', tbl: 'public.orders', old: null, new: '{"id":9}', info: null }] : [{ seq: 1, kind: 'migration', info: { version: '20261204000000' } }], after: null } }], 201);
         return jsonRes([{ id: 9 }], 201);
       }
       if (url.pathname === `/v1/projects/${ref}/database/migrations` && method === 'POST') return jsonRes({}, 200);
@@ -181,10 +183,15 @@ test('callTool runs SQL read-only for reads, migrations for schema, storage with
 
   const ex = await run('supabase_execute', { sql: 'insert into public.orders default values returning id', summary: 'x' });
   assert.match(ex, /"id": 9/);
-  assert.equal(JSON.parse(sb.calls.at(-1).body).read_only, undefined);
+  assert.match(ex, /public\.orders: 1 inserted \(1 row backed up\)/);
+  const exBody = JSON.parse(sb.calls.at(-1).body);
+  assert.equal(exBody.read_only, undefined);
+  assert.match(exBody.query, /create trigger zz_kairo_capture/);
 
   assert.match(await run('supabase_migration', { name: 'Add Orders Status!', sql: 'alter table public.orders add column status text;', summary: 'x' }), /add_orders_status/);
-  assert.equal(JSON.parse(sb.calls.at(-1).body).name, 'add_orders_status');
+  const migBody = JSON.parse(sb.calls.at(-1).body).query;
+  assert.match(migBody, /insert into supabase_migrations\.schema_migrations\(version, name, statements\) values \(v, 'add_orders_status'/);
+  assert.match(migBody, /alter table public\.orders add column status text;/);
 
   assert.match(await run('supabase_storage', { action: 'upload', bucket: 'avatars', path: 'me too/a.png', content_base64: Buffer.from('PNG').toString('base64'), content_type: 'image/png' }), /Uploaded 3 bytes/);
   const up = sb.calls.at(-1);

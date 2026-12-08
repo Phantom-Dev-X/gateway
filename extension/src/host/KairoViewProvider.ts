@@ -90,6 +90,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       getContextNotes: () => this.contextNotes(),
       getSupabase: () => this.supabase.choice(),
       setSupabaseAutoAllow: (on) => this.supabase.setAutoAllow(on),
+      saveSupabaseChange: (change) => this.supabase.saveChange(change),
       changesDuringTurn: async () => {
         const turn = this.openTurn;
         if (!turn?.cpBefore || !this.history) return [];

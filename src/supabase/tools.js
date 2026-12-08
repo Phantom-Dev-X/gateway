@@ -5,6 +5,7 @@ import { mgmt, runSql, storage, projectUrl, SupabaseError } from './api.js';
 import { overviewSql, describeRelationSql, describeFunctionSql, listSql, LIST_KINDS, activitySql, cronInstalledSql } from './catalog.js';
 import { getConnection } from './store.js';
 import { sqlKind, sqlRisks, lit, ident, qualified, splitName } from './sql.js';
+import { trackedChangeSql, buildRecord, describeRecord, sampleRows, recordId, migrationName as trackedName } from './track.js';
 
 export const GROUPS = {
   database: 'see tables, columns, relations, functions, triggers, policies; read data (SQL); run any SQL change (insert/update/delete, dummy data)',
@@ -26,7 +27,7 @@ const json = (v) => JSON.stringify(v, null, 1);
 /** First value of the first row of a catalog query. */
 const scalar = (rows) => (Array.isArray(rows) && rows[0] ? Object.values(rows[0])[0] : null);
 
-const SECRET_KEY = /(secret|password|passwd|_key|token|private)$/i;
+const SECRET_KEY = /(secret|password|passwd|pass|_key|token|private)$/i;
 function maskSecrets(value) {
   if (Array.isArray(value)) return value.map(maskSecrets);
   if (value && typeof value === 'object') {
@@ -47,11 +48,30 @@ const need = (args, ...keys) => {
   if (missing.length) throw new SupabaseError(`Missing ${missing.join(', ')}.`, 400);
 };
 const p = (ref) => `/v1/projects/${encodeURIComponent(ref)}`;
-const migrationName = (s) => String(s || 'kairo_change').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || 'kairo_change';
+const migrationName = trackedName;
 
-async function applyMigration(ctx, name, sql) {
-  await mgmt(ctx.connection, 'POST', `${p(ctx.ref)}/database/migrations`, { query: sql, name: migrationName(name) }, ctx);
-  return `Applied migration "${migrationName(name)}".`;
+/**
+ * Run a database change with its backup (see track.js): one transaction that also records what it
+ * changed, so Kairo can undo it. history: record it in Supabase's migration history.
+ */
+export async function runTracked(ctx, { sql, tool, title, history = null, extra = '', showRows = false }) {
+  const t = trackedChangeSql(sql, { history });
+  const rows = await runSql(ctx.connection, ctx.ref, t.sql, { fetchImpl: ctx.fetchImpl, timeoutMs: 170000 });
+  const record = buildRecord({ result: Array.isArray(rows) ? rows[0] : rows, tool, title, sql, project: ctx.ref, analysis: t.analysis, historyName: history?.name });
+  return { output: changeOutput(record, { extra, showRows }), record };
+}
+
+export function changeOutput(record, { extra = '', showRows = false } = {}) {
+  const lines = describeRecord(record);
+  const out = [extra || (lines.length ? 'Done.' : 'Done. Nothing changed: no rows or schema objects were affected.')];
+  if (lines.length) out.push(lines.map((l) => `- ${l}`).join('\n'));
+  if (showRows && record.rows.length) {
+    const sample = sampleRows(record, 20);
+    out.push(`Changed rows${record.rows.length > sample.length ? ` (first ${sample.length} of ${record.rows.length})` : ''}:\n${json(sample)}`);
+  }
+  if (record.notes.length) out.push(`Not covered by the backup:\n${record.notes.map((n) => `- ${n}`).join('\n')}`);
+  if (record.undoable) out.push('Kairo saved a backup: the user can undo this from the Supabase changes list.');
+  return cap(out.join('\n'));
 }
 
 /* ---------------- RLS policies ---------------- */
@@ -100,6 +120,36 @@ const SETTINGS = {
   ssl: { path: '/ssl-enforcement', update: 'PUT', about: 'require SSL for database connections' },
   project: { path: '', about: 'project details (name, region, status, database version)' }
 };
+/** Areas whose update takes the same shape as get, so the old values can be put back. */
+export const UNDO_AREAS = ['auth', 'api', 'database', 'pooler', 'storage', 'realtime'];
+
+/** Backup of a settings change: the old values of the changed fields (never secret values). */
+export function settingsRecord({ project, area, changes, before, undoOf }) {
+  const old = {}; const kept = {}; const notes = [];
+  for (const [k, v] of Object.entries(changes || {})) {
+    if (SECRET_KEY.test(k)) { notes.push(`${k}: secret values are never kept in backups, so an undo leaves it as it is now.`); continue; }
+    if (!before || !(k in before)) { notes.push(`${k}: its old value was not reported by Supabase, so an undo leaves it as it is now.`); continue; }
+    old[k] = before[k]; kept[k] = v;
+  }
+  return {
+    v: 1, id: recordId(), at: new Date().toISOString(), project, tool: 'supabase_settings', title: `${undoOf ? 'Undo: ' : ''}Settings: ${area}`,
+    ...(undoOf ? { undoOf } : {}),
+    settings: { area, old, changes: kept }, rows: [], columns: [], trash: [], ddl: [], notes, undoable: Object.keys(old).length > 0
+  };
+}
+
+/** Put back the old values of a settings change. Returns the record of this undo (itself undoable). */
+export async function undoSettings(ctx, rec) {
+  const area = SETTINGS[rec.settings?.area];
+  if (!area || !UNDO_AREAS.includes(rec.settings.area)) throw new SupabaseError('These settings cannot be undone.', 400);
+  const old = rec.settings.old || {};
+  if (!Object.keys(old).length) throw new SupabaseError('This change kept no old values to put back.', 400);
+  let before = null;
+  try { before = await mgmt(ctx.connection, 'GET', `${p(ctx.ref)}${area.path}`, undefined, ctx); } catch { before = null; }
+  await mgmt(ctx.connection, area.update, `${p(ctx.ref)}${area.updatePath || area.path}`, old, ctx);
+  const record = settingsRecord({ project: ctx.ref, area: rec.settings.area, changes: old, before, undoOf: rec.id });
+  return { output: `Put back the old ${rec.settings.area} settings: ${Object.keys(old).join(', ')}.`, record };
+}
 
 /* ---------------- storage ---------------- */
 
@@ -216,20 +266,27 @@ export const TOOLS = [
   },
   {
     name: 'supabase_execute', group: 'database',
-    description: 'Run SQL that changes data: insert (e.g. dummy data), update, delete, or a one-off statement. The user sees the SQL and approves it (unless they auto-allow). Add RETURNING to see what changed. For schema changes (tables, functions, triggers, views, policies) prefer supabase_migration so they are tracked.',
-    parameters: { sql: str('The SQL to run.'), summary: str('One plain sentence for the user: what this does and why.') }, required: ['sql', 'summary'],
-    change: () => true, alwaysChanges: true, risks: (a) => sqlRisks(a.sql),
+    description: 'Run SQL that changes data: insert (e.g. dummy data), update, delete, or a one-off statement. The user sees the SQL and approves it (unless they auto-allow). Kairo backs up every row it changes so the user can undo it; the result lists the changed rows (no need for RETURNING; to read data use supabase_query). Do not add BEGIN/COMMIT: it already runs as one transaction. Up to 20000 changed rows per call. DROP TABLE moves the table to Kairo\'s trash (undoable). For schema changes prefer supabase_migration. untracked: true only for statements that cannot run in a transaction (VACUUM, CREATE INDEX CONCURRENTLY); those are not backed up.',
+    parameters: { sql: str('The SQL to run.'), summary: str('One plain sentence for the user: what this does and why.'), untracked: { type: 'boolean', description: 'Only for VACUUM / … CONCURRENTLY statements: run without a transaction or backup.' } }, required: ['sql', 'summary'],
+    change: () => true, alwaysChanges: true, undoable: (a) => !a.untracked,
+    risks: (a) => [...sqlRisks(a.sql), ...(a.untracked ? ['runs without Kairo\'s backup: it cannot be undone'] : [])],
     preview: (a) => ({ title: a.summary || 'Run SQL', detail: a.sql }),
-    run: async (ctx, a) => rowsOutput(await runSql(ctx.connection, ctx.ref, a.sql, { fetchImpl: ctx.fetchImpl }), 'Done')
+    run: async (ctx, a) => {
+      if (a.untracked) {
+        if (!/^\s*(vacuum|reindex|create\s+(unique\s+)?index\s+concurrently|drop\s+index\s+concurrently|refresh\s+materialized\s+view\s+concurrently|analyze|cluster)\b/i.test(a.sql)) throw new SupabaseError('untracked is only for VACUUM, ANALYZE, CLUSTER, REINDEX and … CONCURRENTLY statements (one per call). Run other SQL normally so Kairo can back it up.', 400);
+        return rowsOutput(await runSql(ctx.connection, ctx.ref, a.sql, { fetchImpl: ctx.fetchImpl, timeoutMs: 170000 }), 'Done (not backed up)');
+      }
+      return runTracked(ctx, { sql: a.sql, tool: 'supabase_execute', title: a.summary, history: { name: migrationName(a.summary), always: false }, showRows: true });
+    }
   },
   {
     name: 'supabase_migration', group: 'schema',
-    description: 'Change the schema as a tracked migration: create/alter/drop tables and columns, functions/RPCs (create or replace function …), triggers, views, indexes, enums, grants, policies. Read the current definition first (supabase_describe). Several statements in one migration are fine. The user approves the SQL.',
+    description: 'Change the schema as a tracked migration: create/alter/drop tables and columns, functions/RPCs (create or replace function …), triggers, views, indexes, enums, grants, policies. Read the current definition first (supabase_describe). Several statements in one migration are fine (no BEGIN/COMMIT). The user approves the SQL. Kairo records it in the project\'s migration history and the workspace\'s supabase/migrations folder, and saves the old definitions (and the values of dropped columns) so it can be undone; DROP TABLE moves the table to Kairo\'s trash.',
     parameters: { name: str('Short snake_case name, e.g. "add_orders_status".'), sql: str('The migration SQL.'), summary: str('One plain sentence for the user.') },
     required: ['name', 'sql', 'summary'],
-    change: () => true, alwaysChanges: true, risks: (a) => sqlRisks(a.sql),
+    change: () => true, alwaysChanges: true, undoable: () => true, risks: (a) => sqlRisks(a.sql),
     preview: (a) => ({ title: a.summary || `Migration ${migrationName(a.name)}`, detail: `-- migration: ${migrationName(a.name)}\n${a.sql}` }),
-    run: (ctx, a) => applyMigration(ctx, a.name, a.sql)
+    run: (ctx, a) => runTracked(ctx, { sql: a.sql, tool: 'supabase_migration', title: a.summary || a.name, history: { name: migrationName(a.name), always: true }, extra: `Applied migration "${migrationName(a.name)}".` })
   },
   {
     name: 'supabase_migrations', group: 'schema',
@@ -252,20 +309,26 @@ export const TOOLS = [
       new_name: str('update: rename the policy.')
     },
     required: ['action', 'table'],
-    change: () => true, alwaysChanges: true, risks: (a) => sqlRisks(policySql(a)),
+    change: () => true, alwaysChanges: true, undoable: () => true, risks: (a) => sqlRisks(policySql(a)),
     preview: (a) => ({ title: `Row level security: ${String(a.action).replace('_', ' ')} on ${a.table}${a.name ? ` (${a.name})` : ''}`, detail: policySql(a) }),
-    run: (ctx, a) => applyMigration(ctx, `policy_${a.action}_${a.table}_${a.name || ''}`, policySql(a))
+    run: (ctx, a) => {
+      const name = migrationName(`policy_${a.action}_${a.table}_${a.name || ''}`);
+      return runTracked(ctx, { sql: policySql(a), tool: 'supabase_policy', title: `Row level security: ${String(a.action).replace('_', ' ')} on ${a.table}${a.name ? ` (${a.name})` : ''}`, history: { name, always: true }, extra: `Applied migration "${name}".` });
+    }
   },
   {
     name: 'supabase_extension', group: 'schema',
     description: 'Enable or disable a Postgres extension (see supabase_list what=extensions). Enabled into the extensions schema by default.',
     parameters: { action: { type: 'string', enum: ['enable', 'disable'] }, name: str('Extension name, e.g. "pg_trgm", "vector", "pg_cron".'), schema: str('Schema to install into (default extensions).') },
     required: ['action', 'name'],
-    change: () => true, alwaysChanges: true,
+    change: () => true, alwaysChanges: true, undoable: () => true,
     risks: (a) => (a.action === 'disable' ? [`removes the ${a.name} extension (and what depends on it)`] : []),
     sqlFor: (a) => (a.action === 'disable' ? `drop extension if exists ${ident(a.name)};` : `create extension if not exists ${ident(a.name)} with schema ${ident(a.schema || 'extensions')};`),
     preview(a) { return { title: `${a.action === 'disable' ? 'Disable' : 'Enable'} extension ${a.name}`, detail: this.sqlFor(a) }; },
-    run(ctx, a) { return applyMigration(ctx, `${a.action}_extension_${a.name}`, this.sqlFor(a)); }
+    run(ctx, a) {
+      const name = migrationName(`${a.action}_extension_${a.name}`);
+      return runTracked(ctx, { sql: this.sqlFor(a), tool: 'supabase_extension', title: `${a.action === 'disable' ? 'Disable' : 'Enable'} extension ${a.name}`, history: { name, always: true }, extra: `Applied migration "${name}".` });
+    }
   },
   {
     name: 'supabase_types', group: 'schema',
@@ -363,6 +426,7 @@ export const TOOLS = [
     parameters: { action: { type: 'string', enum: ['get', 'update'] }, area: { type: 'string', enum: Object.keys(SETTINGS) }, changes: { type: 'object', description: 'update: only the fields to change, with the names returned by get.' } },
     required: ['action', 'area'],
     change: (a) => a.action === 'update',
+    undoable: (a) => UNDO_AREAS.includes(a.area),
     risks: (a) => (a.action === 'update' && ['network', 'ssl', 'auth'].includes(a.area) ? [`changes ${a.area} settings (can lock out users or connections if wrong)`] : []),
     preview: (a) => ({ title: `Settings: update ${a.area}`, detail: json(maskSecrets(a.changes || {})) }),
     run: async (ctx, a) => {
@@ -371,8 +435,16 @@ export const TOOLS = [
       if (a.action === 'get') return cap(json(maskSecrets(await mgmt(ctx.connection, 'GET', `${p(ctx.ref)}${area.path}`, undefined, ctx))));
       if (!area.update) throw new SupabaseError(`The ${a.area} area cannot be changed here; use supabase_api.`, 400);
       need(a, 'changes');
+      if (typeof a.changes !== 'object' || Array.isArray(a.changes)) throw new SupabaseError('changes must be an object of the fields to change.', 400);
+      let before = null;
+      if (UNDO_AREAS.includes(a.area)) {
+        try { before = await mgmt(ctx.connection, 'GET', `${p(ctx.ref)}${area.path}`, undefined, ctx); } catch { before = null; }
+      }
       const r = await mgmt(ctx.connection, area.update, `${p(ctx.ref)}${area.updatePath || area.path}`, a.changes, ctx);
-      return `Updated ${a.area} settings.${r ? `\n${cap(json(maskSecrets(r)))}` : ''}`;
+      const output = `Updated ${a.area} settings.${r ? `\n${cap(json(maskSecrets(r)))}` : ''}`;
+      if (!UNDO_AREAS.includes(a.area)) return output;
+      const record = settingsRecord({ project: ctx.ref, area: a.area, changes: a.changes, before });
+      return { output: record.undoable ? `${output}\nKairo saved the old values: the user can undo this from the Supabase changes list.` : output, record };
     }
   },
   {
@@ -461,20 +533,31 @@ export function describeCall(name, args = {}) {
   const change = tool.change ? !!tool.change(args) : false;
   if (!change) return { change: false, risks: [] };
   const preview = tool.preview ? tool.preview(args) : { title: name, detail: json(args) };
-  return { change: true, risks: tool.risks ? tool.risks(args) : [], title: preview.title, detail: preview.detail };
+  return { change: true, undoable: tool.undoable ? !!tool.undoable(args) : false, risks: tool.risks ? tool.risks(args) : [], title: preview.title, detail: preview.detail };
 }
 
 export function validRef(ref) { return /^[a-z0-9]{6,40}$/.test(String(ref || '')); }
 
 /** Run a tool against one project. Returns plain text for the model. */
-export async function callTool({ connection, project, tool: name, args = {}, fetchImpl = fetch }) {
+export async function callTool(opts) { return (await runTool(opts)).output; }
+
+/** Run a tool: { output (text for the model), record (the backup of a change, when one was made) }. */
+export async function runTool({ connection, project, tool: name, args = {}, fetchImpl = fetch }) {
   const tool = BY_NAME.get(name);
   if (!tool) throw new SupabaseError(`Unknown Supabase tool "${name}".`, 400);
   if (connection && !getConnection(connection)) throw new SupabaseError('This workspace\'s Supabase sign-in no longer exists. Connect again in Kairo Settings → Supabase.', 400);
   if (!connection) throw new SupabaseError('No Supabase connection chosen for this workspace. Connect one in Kairo Settings → Supabase.', 400);
   if (!validRef(project)) throw new SupabaseError('No Supabase project chosen for this workspace. Pick one in Kairo Settings → Supabase.', 400);
   describeCall(name, args);
-  return tool.run({ connection, ref: project, fetchImpl }, args);
+  const r = await tool.run({ connection, ref: project, fetchImpl }, args);
+  return typeof r === 'string' ? { output: r } : { output: r.output, ...(r.record ? { record: r.record } : {}) };
+}
+
+/** Check the connection and project before running anything. */
+export function checkTarget(connection, project) {
+  if (!connection) throw new SupabaseError('No Supabase connection chosen for this workspace. Connect one in Kairo Settings → Supabase.', 400);
+  if (!getConnection(connection)) throw new SupabaseError('This workspace\'s Supabase sign-in no longer exists. Connect again in Kairo Settings → Supabase.', 400);
+  if (!validRef(project)) throw new SupabaseError('No Supabase project chosen for this workspace. Pick one in Kairo Settings → Supabase.', 400);
 }
 
 export { sqlKind };

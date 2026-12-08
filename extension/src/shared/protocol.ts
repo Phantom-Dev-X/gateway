@@ -219,7 +219,23 @@ export interface LastUsage { prompt: number; completion: number; total: number; 
 export type ApprovalKind = "read" | "edit" | "fetch" | "file" | "planFile" | "supabase";
 
 /** What a Supabase change will do, shown on its approval card. */
-export interface SupabaseApproval { title: string; detail: string; risks: string[]; project: string }
+export interface SupabaseApproval { title: string; detail: string; risks: string[]; project: string; /** Kairo backs it up first, so it can be undone. */ undoable?: boolean }
+
+/** A change's signed backup from the gateway, saved in the workspace (.kairo/db-backups). */
+export interface SupabaseChange { record: any; sig: string; lines?: string[] }
+/** One entry of Settings → Supabase → Changes. */
+export interface SupabaseChangeView {
+  id: string; at: string; title: string; tool: string;
+  /** Plain summary: rows backed up, objects added/removed/changed, migration recorded. */
+  lines: string[]; notes: string[]; undoable: boolean;
+  /** Set when this change was undone (the id of the undo). */
+  undoneBy?: string;
+  /** Set when this entry is itself an undo. */
+  undoOf?: string;
+  migrationFile?: string;
+}
+/** The open "Undo this change?" box. */
+export interface SupabaseUndoView { id: string; title: string; steps: string[]; conflicts: string[]; notes: string[]; busy?: "preview" | "undo"; error?: string; canForce?: boolean }
 
 /** Supabase section of Settings: the sign-ins kept by the gateway and this workspace's choice. */
 export interface SupabaseConnectionView { id: string; kind: "oauth" | "token"; label: string; needsSignIn?: boolean }
@@ -235,6 +251,9 @@ export interface SupabaseStateView {
   /** "login" while a browser sign-in is open, "test"/"projects"/"token" while working. */
   busy?: "login" | "test" | "projects" | "token";
   message?: { ok: boolean; text: string };
+  /** This project's changes made through Kairo, newest first. */
+  changes?: SupabaseChangeView[];
+  undo?: SupabaseUndoView;
 }
 
 export type ToWebview =
@@ -350,4 +369,4 @@ export type FromWebview =
   | { type: "mapAnalyze" }
   | { type: "mapExport" }
   | { type: "mapOpen" }
-  | { type: "supabase"; action: "refresh" | "login" | "cancelLogin" | "addToken" | "removeConnection" | "selectConnection" | "selectProject" | "loadProjects" | "test" | "setAutoAllow"; value?: string; label?: string; on?: boolean };
+  | { type: "supabase"; action: "refresh" | "login" | "cancelLogin" | "addToken" | "removeConnection" | "selectConnection" | "selectProject" | "loadProjects" | "test" | "setAutoAllow" | "undoPreview" | "undoConfirm" | "undoCancel" | "openBackups"; value?: string; label?: string; on?: boolean };

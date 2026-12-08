@@ -49,6 +49,11 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
       warn.innerHTML = supabase.risks.map((r) => `<div>⚠ ${esc(r.charAt(0).toUpperCase() + r.slice(1))}</div>`).join("");
       $(".interaction-desc", c).after(warn);
     }
+    const undo = el("div", `approval-undo${supabase.undoable ? "" : " no"}`);
+    undo.textContent = supabase.undoable
+      ? "↺ Kairo backs this up first: you can undo it later in Settings → Supabase → Changes."
+      : "Kairo can't undo this kind of change.";
+    $(".interaction-desc", c).after(undo);
     wire(callId, c, "Allow", supabase.risks.length ? undefined : { label: "Always allow for this project", scope: "project", title: "Changes to this project run without asking from now on (risky ones still ask while “Always confirm destructive actions” is on). Turn it off in Settings → Supabase." });
     return;
   }

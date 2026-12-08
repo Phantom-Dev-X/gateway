@@ -5,7 +5,9 @@ import express from 'express';
 import { startLogin, finishLogin, addToken } from '../supabase/auth.js';
 import { listProjects } from '../supabase/api.js';
 import { listConnections, getConnection, removeConnection } from '../supabase/store.js';
-import { toolDefinitions, describeCall, callTool } from '../supabase/tools.js';
+import { toolDefinitions, describeCall, runTool } from '../supabase/tools.js';
+import { previewUndo, runUndo } from '../supabase/undo.js';
+import { signRecord, describeRecord } from '../supabase/track.js';
 
 const router = express.Router();
 const PORT = Number(process.env.PORT) || 4000;
@@ -26,7 +28,9 @@ export function localOnly(req, res, next) {
 }
 router.use(localOnly);
 
-const fail = (res, err) => res.status(err?.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({ ok: false, error: String(err?.message || err) });
+const fail = (res, err) => res.status(err?.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({ ok: false, error: String(err?.message || err), ...(err?.conflicts ? { conflicts: err.conflicts } : {}) });
+/** A change's backup goes back signed ({ record, sig }), with plain summary lines for the changes list. */
+const withChange = (r) => ({ ok: true, output: r.output, ...(r.record ? { change: { ...signRecord(r.record), lines: describeRecord(r.record) } } : {}) });
 const redirectUri = () => `http://localhost:${PORT}/api/supabase/callback`;
 
 router.get('/status', (req, res) => res.json({ ok: true, connections: listConnections(), redirectUri: redirectUri() }));
@@ -74,7 +78,16 @@ router.post('/describe', (req, res) => {
 
 router.post('/call', async (req, res) => {
   const { connection, project, tool, args } = req.body || {};
-  try { res.json({ ok: true, output: await callTool({ connection, project, tool, args: args || {} }) }); } catch (err) { fail(res, err); }
+  try { res.json(withChange(await runTool({ connection, project, tool, args: args || {} }))); } catch (err) { fail(res, err); }
+});
+
+// Undo a change from its signed backup: preview: true only reports the steps and any conflicts.
+router.post('/undo', async (req, res) => {
+  const { connection, project, record, sig, force, preview } = req.body || {};
+  try {
+    if (preview) return res.json({ ok: true, ...(await previewUndo({ connection, project, record, sig })) });
+    res.json(withChange(await runUndo({ connection, project, record, sig, force: force === true })));
+  } catch (err) { fail(res, err); }
 });
 
 export default router;

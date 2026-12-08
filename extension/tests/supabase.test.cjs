@@ -27,7 +27,7 @@ test.before(async () => { gatewayTools = await import(path.resolve(__dirname, '.
 const PROJECT = { ref: 'abcdefghijklmnop', name: 'Shop' };
 
 /** A loop with a fake gateway whose Supabase answers come from the real gateway tool module. */
-function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', project: PROJECT, autoAllow: false }, decide = () => ({ approved: true }), permissions = {} } = {}) {
+function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', project: PROJECT, autoAllow: false }, decide = () => ({ approved: true }), permissions = {}, call, saveChange } = {}) {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-sb-'));
   sbTools._resetSupabaseToolCache();
   const events = []; const bodies = []; const sbCalls = []; const autoAllowSet = [];
@@ -40,7 +40,7 @@ function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', pro
       sbCalls.push({ method, path: p, body: body && structuredClone(body) });
       if (p === '/tools') return { ok: true, ...gatewayTools.toolDefinitions() };
       if (p === '/describe') return { ok: true, ...gatewayTools.describeCall(body.tool, body.args) };
-      if (p === '/call') return { ok: true, output: `ran ${body.tool}` };
+      if (p === '/call') return call ? call(body) : { ok: true, output: `ran ${body.tool}` };
       throw new Error(`unexpected ${p}`);
     },
     async chatStream(body) {
@@ -61,6 +61,7 @@ function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', pro
     getPermissions: () => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true, planFirst: false, ...permissions }),
     getSupabase: () => current,
     setSupabaseAutoAllow: (on) => { autoAllowSet.push(on); current = { ...current, autoAllow: on }; },
+    ...(saveChange ? { saveSupabaseChange: (c) => saveChange(c, root) } : {}),
   });
   return { agent, events, bodies, sbCalls, autoAllowSet };
 }
@@ -190,4 +191,72 @@ test('prepareSupabaseCall keeps arguments and reports bad JSON', () => {
   assert.deepEqual(prepareSupabaseCall('supabase_query', '{"sql":"select 1"}'), { name: 'supabase_query', args: { sql: 'select 1' } });
   assert.match(prepareSupabaseCall('supabase_query', '{bad').error, /not valid JSON/);
   assert.match(prepareSupabaseCall('supabase_query', '[1]').error, /JSON object/);
+});
+
+const { SupabaseChanges } = load('src/host/supabaseChanges.ts', 'kairo-supabase-changes-bundle');
+const change = (id, extra = {}) => ({
+  record: { v: 1, id, at: '2026-12-04T10:00:00.000Z', project: PROJECT.ref, tool: 'supabase_migration', title: 'Add status', undoable: true, notes: [], rows: [], ...extra },
+  sig: 'a'.repeat(64), lines: ['Table public.orders: added column status'],
+});
+
+test('changes are backed up in the workspace: backup file kept out of git, migration file, card says it can be undone', async () => {
+  const cards = [];
+  const { agent, bodies } = makeLoop([
+    [['load_tools', { names: ['supabase:schema'] }]],
+    [['supabase_migration', { name: 'add_status', sql: 'alter table public.orders add column status text;', summary: 'Add a status column' }]],
+  ], {
+    decide: (m) => { cards.push(m); return { approved: true }; },
+    call: () => ({ ok: true, output: 'Applied migration "add_status".', change: change('chg_test_1', { migration: { version: '20261204100000', name: 'add_status', sql: 'alter table public.orders add column status text;' } }) }),
+    saveChange: (c, r) => new SupabaseChanges(() => r).save(c).then((x) => (x && x.migrationFile ? `Migration file: ${x.migrationFile}` : '')),
+  });
+  const r = await agent.send('add a status column', [], 'SONNET', { turnId: 'T9' });
+  assert.equal(r.error, undefined);
+  assert.equal(cards[0].supabase.undoable, true);
+  assert.match(toolResult(bodies.at(-1), /add_status/), /Migration file: supabase\/migrations\/20261204100000_add_status\.sql/);
+  const dir = path.join(root, '.kairo/db-backups');
+  assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /^\*$/m);
+  const files = fs.readdirSync(dir).filter((f) => /chg_test_1\.json$/.test(f));
+  assert.equal(files.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, files[0]), 'utf8')).sig, 'a'.repeat(64));
+  const mig = fs.readFileSync(path.join(root, 'supabase/migrations/20261204100000_add_status.sql'), 'utf8');
+  assert.match(mig, /^-- Add status\n-- Applied by Kairo to project abcdefghijklmnop/);
+  assert.match(mig, /alter table public\.orders add column status text;\n$/);
+});
+
+test('a failed backup save does not hide that the change happened', async () => {
+  const { agent, bodies } = makeLoop([
+    [['load_tools', { names: ['supabase:database'] }]],
+    [['supabase_execute', { sql: 'delete from public.orders where id = 1', summary: 'Remove order 1' }]],
+  ], {
+    call: () => ({ ok: true, output: 'Done.', change: change('chg_test_2') }),
+    saveChange: async () => { throw new Error('disk full'); },
+  });
+  await agent.send('remove order 1', [], 'SONNET', { turnId: 'T10' });
+  const out = toolResult(bodies.at(-1), /disk full/);
+  assert.match(out, /^Done\.\n\(Kairo could not save the backup file, so this change can't be undone from Kairo: disk full\)/);
+});
+
+test('changes list: newest first per project, undo and undo-of-undo states, bad ids refused, migration files never overwritten', async () => {
+  const r = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-chg-'));
+  const store = new SupabaseChanges(() => r);
+  await store.save(change('chg_mka1_0a1b2c'));
+  await store.save({ ...change('chg_mkb2_0a1b2c'), record: { ...change('chg_mkb2_0a1b2c').record, project: 'otherprojectxx' } });
+  await store.save(change('chg_mkc3_0a1b2c', { title: 'Second', migration: { version: '20261204100001', name: 'x', sql: 'select 1;' } }));
+  fs.writeFileSync(path.join(r, 'supabase/migrations/20261204100001_x.sql'), 'mine');
+  await store.save(change('chg_mkc4_0a1b2c', { migration: { version: '20261204100001', name: 'x', sql: 'select 2;' } }));
+  assert.equal(fs.readFileSync(path.join(r, 'supabase/migrations/20261204100001_x.sql'), 'utf8'), 'mine');
+  let list = await store.list(PROJECT.ref);
+  assert.deepEqual(list.map((c) => c.id), ['chg_mkc4_0a1b2c', 'chg_mkc3_0a1b2c', 'chg_mka1_0a1b2c']);
+  assert.deepEqual(list[2].lines, ['Table public.orders: added column status']);
+  await store.save(change('chg_mku5_0a1b2c', { undoOf: 'chg_mka1_0a1b2c', title: 'Undo: Add status' }));
+  await store.markUndone('chg_mka1_0a1b2c', 'chg_mku5_0a1b2c');
+  list = await store.list(PROJECT.ref);
+  assert.equal(list.find((c) => c.id === 'chg_mka1_0a1b2c').undoneBy, 'chg_mku5_0a1b2c');
+  assert.equal(list.find((c) => c.id === 'chg_mku5_0a1b2c').undoOf, 'chg_mka1_0a1b2c');
+  await store.markUndone('chg_mku5_0a1b2c', 'chg_mkr6_0a1b2c'); // undoing the undo brings the change back
+  list = await store.list(PROJECT.ref);
+  assert.equal(list.find((c) => c.id === 'chg_mka1_0a1b2c').undoneBy, undefined);
+  assert.equal((await store.load('chg_mka1_0a1b2c')).sig, 'a'.repeat(64));
+  assert.equal(await store.load('../../etc/passwd'), null);
+  assert.equal(await store.save({ record: { id: '../evil' }, sig: 'x' }), null);
 });

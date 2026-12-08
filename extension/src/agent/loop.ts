@@ -25,7 +25,7 @@ import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseToolset, supabaseLoaderText, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 export { buildSystemPrompt } from "./prompts";
-import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, ApprovalKind, StagePlan, ToWebview, DEFAULT_PERMISSIONS, SupabaseApproval } from "../shared/protocol";
+import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, ApprovalKind, StagePlan, ToWebview, DEFAULT_PERMISSIONS, SupabaseApproval, SupabaseChange } from "../shared/protocol";
 
 
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
@@ -204,6 +204,8 @@ export interface AgentLoopDeps {
   getSupabase?: () => { connectionId: string; project: { ref: string; name: string }; autoAllow: boolean } | null;
   /** "Allow and stop asking for this project" on a Supabase approval card. */
   setSupabaseAutoAllow?: (on: boolean) => void | Promise<void>;
+  /** Save a Supabase change's backup in the workspace (for Settings → Supabase → Changes → Undo). Returns a note for the model. */
+  saveSupabaseChange?: (change: SupabaseChange) => Promise<string | void>;
 }
 
 /** Ask for this much output room; the gateway lowers it to what each model allows. */
@@ -261,6 +263,7 @@ export class AgentLoop {
   private getContextNotes: () => string;
   private getSupabase: NonNullable<AgentLoopDeps["getSupabase"]>;
   private setSupabaseAutoAllow?: AgentLoopDeps["setSupabaseAutoAllow"];
+  private saveSupabaseChange?: AgentLoopDeps["saveSupabaseChange"];
   private changesDuringTurn?: () => Promise<RecordedChange[]>;
   /** Accepted plan files of a request that failed or was stopped, so Continue can keep editing them. */
   private resumePlanFiles: string[] | null = null;
@@ -299,6 +302,7 @@ export class AgentLoop {
     this.changesDuringTurn = deps.changesDuringTurn;
     this.getSupabase = deps.getSupabase ?? (() => null);
     this.setSupabaseAutoAllow = deps.setSupabaseAutoAllow;
+    this.saveSupabaseChange = deps.saveSupabaseChange;
   }
 
   /** Messages in the model conversation (after normalizeHistory this matches the saved chat). */
@@ -1440,7 +1444,7 @@ export class AgentLoop {
     try { args = JSON.parse(rawArgs || "{}"); } catch { return { ok: false, output: `${name}: the arguments are not valid JSON.` }; }
     const expanded = expandSupabaseFiles(name, args, resolveWorkspacePath);
     if (expanded.error) return { ok: false, output: `${name}: ${expanded.error}` };
-    let plan: { change: boolean; risks?: string[]; title?: string; detail?: string };
+    let plan: { change: boolean; risks?: string[]; title?: string; detail?: string; undoable?: boolean };
     try { plan = await this.gateway.supabase("POST", "/describe", { tool: name, args: expanded.args }, { signal }); }
     catch (err: any) { return { ok: false, output: `${name}: ${err?.message || err}` }; }
     if (plan.change) {
@@ -1450,14 +1454,20 @@ export class AgentLoop {
       const risks = Array.isArray(plan.risks) ? plan.risks.map(String) : [];
       const mustAsk = !choice.autoAllow || (risks.length > 0 && this.getPermissions().confirmDestructive);
       if (mustAsk) {
-        const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail: String(plan.detail || ""), risks, project: choice.project.name });
+        const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail: String(plan.detail || ""), risks, project: choice.project.name, undoable: plan.undoable === true });
         if (signal.aborted) return { ok: false, rejected: true, output: "The user stopped the agent before deciding on this Supabase change. Nothing was changed." };
         if (!approved) return { ok: false, rejected: true, output: "The user did not allow this Supabase change. Nothing was changed. Ask what they would like instead, or continue without it." };
       }
     }
     try {
-      const r = await this.gateway.supabase<{ output: string }>("POST", "/call", { connection: choice.connectionId, project: choice.project.ref, tool: name, args: expanded.args }, { signal, timeoutMs: 200000 });
-      return { ok: true, output: String(r.output ?? "") || "Done." };
+      const r = await this.gateway.supabase<{ output: string; change?: SupabaseChange }>("POST", "/call", { connection: choice.connectionId, project: choice.project.ref, tool: name, args: expanded.args }, { signal, timeoutMs: 200000 });
+      let output = String(r.output ?? "") || "Done.";
+      if (r.change && this.saveSupabaseChange) {
+        // The change already happened: a failed save only loses the undo, so say so and carry on.
+        try { const note = await this.saveSupabaseChange(r.change); if (note) output += `\n${note}`; }
+        catch (err: any) { output += `\n(Kairo could not save the backup file, so this change can't be undone from Kairo: ${err?.message || err})`; }
+      }
+      return { ok: true, output };
     } catch (err: any) {
       const sql = ["supabase_execute", "supabase_migration", "supabase_policy", "supabase_extension"].includes(name);
       return { ok: false, output: `${name} failed: ${err?.message || err}${sql ? " (Supabase runs the SQL as one transaction, so nothing from it was saved unless it ran its own COMMIT; fix the SQL and try again)" : ""}` };

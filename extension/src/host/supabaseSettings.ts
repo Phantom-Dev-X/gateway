@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import type { GatewayClient } from "../gateway/client";
-import type { SupabaseConnectionView, SupabaseProjectView, SupabaseStateView, ToWebview } from "../shared/protocol";
+import type { SupabaseChange, SupabaseChangeView, SupabaseConnectionView, SupabaseProjectView, SupabaseStateView, SupabaseUndoView, ToWebview } from "../shared/protocol";
+import { SupabaseChanges, BACKUP_DIR } from "./supabaseChanges";
 
 /** Saved per workspace (VS Code workspace storage): which sign-in and project this workspace uses. */
 interface Saved { connectionId?: string; project?: { ref: string; name: string }; autoAllow?: Record<string, boolean> }
@@ -23,12 +24,18 @@ export class SupabaseSettings {
   private busy?: SupabaseStateView["busy"];
   private message?: { ok: boolean; text: string };
   private loginTimer?: ReturnType<typeof setInterval>;
+  private changes?: SupabaseChangeView[];
+  private undo?: SupabaseUndoView;
+  readonly store: SupabaseChanges;
 
   constructor(
     private readonly gateway: GatewayClient,
     private readonly memento: vscode.Memento,
-    private readonly post: (m: ToWebview) => void
-  ) {}
+    private readonly post: (m: ToWebview) => void,
+    root: () => string | undefined = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+  ) {
+    this.store = new SupabaseChanges(root);
+  }
 
   private get saved(): Saved { return this.memento.get<Saved>(KEY) || {}; }
   private async save(next: Saved) { await this.memento.update(KEY, next); }
@@ -58,7 +65,61 @@ export class SupabaseSettings {
       autoAllow: !!(s.project?.ref && s.autoAllow?.[s.project.ref]),
       busy: this.busy,
       message: this.message,
+      ...(this.changes ? { changes: this.changes } : {}),
+      ...(this.undo ? { undo: this.undo } : {}),
     };
+  }
+
+  /** Save a change's backup (called by the agent after every change). Returns a note for the model. */
+  async saveChange(change: SupabaseChange): Promise<string> {
+    const saved = await this.store.save(change);
+    await this.loadChanges();
+    this.emit();
+    if (!saved) return "";
+    return saved.migrationFile ? `Migration file: ${saved.migrationFile}` : "";
+  }
+
+  private async loadChanges() {
+    const ref = this.saved.project?.ref;
+    try { this.changes = ref ? await this.store.list(ref) : undefined; } catch { this.changes = undefined; }
+  }
+
+  /** Show what undoing a change would do, and anything changed since. */
+  private async undoPreview(id: string) {
+    const c = this.choice();
+    const saved = await this.store.load(id);
+    if (!c || !saved) { this.say(false, saved ? "Pick this workspace's project first." : "That backup file is missing from .kairo/db-backups."); return; }
+    this.undo = { id, title: saved.title, steps: [], conflicts: [], notes: [], busy: "preview" };
+    this.emit();
+    try {
+      const r = await this.gateway.supabase<{ steps: { label: string }[]; conflicts: string[]; notes: string[] }>("POST", "/undo", { preview: true, connection: c.connectionId, project: c.project.ref, record: saved.record, sig: saved.sig }, { timeoutMs: 120000 });
+      this.undo = { id, title: saved.title, steps: (r.steps || []).map((x) => String(x.label)), conflicts: (r.conflicts || []).map(String), notes: (r.notes || []).map(String) };
+    } catch (err: any) {
+      this.undo = { id, title: saved.title, steps: [], conflicts: [], notes: [], error: String(err?.message || err) };
+    }
+  }
+
+  /** Undo a change. force: overwrite later edits ("Undo anyway"). */
+  private async undoConfirm(id: string, force: boolean) {
+    const c = this.choice();
+    const saved = await this.store.load(id);
+    if (!c || !saved) { this.undo = undefined; this.say(false, "That backup file is missing from .kairo/db-backups."); return; }
+    const box = this.undo?.id === id ? this.undo : { id, title: saved.title, steps: [], conflicts: [], notes: [] };
+    this.undo = { ...box, busy: "undo", error: undefined };
+    this.emit();
+    try {
+      const r = await this.gateway.supabase<{ output: string; change?: SupabaseChange }>("POST", "/undo", { connection: c.connectionId, project: c.project.ref, record: saved.record, sig: saved.sig, force }, { timeoutMs: 200000 });
+      if (r.change) {
+        await this.store.save(r.change);
+        await this.store.markUndone(id, String(r.change.record?.id || "undo"));
+      }
+      this.undo = undefined;
+      this.say(true, `Undone: ${saved.title}.`);
+      await this.loadChanges();
+    } catch (err: any) {
+      const text = String(err?.message || err);
+      this.undo = { ...box, busy: undefined, error: text, canForce: /Undo anyway/.test(text) };
+    }
   }
 
   private emit() { this.post({ type: "supabaseState", state: this.view() }); }
@@ -85,7 +146,7 @@ export class SupabaseSettings {
   async handle(msg: { action: string; value?: string; label?: string; on?: boolean }) {
     this.message = undefined;
     switch (msg.action) {
-      case "refresh": await this.refresh(); if (this.saved.connectionId && !this.projects) await this.loadProjects(true); break;
+      case "refresh": await this.loadChanges(); await this.refresh(); if (this.saved.connectionId && !this.projects) await this.loadProjects(true); break;
       case "login": await this.login(); break;
       case "cancelLogin": this.stopLogin(); this.say(true, "Sign-in cancelled."); this.emit(); break;
       case "addToken": await this.addToken(String(msg.value || ""), msg.label); break;
@@ -95,6 +156,14 @@ export class SupabaseSettings {
       case "selectProject": await this.selectProject(String(msg.value || "")); break;
       case "test": await this.test(); break;
       case "setAutoAllow": await this.setAutoAllow(msg.on === true); break;
+      case "undoPreview": await this.undoPreview(String(msg.value || "")); this.emit(); break;
+      case "undoConfirm": await this.undoConfirm(String(msg.value || ""), msg.on === true); this.emit(); break;
+      case "undoCancel": this.undo = undefined; this.emit(); break;
+      case "openBackups": {
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+        if (root) await vscode.commands.executeCommand("revealInExplorer", vscode.Uri.joinPath(root, BACKUP_DIR));
+        break;
+      }
     }
   }
 
@@ -204,6 +273,8 @@ export class SupabaseSettings {
     const s = this.saved;
     const p = this.projects?.find((x) => x.ref === ref);
     await this.save({ ...s, project: p ? { ref: p.ref, name: p.name } : undefined });
+    this.undo = undefined;
+    await this.loadChanges();
     if (p) await this.test(); else this.emit();
   }
 

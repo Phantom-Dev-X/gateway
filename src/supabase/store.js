@@ -64,3 +64,12 @@ export function publicConnection(c) {
 }
 
 export function listConnections() { return readStore().connections.map(publicConnection); }
+
+/** Key that signs Kairo's change backups, so an undo only ever runs a backup this gateway made. */
+export function signingKey() {
+  const data = readStore();
+  if (typeof data.signingKey === 'string' && data.signingKey.length >= 32) return data.signingKey;
+  data.signingKey = crypto.randomBytes(32).toString('hex');
+  writeStore(data);
+  return data.signingKey;
+}

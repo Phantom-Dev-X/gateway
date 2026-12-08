@@ -114,6 +114,7 @@ function initSupabaseControls() {
       input.value = "";
       act("addToken", { value: token, label: $<HTMLInputElement>("#sbTokenLabel").value.trim() || undefined });
     } else if (a === "remove") act("removeConnection", { value: sb.connectionId });
+    else if (a === "undoPreview" || a === "undoConfirm") act(a, { value: b.dataset.id, on: b.dataset.force === "1" });
     else if (a === "autoAllow") act("setAutoAllow", { on: !sb.autoAllow });
     else act(a);
   });
@@ -126,6 +127,47 @@ function initSupabaseControls() {
     if ((e.target as HTMLElement).id === "sbToken" && (e as KeyboardEvent).key === "Enter") { e.preventDefault(); $<HTMLButtonElement>('[data-sb="saveToken"]').click(); }
   });
   renderSupabase(sb);
+}
+
+function when(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const today = new Date().toDateString() === d.toDateString();
+  return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+/** Settings → Supabase → Changes: every change Kairo made to this project, each with Undo. */
+function changesHtml(state: SupabaseStateView): string {
+  const list = state.changes || [];
+  const titleOf = (id?: string) => list.find((c) => c.id === id)?.title;
+  const head = `<div class="settingrow sb-row sb-changes-head"><div class="settingicon">${ICON.database}</div><div class="settingcopy"><strong>Changes (this project)</strong>` +
+    `<small>Every change Kairo made here, newest first. Kairo backs up rows before it changes or deletes them, keeps dropped tables in a trash schema (kairo_trash) and saves old definitions, so each one can be undone. Backups live in ${esc(".kairo/db-backups")} (not committed); schema changes are also written to supabase/migrations.</small>` +
+    `${list.length ? `<div class="sb-line"><button class="btn small" data-sb="openBackups">Show backups folder</button></div>` : ""}</div></div>`;
+  if (!list.length) return head + `<div class="settingrow sb-empty"><small>No changes yet.</small></div>`;
+  const items = list.map((c) => {
+    const u = state.undo?.id === c.id ? state.undo : undefined;
+    const lines = c.lines.slice(0, 4).map((l) => `<li>${esc(l)}</li>`).join("") + (c.lines.length > 4 ? `<li class="more">+${c.lines.length - 4} more</li>` : "");
+    const status = c.undoneBy ? `<span class="sb-tag done">Undone</span>` : c.undoOf ? `<span class="sb-tag">Undo of “${esc(titleOf(c.undoOf) || "an earlier change")}”</span>` : "";
+    const button = c.undoneBy || !c.undoable ? (!c.undoable && !c.undoneBy ? `<span class="sb-tag muted" title="Nothing in this change can be undone">No undo</span>` : "")
+      : `<button class="btn small" data-sb="undoPreview" data-id="${esc(c.id)}"${state.undo?.busy ? " disabled" : ""}>Undo</button>`;
+    let box = "";
+    if (u) {
+      if (u.busy === "preview") box = `<div class="sb-undo"><small>Checking what undo would do…</small></div>`;
+      else {
+        const steps = u.steps.length ? `<ol>${u.steps.slice(0, 12).map((s) => `<li>${esc(s)}</li>`).join("")}${u.steps.length > 12 ? `<li class="more">+${u.steps.length - 12} more steps</li>` : ""}</ol>` : "";
+        const conflicts = u.conflicts.length ? `<div class="sb-undo-warn">⚠ Changed since: ${u.conflicts.map(esc).join("; ")}. Undoing overwrites those later changes.</div>` : "";
+        const notes = u.notes.length ? `<div class="sb-undo-note">${u.notes.map((n) => `<div>• ${esc(n)}</div>`).join("")}</div>` : "";
+        const err = u.error ? `<div class="sb-msg bad">${esc(u.error)}</div>` : "";
+        const force = u.conflicts.length > 0 || !!u.canForce;
+        const go = u.busy === "undo" ? `<button class="btn small" disabled>Undoing…</button>`
+          : u.error && !u.canForce && !u.steps.length ? "" : `<button class="btn ${force ? "danger" : "primary"} small" data-sb="undoConfirm" data-id="${esc(c.id)}" data-force="${force ? "1" : "0"}">${force ? "Undo anyway" : "Undo now"}</button>`;
+        box = `<div class="sb-undo"><strong>Undo “${esc(u.title)}”?</strong>${steps}${conflicts}${notes}${err}<div class="sb-line">${go}<button class="btn small" data-sb="undoCancel"${u.busy === "undo" ? " disabled" : ""}>Cancel</button></div></div>`;
+      }
+    }
+    return `<div class="sb-change${c.undoneBy ? " undone" : ""}"><div class="sb-change-top"><div class="sb-change-title"><strong>${esc(c.title)}</strong><small>${esc(when(c.at))}${c.migrationFile ? ` · ${esc(c.migrationFile)}` : ""}</small></div>${status}${button}</div>` +
+      (lines ? `<ul class="sb-change-lines">${lines}</ul>` : "") + box + `</div>`;
+  }).join("");
+  return head + `<div class="settingrow sb-changes">${items}</div>`;
 }
 
 export function renderSupabase(state: SupabaseStateView) {
@@ -174,6 +216,7 @@ export function renderSupabase(state: SupabaseStateView) {
     }
   }
   if (msg) html += `<div class="settingrow sb-msgrow">${msg}</div>`;
+  if (conn && state.project?.ref) html += changesHtml(state);
   box.innerHTML = html;
   const t = document.getElementById("sbToken") as HTMLInputElement | null;
   if (t && typed) t.value = typed;
