@@ -36,6 +36,24 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "recall_history": return { label: a.id ? "Reading an earlier request" : "Searching earlier conversation", detail: short(a.query || a.id) };
     case "read_output": return { label: String(a.id || "").startsWith("out_") ? "Reading more of a command's output" : "Looking at an earlier result again", detail: short(a.find ? `"${a.find}"` : a.lines ? `lines ${a.lines}` : a.block ? `block at line ${a.block}` : "") };
     case "load_tools": return { label: "Loading tools", detail: short(Array.isArray(a.names) ? a.names.join(", ") : "") };
+    case "supabase_overview": return { label: "Mapping the Supabase database", detail: "" };
+    case "supabase_describe": return { label: `Looking at ${short(a.name, 50) || "a table"} in Supabase`, detail: "" };
+    case "supabase_list": return { label: `Listing Supabase ${String(a.what || "objects").replace(/_/g, " ")}`, detail: "" };
+    case "supabase_query": return { label: "Reading Supabase data", detail: short(a.sql, 80) };
+    case "supabase_execute": return { label: "Changing Supabase data", detail: short(a.summary || a.sql, 80) };
+    case "supabase_migration": return { label: "Supabase migration", detail: short(a.summary || a.name, 80) };
+    case "supabase_migrations": return { label: "Listing Supabase migrations", detail: "" };
+    case "supabase_policy": return { label: `Row level security: ${String(a.action || "").replace(/_/g, " ")}`, detail: short([a.table, a.name].filter(Boolean).join(" · "), 80) };
+    case "supabase_extension": return { label: `${a.action === "disable" ? "Disabling" : "Enabling"} a Postgres extension`, detail: short(a.name) };
+    case "supabase_types": return { label: "Generating Supabase TypeScript types", detail: "" };
+    case "supabase_storage": return { label: `Supabase storage: ${String(a.action || "").replace(/_/g, " ")}`, detail: short([a.bucket, a.path || a.file].filter(Boolean).join("/"), 80) };
+    case "supabase_edge_function": return { label: `Edge Function: ${a.action || ""}`, detail: short(a.slug) };
+    case "supabase_secrets": return { label: `Edge Function secrets: ${a.action || ""}`, detail: "" };
+    case "supabase_settings": return { label: `Supabase ${a.area || ""} settings: ${a.action || ""}`, detail: "" };
+    case "supabase_api": return { label: "Supabase Management API", detail: short(`${a.method || ""} ${a.path || ""}`, 80) };
+    case "supabase_logs": return { label: `Reading Supabase ${a.service || ""} logs`, detail: short(a.search) };
+    case "supabase_advisors": return { label: `Supabase ${a.type || ""} advisors`, detail: "" };
+    case "supabase_activity": return { label: `Supabase database ${a.action || "activity"}`, detail: a.pid ? `process ${a.pid}` : "" };
     default: return { label: name.replace(/_/g, " "), detail: path };
   }
 }

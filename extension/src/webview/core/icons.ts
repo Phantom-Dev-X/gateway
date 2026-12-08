@@ -16,6 +16,7 @@ export const ICON = {
   overview: svg('<path d="M4 5h16v14H4zM8 9h8M8 13h6"/>'),
   draft: svg('<path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/>'),
   star: svg('<path d="m12 3 2 6 6 3-6 2-2 7-2-7-6-2 6-3 2-6Z"/>'),
+  database: svg('<ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v6.5c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V5.5"/><path d="M4.5 12v6.5c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V12"/>'),
   shield: svg('<path d="M12 3 4 6v5c0 5 3.5 8 8 10 4.5-2 8-5 8-10V6l-8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/>'),
   file: svg('<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5"/>', 'fill="none" stroke="currentColor" stroke-width="1.7"'),
   layers: svg('<path d="m3 7 9-4 9 4-9 4-9-4Z"/><path d="m3 12 9 4 9-4M3 17l9 4 9-4"/>'),

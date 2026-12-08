@@ -216,7 +216,26 @@ export interface LastUsage { prompt: number; completion: number; total: number; 
 /* Host → webview                                                      */
 /* ------------------------------------------------------------------ */
 
-export type ApprovalKind = "read" | "edit" | "fetch" | "file" | "planFile";
+export type ApprovalKind = "read" | "edit" | "fetch" | "file" | "planFile" | "supabase";
+
+/** What a Supabase change will do, shown on its approval card. */
+export interface SupabaseApproval { title: string; detail: string; risks: string[]; project: string }
+
+/** Supabase section of Settings: the sign-ins kept by the gateway and this workspace's choice. */
+export interface SupabaseConnectionView { id: string; kind: "oauth" | "token"; label: string; needsSignIn?: boolean }
+export interface SupabaseProjectView { ref: string; name: string; region?: string; status?: string }
+export interface SupabaseStateView {
+  /** False when the gateway could not be reached (or is too old to have Supabase). */
+  available: boolean;
+  connections: SupabaseConnectionView[];
+  connectionId?: string;
+  project?: { ref: string; name: string };
+  projects?: SupabaseProjectView[];
+  autoAllow: boolean;
+  /** "login" while a browser sign-in is open, "test"/"projects"/"token" while working. */
+  busy?: "login" | "test" | "projects" | "token";
+  message?: { ok: boolean; text: string };
+}
 
 export type ToWebview =
   | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes }
@@ -252,7 +271,7 @@ export type ToWebview =
   | { type: "thinkingDone" }
   | { type: "toolStart"; callId: string; name: string; args: string }
   | { type: "toolEnd"; callId: string; name: string; ok: boolean; summary: string }
-  | { type: "approvalRequest"; callId: string; kind: ApprovalKind; name: string; args: string; diff?: string; path?: string }
+  | { type: "approvalRequest"; callId: string; kind: ApprovalKind; name: string; args: string; diff?: string; path?: string; supabase?: SupabaseApproval }
   | { type: "imageApprovalRequest"; callId: string; filename: string; provider: string; reason: string; question: string }
   | { type: "questionRequest"; callId: string; question: string; options?: string[] }
   /** Terminal card: status "pending" waits for Run once / Reject; "auto" runs straight away. */
@@ -285,7 +304,8 @@ export type ToWebview =
   | { type: "diff"; path: string; title: string; ids: string[]; rows: DiffRowView[]; binary?: boolean; tooLarge?: boolean; missing?: boolean; added: number; removed: number }
   | ({ type: "mapState"; background?: boolean; error?: string } & MapStateView)
   | { type: "mapProgress"; phase: number; total: number; label: string }
-  | { type: "chatList"; chats: ChatSummary[]; activeId: string };
+  | { type: "chatList"; chats: ChatSummary[]; activeId: string }
+  | { type: "supabaseState"; state: SupabaseStateView };
 
 /* ------------------------------------------------------------------ */
 /* Webview → host                                                      */
@@ -300,7 +320,7 @@ export type FromWebview =
   | { type: "setMode"; mode: GatewayMode }
   | { type: "setPermission"; key: PermissionKey; value: boolean }
   | { type: "setTextSize"; key: keyof TextSizes; value: number }
-  | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session"; feedback?: string }
+  | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session" | "project"; feedback?: string }
   | { type: "answer"; callId: string; answer: string }
   | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }
   | { type: "attachActiveFile" }
@@ -329,4 +349,5 @@ export type FromWebview =
   | { type: "markReviewed"; ids: string[]; scope?: "chat" | "workspace" }
   | { type: "mapAnalyze" }
   | { type: "mapExport" }
-  | { type: "mapOpen" };
+  | { type: "mapOpen" }
+  | { type: "supabase"; action: "refresh" | "login" | "cancelLogin" | "addToken" | "removeConnection" | "selectConnection" | "selectProject" | "loadProjects" | "test" | "setAutoAllow"; value?: string; label?: string; on?: boolean };

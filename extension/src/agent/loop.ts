@@ -22,9 +22,10 @@ import { stripGatewayTag } from "../gateway/reasoning";
 import { actionTarget, buildHandover } from "./handover";
 import { compactOlderResults, currentRequestStart, findHiddenText } from "./compaction";
 import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
+import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseToolset, supabaseLoaderText, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 export { buildSystemPrompt } from "./prompts";
-import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, ApprovalKind, StagePlan, ToWebview, DEFAULT_PERMISSIONS } from "../shared/protocol";
+import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, ApprovalKind, StagePlan, ToWebview, DEFAULT_PERMISSIONS, SupabaseApproval } from "../shared/protocol";
 
 
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
@@ -199,6 +200,10 @@ export interface AgentLoopDeps {
   getContextNotes?: () => string;
   /** Every recorded file change since the open request started (AI, commands, your saves). */
   changesDuringTurn?: () => Promise<RecordedChange[]>;
+  /** This workspace's Supabase project (Settings → Supabase), or null. */
+  getSupabase?: () => { connectionId: string; project: { ref: string; name: string }; autoAllow: boolean } | null;
+  /** "Allow and stop asking for this project" on a Supabase approval card. */
+  setSupabaseAutoAllow?: (on: boolean) => void | Promise<void>;
 }
 
 /** Ask for this much output room; the gateway lowers it to what each model allows. */
@@ -254,6 +259,8 @@ export class AgentLoop {
   private getExtraPrompt: () => string;
   private getPermissions: () => Permissions;
   private getContextNotes: () => string;
+  private getSupabase: NonNullable<AgentLoopDeps["getSupabase"]>;
+  private setSupabaseAutoAllow?: AgentLoopDeps["setSupabaseAutoAllow"];
   private changesDuringTurn?: () => Promise<RecordedChange[]>;
   /** Accepted plan files of a request that failed or was stopped, so Continue can keep editing them. */
   private resumePlanFiles: string[] | null = null;
@@ -290,6 +297,8 @@ export class AgentLoop {
     this.getPermissions = deps.getPermissions ?? (() => ({ ...DEFAULT_PERMISSIONS }));
     this.getContextNotes = deps.getContextNotes ?? (() => "");
     this.changesDuringTurn = deps.changesDuringTurn;
+    this.getSupabase = deps.getSupabase ?? (() => null);
+    this.setSupabaseAutoAllow = deps.setSupabaseAutoAllow;
   }
 
   /** Messages in the model conversation (after normalizeHistory this matches the saved chat). */
@@ -648,8 +657,10 @@ export class AgentLoop {
   }
 
   /** Called when webview approves/rejects a tool. */
-  approve(callId: string, approved: boolean, scope: "once" | "session" = "once", feedback?: string) {
+  approve(callId: string, approved: boolean, scope: "once" | "session" | "project" = "once", feedback?: string) {
     if (this.pendingApproval && this.pendingApproval.callId === callId) {
+      // "Allow and stop asking for this project" on a Supabase card.
+      if (approved && scope === "project") void this.setSupabaseAutoAllow?.(true);
       // "Tell Kairo instead" on a terminal card: not run, and the user's words go to the model.
       this.approvalFeedback = !approved && feedback ? feedback : undefined;
       // "Allow this session" on a terminal card: the same (non-risky) command runs without asking again.
@@ -771,13 +782,24 @@ export class AgentLoop {
     const isLazy = (n: string) => !opts?.stage && !!LAZY_TOOLS[n]
       && !(n === "recall_history" && recallCore) && !(n === "get_diff" && mode === "build");
     let messages: ChatMessage[] = [];
+    // Supabase tools (when this workspace has a project): groups listed in load_tools, loaded on demand.
+    // Not in plan stages or the final review; read-only modes get the reading tools only.
+    let supabase: SupabaseToolset | null = null;
+    const sbChoice = !opts?.stage && !opts?.reviewOnly && !opts?.quiet ? this.getSupabase() : null;
+    if (sbChoice) {
+      try { supabase = await loadSupabaseToolset(this.gateway, sbChoice.project, readOnlyTools); }
+      catch (err: any) { this.post({ type: "notice", text: `Supabase tools are unavailable for this request: ${err?.message || err}` }); }
+    }
+    const sbLoader = supabase ? supabaseLoaderText(supabase, readOnlyTools) : null;
     /** The tools for the next model call: full descriptions for core and loaded tools, load_tools for the rest. */
     const toolsNow = (): typeof TOOLS => {
       const loaded = loadedToolNames(messages);
       const pending = baseTools.filter((t) => isLazy(t.function.name) && !loaded.has(t.function.name)).map((t) => t.function.name);
       const list = baseTools.filter((t) => t.function.name !== "load_tools" && !pending.includes(t.function.name));
-      const loader = loadToolsDef(pending);
-      return loader ? [...list, loader] : list;
+      const sbTools = supabase ? loadedSupabaseDefs(supabase, loaded) : [];
+      const sbPending = supabase ? supabase.groups.filter((g) => !loaded.has(g.key)).map((g) => g.key) : [];
+      const loader = loadToolsDef([...pending, ...sbPending], sbLoader?.extra, sbPending.length ? sbLoader?.note : "");
+      return loader ? [...list, ...sbTools, loader] : [...list, ...sbTools];
     };
     let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
     /** Identical read results seen in this send(), to stop wasteful re-reads. */
@@ -1025,7 +1047,9 @@ export class AgentLoop {
         const responseToolIds = new Set<string>();
         const toolCalls = result.tool_calls.map((rawCall) => {
           // Canonical tool name + repaired/normalized arguments (aliases, string numbers, paths).
-          const prepared = prepareToolCall(rawCall.name, rawCall.arguments);
+          const prepared = supabase?.allNames.has(rawCall.name) ? prepareSupabaseCall(rawCall.name, rawCall.arguments)
+            : !supabase && isSupabaseName(rawCall.name) ? { name: rawCall.name, args: {}, error: "Supabase is not connected for this workspace (or not in this step). The user can connect it in Kairo Settings → Supabase; tell them if the task needs it." }
+            : prepareToolCall(rawCall.name, rawCall.arguments);
           const call = {
             ...rawCall,
             name: prepared.name,
@@ -1117,11 +1141,14 @@ export class AgentLoop {
             let names: string[] = [];
             try { const a = JSON.parse(tc.arguments || "{}"); if (Array.isArray(a.names)) names = a.names.map(String); } catch { /* reported below */ }
             const offered = new Set(baseTools.map((t) => t.function.name));
+            for (const d of supabase?.defs || []) offered.add(d.function.name);
+            for (const g of supabase?.groups || []) offered.add(g.key);
             const ok = [...new Set(names.filter((n) => offered.has(n) && n !== "load_tools"))];
             const bad = names.filter((n) => !offered.has(n));
             toolOk = ok.length > 0;
-            toolOutput = ok.length ? `Loaded ${ok.join(", ")}: the full descriptions and parameters are now in your tool list for the rest of this request. Call them now.` : "Nothing was loaded.";
-            if (bad.length) toolOutput += ` Not loaded: ${bad.map((n) => (TOOLS.some((t) => t.function.name === n) ? `${n} (not available in this mode)` : `${n} (no such tool)`)).join(", ")}.`;
+            const shown = ok.map((n) => { const g = supabase?.groups.find((x) => x.key === n); return g ? `${n} (${g.tools.join(", ")})` : n; });
+            toolOutput = ok.length ? `Loaded ${shown.join(", ")}: the full descriptions and parameters are now in your tool list for the rest of this request. Call them now.` : "Nothing was loaded.";
+            if (bad.length) toolOutput += ` Not loaded: ${bad.map((n) => (TOOLS.some((t) => t.function.name === n) || supabase?.allNames.has(n) ? `${n} (not available in this mode)` : /^supabase[:_]/.test(n) ? `${n} (${supabase ? "no such Supabase tool or group" : "Supabase is not connected for this workspace: the user can connect it in Kairo Settings → Supabase"})` : `${n} (no such tool)`)).join(", ")}.`;
           } else if (tc.name === "read_output") {
             let a: any = {};
             try { a = JSON.parse(tc.arguments || "{}"); } catch { /* prepared above */ }
@@ -1131,6 +1158,9 @@ export class AgentLoop {
               toolOk = false;
               toolOutput = `No saved output or earlier result has the id "${id}". Use the exact id from the note: out_… for command output, the tool call id for a hidden result, or notes:<id> for hidden notes.`;
             } else toolOutput = viewText(text, a, id.startsWith("out_") ? `Output ${id}` : id.startsWith("notes:") ? "Earlier notes" : `Earlier result ${id}`);
+          } else if (supabase?.allNames.has(tc.name)) {
+            const res = await this.runSupabaseTool(tc.id, tc.name, tc.arguments, supabase, readOnlyTools ? (mode === "teach" ? "teach" : "plan") : null, signal);
+            toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
           } else if (redirect) {
             toolOk = false; toolOutput = redirect;
           } else if (outsideScope) {
@@ -1397,12 +1427,49 @@ export class AgentLoop {
     return this.planRunning && this.stageCheckpoint ? this.stageCheckpoint.run(name, rawArgs, invoke) : invoke();
   }
 
-  private waitApproval(callId: string, name: string, args: string, diff?: string, kind: ApprovalKind = "fetch", path?: string): Promise<boolean> {
+  /**
+   * One Supabase tool call: workspace files are read for uploads/deploys, the gateway says whether
+   * it changes anything, changes wait for the user's approval (unless allowed for this project;
+   * risky ones still ask while "Always confirm destructive actions" is on), then the gateway runs it.
+   */
+  private async runSupabaseTool(callId: string, name: string, rawArgs: string, set: SupabaseToolset, readOnlyMode: "plan" | "teach" | null, signal: AbortSignal): Promise<{ ok: boolean; output: string; rejected?: boolean }> {
+    const choice = this.getSupabase();
+    if (!choice) return { ok: false, output: "Supabase is no longer connected for this workspace (Kairo Settings → Supabase). Tell the user." };
+    if (choice.project.ref !== set.project.ref) return { ok: false, output: `The workspace's Supabase project changed to "${choice.project.name}" during this request. Ask the user to send the request again.` };
+    let args: any;
+    try { args = JSON.parse(rawArgs || "{}"); } catch { return { ok: false, output: `${name}: the arguments are not valid JSON.` }; }
+    const expanded = expandSupabaseFiles(name, args, resolveWorkspacePath);
+    if (expanded.error) return { ok: false, output: `${name}: ${expanded.error}` };
+    let plan: { change: boolean; risks?: string[]; title?: string; detail?: string };
+    try { plan = await this.gateway.supabase("POST", "/describe", { tool: name, args: expanded.args }, { signal }); }
+    catch (err: any) { return { ok: false, output: `${name}: ${err?.message || err}` }; }
+    if (plan.change) {
+      if (readOnlyMode === "teach") return { ok: false, output: "Teach mode is read-only: Supabase is never changed here. Show the change (the SQL and why) and tell the user to switch to Build and say \"apply it\" when ready." };
+      if (readOnlyMode) return { ok: false, output: "Plan mode is read-only: Supabase changes run only in Build mode. Put this change in the plan as a step, with the exact SQL or settings." };
+      if (!vscode.workspace.isTrusted) return { ok: false, output: "Workspace is not trusted; Supabase change blocked." };
+      const risks = Array.isArray(plan.risks) ? plan.risks.map(String) : [];
+      const mustAsk = !choice.autoAllow || (risks.length > 0 && this.getPermissions().confirmDestructive);
+      if (mustAsk) {
+        const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail: String(plan.detail || ""), risks, project: choice.project.name });
+        if (signal.aborted) return { ok: false, rejected: true, output: "The user stopped the agent before deciding on this Supabase change. Nothing was changed." };
+        if (!approved) return { ok: false, rejected: true, output: "The user did not allow this Supabase change. Nothing was changed. Ask what they would like instead, or continue without it." };
+      }
+    }
+    try {
+      const r = await this.gateway.supabase<{ output: string }>("POST", "/call", { connection: choice.connectionId, project: choice.project.ref, tool: name, args: expanded.args }, { signal, timeoutMs: 200000 });
+      return { ok: true, output: String(r.output ?? "") || "Done." };
+    } catch (err: any) {
+      const sql = ["supabase_execute", "supabase_migration", "supabase_policy", "supabase_extension"].includes(name);
+      return { ok: false, output: `${name} failed: ${err?.message || err}${sql ? " (Supabase runs the SQL as one transaction, so nothing from it was saved unless it ran its own COMMIT; fix the SQL and try again)" : ""}` };
+    }
+  }
+
+  private waitApproval(callId: string, name: string, args: string, diff?: string, kind: ApprovalKind = "fetch", path?: string, supabase?: SupabaseApproval): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       this.pendingApproval = { callId, resolve };
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
       // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
-      if (name !== "run_command") this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}) });
+      if (name !== "run_command") this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}), ...(supabase ? { supabase } : {}) });
     });
   }
 
@@ -1498,4 +1565,13 @@ export function loadedToolNames(messages: ChatMessage[]): Set<string> {
     }
   }
   return out;
+}
+
+/** Supabase tool arguments: kept as sent (the gateway checks them); invalid JSON becomes {} with an error. */
+export function prepareSupabaseCall(name: string, raw: string): { name: string; args: any; error?: string } {
+  try {
+    const args = raw && raw.trim() ? JSON.parse(raw) : {};
+    if (!args || typeof args !== "object" || Array.isArray(args)) return { name, args: {}, error: "The arguments must be a JSON object." };
+    return { name, args };
+  } catch { return { name, args: {}, error: "The arguments are not valid JSON. Send one JSON object with the tool's parameters." }; }
 }

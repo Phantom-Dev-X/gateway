@@ -353,14 +353,15 @@ export const LAZY_TOOLS: Record<string, string> = {
 };
 
 /** The load_tools definition for the tools that can still be loaded (null when there are none). */
-export function loadToolsDef(available: string[]): ToolDef | null {
-  const names = available.filter((n) => LAZY_TOOLS[n]);
+export function loadToolsDef(available: string[], extra: Record<string, string> = {}, note = ""): ToolDef | null {
+  const about = (n: string) => LAZY_TOOLS[n] ?? extra[n];
+  const names = available.filter((n) => about(n));
   if (!names.length) return null;
   return fn(
     "load_tools",
     "These tools are available but listed here by name only, to save room. To use one, call load_tools first with every name you need in one call; their full descriptions and parameters are then added to your tool list for the rest of this request. " +
       "Load a tool whenever the task needs it; don't avoid it to save steps. Example: {\"names\":[\"git_info\",\"get_diff\"]}\n" +
-      names.map((n) => `- ${n}: ${LAZY_TOOLS[n]}`).join("\n"),
+      names.map((n) => `- ${n}: ${about(n)}`).join("\n") + (note ? `\n${note}` : ""),
     { names: { type: "array", items: { type: "string", enum: names }, description: "Tool names to load (one or more)." } },
     ["names"]
   );

@@ -1,10 +1,10 @@
-import { $, $$ } from "../core/dom";
+import { $, $$, esc } from "../core/dom";
 import { ICON } from "../core/icons";
 import { state } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { DEFAULT_TEXT_SIZES, TEXT_SIZE_MAX, TEXT_SIZE_MIN } from "../../shared/protocol";
-import type { PermissionKey, Permissions, TextSizes } from "../../shared/protocol";
+import type { PermissionKey, Permissions, SupabaseStateView, TextSizes } from "../../shared/protocol";
 import { applyTextSizes, textSizes } from "../core/textSize";
 
 interface Row { key: PermissionKey; title: string; desc: string; icon: string }
@@ -28,6 +28,8 @@ export function initSettings() {
     `<p class="intro">Choose which actions Kairo can perform without asking every time. Each permission is independent. Safer defaults keep file edits and terminal commands behind an approval step.</p>` +
     SECTIONS.map((s) => `<div class="sectionlabel">${s.label}</div><div class="settinggroup">${s.rows.map((r) => `<div class="settingrow"><div class="settingicon">${r.icon}</div><div class="settingcopy"><strong>${r.title}</strong><small>${r.desc}</small></div><button class="toggle" role="switch" aria-checked="false" data-perm="${r.key}"></button></div>`).join("")}</div>`).join("") +
     `<div class="scope-note">Enforced by the extension host and saved in your user settings (a cloned repository cannot change them). Plan mode is always read-only. Turning on terminal auto-approve or turning off destructive confirmation asks you first.</div>`;
+  $("#settingsBody").insertAdjacentHTML("beforeend", supabaseSection());
+  initSupabaseControls();
   $("#settingsBody").insertAdjacentHTML("beforeend", textSizeSection());
   initTextSizeControls();
   $$<HTMLButtonElement>("[data-perm]").forEach((t) => t.addEventListener("click", () => {
@@ -88,4 +90,93 @@ export function renderTextSizes(sizes: TextSizes, except?: HTMLInputElement) {
     input.style.setProperty("--fill", `${((v - TEXT_SIZE_MIN) / (TEXT_SIZE_MAX - TEXT_SIZE_MIN)) * 100}%`);
   });
   $$<HTMLElement>("[data-size-val]").forEach((el) => { el.textContent = `${sizes[el.dataset.sizeVal as keyof TextSizes]}%`; });
+}
+
+/* ---------------- Supabase ---------------- */
+
+let sb: SupabaseStateView = { available: false, connections: [], autoAllow: false };
+
+function supabaseSection(): string {
+  return `<div class="sectionlabel">Supabase</div><div class="settinggroup sb-group" id="sbBox"></div>` +
+    `<div class="scope-note sb-note">Lets Kairo read and change this workspace's Supabase project (tables, data, functions, row level security, storage, Edge Functions, logs, settings). The sign-in is kept by your local gateway (gateway\\data, never committed); each workspace picks its own project. Only Build mode can make changes.</div>`;
+}
+
+function initSupabaseControls() {
+  const box = $("#sbBox");
+  const act = (action: string, extra: Record<string, unknown> = {}) => send({ type: "supabase", action, ...extra } as any);
+  box.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-sb]");
+    if (!b || (b as HTMLButtonElement).disabled) return;
+    const a = b.dataset.sb!;
+    if (a === "saveToken") {
+      const input = $<HTMLInputElement>("#sbToken");
+      const token = input.value.trim();
+      input.value = "";
+      act("addToken", { value: token, label: $<HTMLInputElement>("#sbTokenLabel").value.trim() || undefined });
+    } else if (a === "remove") act("removeConnection", { value: sb.connectionId });
+    else if (a === "autoAllow") act("setAutoAllow", { on: !sb.autoAllow });
+    else act(a);
+  });
+  box.addEventListener("change", (e) => {
+    const t = e.target as HTMLSelectElement;
+    if (t.id === "sbConn") act("selectConnection", { value: t.value });
+    if (t.id === "sbProject") act("selectProject", { value: t.value });
+  });
+  box.addEventListener("keydown", (e) => {
+    if ((e.target as HTMLElement).id === "sbToken" && (e as KeyboardEvent).key === "Enter") { e.preventDefault(); $<HTMLButtonElement>('[data-sb="saveToken"]').click(); }
+  });
+  renderSupabase(sb);
+}
+
+export function renderSupabase(state: SupabaseStateView) {
+  sb = state;
+  const box = document.getElementById("sbBox");
+  if (!box) return;
+  // Keep a half-typed token when the state refreshes.
+  const typed = (document.getElementById("sbToken") as HTMLInputElement | null)?.value || "";
+  const typedLabel = (document.getElementById("sbTokenLabel") as HTMLInputElement | null)?.value || "";
+  const tokenOpen = (document.getElementById("sbTokenBox") as HTMLDetailsElement | null)?.open || false;
+  const busy = state.busy;
+  const icon = `<div class="settingicon">${ICON.database}</div>`;
+  const msg = state.message ? `<div class="sb-msg ${state.message.ok ? "ok" : "bad"}">${esc(state.message.text)}</div>` : "";
+  if (!state.available) {
+    box.innerHTML = `<div class="settingrow">${icon}<div class="settingcopy"><strong>Gateway not reachable</strong><small>Start the gateway (npm start), then press Retry.</small>${msg}</div><button class="btn small" data-sb="refresh">Retry</button></div>`;
+    return;
+  }
+  const conn = state.connections.find((c) => c.id === state.connectionId);
+  const connOptions = `<option value="">${state.connections.length ? "Choose a sign-in…" : "No sign-in yet"}</option>` +
+    state.connections.map((c) => `<option value="${esc(c.id)}"${c.id === state.connectionId ? " selected" : ""}>${esc(c.label)}${c.kind === "token" ? " (token)" : ""}${c.needsSignIn ? " · sign in again" : ""}</option>`).join("");
+  const login = busy === "login"
+    ? `<button class="btn small" data-sb="cancelLogin">Cancel</button>`
+    : `<button class="btn primary small" data-sb="login"${busy ? " disabled" : ""}>Sign in with Supabase</button>`;
+  let html = `<div class="settingrow sb-row">${icon}<div class="settingcopy"><strong>Account</strong>` +
+    `<small>${busy === "login" ? "Approve Kairo in the browser tab that opened, then come back here…" : "Sign in once; the gateway remembers it for every workspace."}</small>` +
+    `<div class="sb-line"><select id="sbConn" class="sb-select"${busy ? " disabled" : ""}>${connOptions}</select>${conn ? `<button class="btn small" data-sb="remove" title="Remove this sign-in from the gateway">Remove</button>` : ""}</div>` +
+    `<div class="sb-line">${login}</div>` +
+    `<details class="sb-token" id="sbTokenBox"${tokenOpen ? " open" : ""}><summary>Use an access token instead</summary>` +
+    `<small>Create one in Supabase: Account → Access Tokens (starts with sbp_). It is sent to your local gateway only.</small>` +
+    `<div class="sb-line"><input id="sbToken" class="sb-input" type="password" autocomplete="off" spellcheck="false" placeholder="sbp_…"></div>` +
+    `<div class="sb-line"><input id="sbTokenLabel" class="sb-input" type="text" maxlength="60" placeholder="Name (optional), e.g. Work"><button class="btn small" data-sb="saveToken"${busy ? " disabled" : ""}>${busy === "token" ? "Checking…" : "Save"}</button></div></details>` +
+    `</div></div>`;
+  if (conn) {
+    const projects = state.projects;
+    const selected = state.project?.ref;
+    const options = projects
+      ? `<option value="">${projects.length ? "Choose a project…" : "No projects"}</option>` + projects.map((p) => `<option value="${esc(p.ref)}"${p.ref === selected ? " selected" : ""}>${esc(p.name)}${p.region ? ` · ${esc(p.region)}` : ""}${p.status && !/ACTIVE_HEALTHY/i.test(p.status) ? ` · ${esc(p.status.toLowerCase().replace(/_/g, " "))}` : ""}</option>`).join("")
+      : selected ? `<option value="${esc(selected)}" selected>${esc(state.project!.name)}</option>` : `<option value="">${busy === "projects" ? "Loading…" : "Press Reload"}</option>`;
+    html += `<div class="settingrow sb-row"><div class="settingicon">${ICON.database}</div><div class="settingcopy"><strong>Project for this workspace</strong><small>Kairo works on this project only while this folder is open.</small>` +
+      `<div class="sb-line"><select id="sbProject" class="sb-select"${busy ? " disabled" : ""}>${options}</select><button class="btn small" data-sb="loadProjects"${busy ? " disabled" : ""}>${busy === "projects" ? "Loading…" : "Reload"}</button></div>` +
+      (selected ? `<div class="sb-line"><button class="btn small" data-sb="test"${busy ? " disabled" : ""}>${busy === "test" ? "Testing…" : "Test connection"}</button></div>` : "") +
+      `</div></div>`;
+    if (selected) {
+      html += `<div class="settingrow"><div class="settingicon">${ICON.shield}</div><div class="settingcopy"><strong>Run changes without asking (this project)</strong><small>Off: every change shows its SQL or details and waits for Allow. Risky changes (deletes without WHERE, drops, turning off row level security) still ask while “Always confirm destructive actions” is on.</small></div>` +
+        `<button class="toggle${state.autoAllow ? " on" : ""}" role="switch" aria-checked="${state.autoAllow}" data-sb="autoAllow"></button></div>`;
+    }
+  }
+  if (msg) html += `<div class="settingrow sb-msgrow">${msg}</div>`;
+  box.innerHTML = html;
+  const t = document.getElementById("sbToken") as HTMLInputElement | null;
+  if (t && typed) t.value = typed;
+  const tl = document.getElementById("sbTokenLabel") as HTMLInputElement | null;
+  if (tl && typedLabel) tl.value = typedLabel;
 }

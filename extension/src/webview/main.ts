@@ -23,7 +23,7 @@ import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals } from
 import { addApprovalCard, addImageApprovalCard, closeOpenApprovals } from "./cards/approval";
 import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
-import { initSettings, renderPermissions, renderTextSizes } from "./views/settings";
+import { initSettings, renderPermissions, renderTextSizes, renderSupabase } from "./views/settings";
 import { applyInitialTextSizes, applyTextSizes, textSizes } from "./core/textSize";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting, setStageWorkers } from "./views/planViews";
 import { initFiles, renderFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
@@ -153,6 +153,7 @@ function onHost(msg: ToWebview) {
     case "state": renderMode(msg.mode); break;
     case "model": renderModel(msg.model); break;
     case "permissions": renderPermissions(msg.permissions); break;
+    case "supabaseState": renderSupabase(msg.state); break;
     case "textSizes": applyTextSizes(msg.textSizes); renderTextSizes(textSizes()); break;
     case "toast": toast(msg.text); break;
     case "notice": chat.notesDone(); chat.finishAssistant(); chat.addNote(msg.text); if (state.busy) chat.showThinking(msg.caption || "Working"); break;
@@ -195,7 +196,7 @@ function onHost(msg: ToWebview) {
       if (["edit_file", "write_file", "save_image"].includes(msg.name) && msg.ok) renderFiles();
       break;
     }
-    case "approvalRequest": chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args, msg.path); break;
+    case "approvalRequest": chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args, msg.path, msg.supabase); break;
     case "imageApprovalRequest": chat.hideThinking(); addImageApprovalCard(msg.callId, msg.filename, msg.provider, msg.reason, msg.question); break;
     case "questionRequest": chat.notesDone(); chat.finishAssistant(); chat.hideThinking(); addQuestionCard(msg.callId, msg.question, msg.options); break;
     case "terminalRequest":

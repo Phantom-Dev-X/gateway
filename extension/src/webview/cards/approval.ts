@@ -3,7 +3,7 @@ import { ICON } from "../core/icons";
 import { send } from "../core/vscode";
 import { append, bumpThinking } from "../chat/conversation";
 import { describeTool } from "../chat/toolLabels";
-import type { ApprovalKind } from "../../shared/protocol";
+import type { ApprovalKind, SupabaseApproval } from "../../shared/protocol";
 
 const open = new Map<string, HTMLElement>();
 
@@ -13,28 +13,45 @@ function card(title: string, icon: string, desc: string, detail?: string) {
   return c;
 }
 
-function wire(callId: string, c: HTMLElement, allowLabel: string) {
+function wire(callId: string, c: HTMLElement, allowLabel: string, extra?: { label: string; scope: "project"; title: string }) {
   const actions = $(".approval-actions", c);
   const yes = el("button", "btn primary small", esc(allowLabel));
   const no = el("button", "btn danger small", "Deny");
-  const finish = (approved: boolean) => {
+  const finish = (approved: boolean, scope?: "project") => {
     open.delete(callId);
     const st = $(".approval-state", c) as HTMLElement;
     st.textContent = approved ? "APPROVED" : "DENIED";
     st.style.color = approved ? "var(--green)" : "var(--red)";
     actions.innerHTML = `<span class="answer-sent"${approved ? "" : ' style="color:#f3b3ba"'}>${approved ? "Approved." : "Denied — Kairo will continue without it."}</span>`;
-    send({ type: "approve", callId, approved });
+    send({ type: "approve", callId, approved, ...(scope ? { scope } : {}) });
     bumpThinking("Continuing");
   };
   yes.addEventListener("click", () => finish(true));
   no.addEventListener("click", () => finish(false));
   actions.append(yes, no);
+  if (extra) {
+    const always = el("button", "btn small", esc(extra.label));
+    always.title = extra.title;
+    always.addEventListener("click", () => finish(true, extra.scope));
+    actions.append(always);
+  }
   open.set(callId, c);
   append(c, true);
 }
 
 /** Reads (when auto-approve reads is off), screenshot fetches and file edits. */
-export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string, path?: string) {
+export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string, path?: string, supabase?: SupabaseApproval) {
+  if (kind === "supabase" && supabase) {
+    const c = card(supabase.title || "Supabase change", ICON.database, `Kairo wants to change your Supabase project “${supabase.project}”. Nothing runs until you allow it.`, supabase.detail || undefined);
+    c.classList.add("supabase-approval");
+    if (supabase.risks.length) {
+      const warn = el("div", "approval-risks");
+      warn.innerHTML = supabase.risks.map((r) => `<div>⚠ ${esc(r.charAt(0).toUpperCase() + r.slice(1))}</div>`).join("");
+      $(".interaction-desc", c).after(warn);
+    }
+    wire(callId, c, "Allow", supabase.risks.length ? undefined : { label: "Always allow for this project", scope: "project", title: "Changes to this project run without asking from now on (risky ones still ask while “Always confirm destructive actions” is on). Turn it off in Settings → Supabase." });
+    return;
+  }
   if (kind === "file" || kind === "planFile") {
     const verb = name === "write_file" ? "create or overwrite" : name === "save_image" ? "save an image to" : "edit";
     const desc = kind === "planFile"

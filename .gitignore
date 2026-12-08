@@ -27,3 +27,7 @@ workspace-map.md
 
 # Offline speech model (downloaded on demand, ≈510 MB)
 data/stt/
+
+# Supabase sign-ins (tokens)
+data/supabase.json
+data/supabase.json.*

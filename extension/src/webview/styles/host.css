@@ -384,3 +384,21 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
 .size-preview { margin-top: 6px; padding: 2px 8px; border: 1px solid rgba(152,136,255,.17); border-radius: 7px; background: rgba(19,24,39,.7); zoom: var(--kz-notes, 1); }
 .size-preview .approach-line { animation: none; }
 .sizeactions { display: flex; justify-content: flex-end; margin: 6px 0 10px; }
+
+/* Settings → Supabase */
+.sb-row{align-items:flex-start}
+.sb-line{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}
+.sb-select,.sb-input{flex:1;min-width:0;height:25px;padding:0 7px;border:1px solid var(--line2);border-radius:7px;background:#0b1019;color:#dfe6f3;font-size:8px}
+.sb-select:disabled{opacity:.55}
+.sb-token{margin-top:7px}
+.sb-token summary{cursor:pointer;color:#a99dff;font-size:7.5px;font-weight:700;list-style:none}
+.sb-token summary::-webkit-details-marker{display:none}
+.sb-token summary:hover{color:#d0c8ff;text-decoration:underline}
+.sb-token small{margin-top:4px}
+.sb-msgrow{padding:7px 9px}
+.sb-msg{font-size:7.5px;line-height:1.5;margin-top:5px;overflow-wrap:anywhere}
+.sb-msgrow .sb-msg{margin-top:0}
+.sb-msg.ok{color:var(--green)}
+.sb-msg.bad{color:var(--red)}
+.approval-risks{margin:0 0 6px;padding:5px 8px;border-left:2px solid var(--red);border-radius:0 6px 6px 0;background:#ee879114;color:#f3b3ba;font-size:8px;line-height:1.55}
+.supabase-approval .args-preview{white-space:pre-wrap;max-height:220px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}

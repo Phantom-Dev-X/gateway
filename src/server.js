@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import openaiRoutes from './routes/openai.js';
 import anthropicRoutes from './routes/anthropic.js';
 import adminRoutes from './routes/admin.js';
+import supabaseRoutes from './routes/supabase.js';
 import { flushUsage } from './utils/usageLedger.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -38,6 +39,8 @@ app.use('/v1', openaiRoutes);
 app.use('/v1', anthropicRoutes);
 
 // Visual Key Manager & Client Configurator API
+// Supabase connection + tools (localhost only, checked inside the router)
+app.use('/api/supabase', supabaseRoutes);
 app.use('/api', adminRoutes);
 
 // Static Visual Dashboard

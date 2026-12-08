@@ -169,6 +169,38 @@ export class GatewayClient {
     } catch { return null; }
   }
 
+  /**
+   * Supabase through the gateway (it keeps the sign-in). Returns the JSON body; throws an Error
+   * with the gateway's plain message when the call failed.
+   */
+  async supabase<T = any>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
+    // Stop on the caller's signal or the time limit (AbortSignal.any needs a newer Node than VS Code 1.85 has).
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, opts.timeoutMs ?? 30000);
+    const onAbort = () => ctrl.abort();
+    if (opts.signal?.aborted) ctrl.abort(); else opts.signal?.addEventListener("abort", onAbort, { once: true });
+    const signal = ctrl.signal;
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}/api/supabase${path}`, {
+        method, signal, headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      if (opts.signal?.aborted) throw new Error("Stopped.");
+      if (timedOut) throw new Error("Supabase did not answer in time (the gateway waited too long).");
+      throw new Error(`Could not reach the gateway at ${this.baseUrl}. Is it running (npm start)?`);
+    } finally {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
+    const data: any = await res.json().catch(() => null);
+    if (res.status === 404 && !data?.error) throw new Error("This gateway has no Supabase support yet: update it (npm run git) and restart it (npm start).");
+    if (!res.ok || data?.ok === false) throw new Error(String(data?.error || `Gateway error ${res.status}`));
+    return data as T;
+  }
+
   async planRequest(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<any> {
     const res = await fetch(`${this.baseUrl}/api/plans${path}`, {
       method, headers: { "Content-Type": "application/json" },

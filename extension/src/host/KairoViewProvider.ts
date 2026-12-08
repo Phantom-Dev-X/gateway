@@ -1,4 +1,5 @@
 import { buildHandover, handoverFromEntries } from "../agent/handover";
+import { SupabaseSettings } from "./supabaseSettings";
 import * as vscode from "vscode";
 import * as path from "path";
 import { randomUUID } from "crypto";
@@ -61,6 +62,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private codeIndex?: CodeIndexService;
   /** The request in progress (set between beginTurn and the matching chatEnd). */
   private openTurn: TurnInfo | null = null;
+  /** Settings → Supabase (sign-ins are kept by the gateway; the project choice per workspace). */
+  private readonly supabase: SupabaseSettings;
   private starting = false;
   private lastContextWindow?: number;
   private turnsSincePrune = 0;
@@ -76,6 +79,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.chats = new ChatStore(this.workspaceState);
     this.model = config.defaultModel();
     this.gateway = new GatewayClient(config.gatewayUrl());
+    this.supabase = new SupabaseSettings(this.gateway, this.workspaceState, (m) => this.post(m));
     this.loop = new AgentLoop({
       gateway: this.gateway,
       post: (m) => this.post(m),
@@ -84,6 +88,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       getExtraPrompt: config.customInstructions,
       getPermissions: config.permissions,
       getContextNotes: () => this.contextNotes(),
+      getSupabase: () => this.supabase.choice(),
+      setSupabaseAutoAllow: (on) => this.supabase.setAutoAllow(on),
       changesDuringTurn: async () => {
         const turn = this.openTurn;
         if (!turn?.cpBefore || !this.history) return [];
@@ -118,6 +124,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   dispose() {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.loop.stop();
+    this.supabase.dispose();
     this.history?.dispose();
     this.map?.dispose();
     this.codeIndex?.dispose();
@@ -698,8 +705,10 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         this.sendChatState();
         this.post({ type: "planCleared" });
         void this.refreshStatus();
+        void this.supabase.handle({ action: "refresh" });
         break;
       }
+      case "supabase": await this.supabase.handle(msg); break;
       case "mapAnalyze":
         if (!this.map) { this.post({ type: "toast", text: "Open a workspace folder to map it" }); break; }
         void this.map.analyze();
@@ -803,7 +812,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: "textSizes", textSizes: config.textSizes() });
         break;
       }
-      case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : "once", typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 2000) : undefined); break;
+      case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : msg.scope === "project" ? "project" : "once", typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 2000) : undefined); break;
       case "answer": this.loop.answer(msg.callId, String(msg.answer ?? "")); break;
       case "planDecision": this.loop.decidePlan(msg.callId, msg.approved, msg.feedback); break;
       case "attachActiveFile": this.attachActiveFile(); break;
