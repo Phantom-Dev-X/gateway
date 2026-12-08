@@ -22,6 +22,7 @@ import { recallImage, recallImageNote, listImageNotes, imageInspectionStatus, fi
 import { setMode } from '../src/utils/modeState.js';
 import { shellFor, runCommandDescription } from './shell.js';
 import { capturePage, formatPage, MAX_SECTIONS, SECTION_HEIGHT } from './pageCapture.js';
+import { SUPABASE_TOOLS, SUPABASE_TOOL_NAMES, handleSupabaseTool } from './supabase.js';
 
 const GATEWAY_URL = process.env.GATEWAY_URL || 'http://localhost:4000';
 const MAX_SINGLE_FILE_RECALL_CHARS = 1_000_000;
@@ -421,11 +422,13 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
 });
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: TOOLS
+  tools: [...TOOLS, ...SUPABASE_TOOLS]
 }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args } = request.params;
+
+  if (SUPABASE_TOOL_NAMES.has(name)) return handleSupabaseTool(name, args || {}, { server, gatewayUrl: GATEWAY_URL });
 
   if (name === 'run_command') {
     const command = args?.command;

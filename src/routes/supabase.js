@@ -8,6 +8,8 @@ import { listConnections, getConnection, removeConnection } from '../supabase/st
 import { toolDefinitions, describeCall, runTool } from '../supabase/tools.js';
 import { previewUndo, runUndo } from '../supabase/undo.js';
 import { signRecord, describeRecord } from '../supabase/track.js';
+import { claudeSettings, saveClaudeSettings, requireClaudeProject, expandFiles, saveChange, listChanges, loadChange, markUndone } from '../supabase/claude.js';
+import { getMode } from '../utils/modeState.js';
 
 const router = express.Router();
 const PORT = Number(process.env.PORT) || 4000;
@@ -48,7 +50,7 @@ router.get('/callback', async (req, res) => {
   if (!code || !state) return res.status(400).send(page('Sign-in failed', 'The link is missing its code. Start the sign-in again from Kairo.', false));
   try {
     const conn = await finishLogin(String(state), String(code));
-    res.send(page('Connected to Supabase', `${esc(conn.label)}. You can close this tab and go back to VS Code to pick a project.`, true));
+    res.send(page('Connected to Supabase', `${esc(conn.label)}. You can close this tab and go back to VS Code (Kairo) or the gateway dashboard to pick a project.`, true));
   } catch (err) { res.status(400).send(page('Sign-in failed', esc(err.message), false)); }
 });
 
@@ -87,6 +89,90 @@ router.post('/undo', async (req, res) => {
   try {
     if (preview) return res.json({ ok: true, ...(await previewUndo({ connection, project, record, sig })) });
     res.json(withChange(await runUndo({ connection, project, record, sig, force: force === true })));
+  } catch (err) { fail(res, err); }
+});
+
+/* ---------------- Claude Desktop (its project is picked in the gateway dashboard) ---------------- */
+
+const READ_ONLY_MODES = { plan: 'Plan', teach: 'Teach' };
+/** Only Build mode changes anything, like in Kairo. */
+function buildOnly() {
+  const mode = getMode();
+  if (READ_ONLY_MODES[mode]) throw Object.assign(new Error(`The gateway is in ${READ_ONLY_MODES[mode]} mode, so Supabase changes are off. Switch to Build mode first (type /build, or the Mode button in the gateway dashboard), then try again.`), { status: 403 });
+}
+
+router.get('/claude', (req, res) => res.json({ ok: true, settings: claudeSettings(), connections: listConnections(), mode: getMode() }));
+
+router.put('/claude', (req, res) => {
+  try { res.json({ ok: true, settings: saveClaudeSettings(req.body || {}) }); } catch (err) { fail(res, err); }
+});
+
+router.post('/claude/test', async (req, res) => {
+  try {
+    const s = requireClaudeProject();
+    const started = Date.now();
+    const out = await runTool({ connection: s.connectionId, project: s.project.ref, tool: 'supabase_query', args: { sql: "select current_setting('server_version') as postgres, (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r','p')) as public_tables" } });
+    const pg = /"postgres":\s*"([^"]+)"/.exec(out.output)?.[1];
+    const tables = /"public_tables":\s*"?(\d+)/.exec(out.output)?.[1];
+    res.json({ ok: true, text: `Connected to "${s.project.name}"${pg ? ` (Postgres ${pg.split(' ')[0]}${tables ? `, ${tables} table${tables === '1' ? '' : 's'} in public` : ''})` : ''} in ${Date.now() - started} ms.` });
+  } catch (err) {
+    const text = String(err?.message || err);
+    fail(res, Object.assign(new Error(/paused|inactive|restoring|coming up/i.test(text) ? `${text} (Is the project paused? Restore it in the Supabase dashboard.)` : text), { status: err.status }));
+  }
+});
+
+/** What a call would do, plus what Claude Desktop needs to decide whether to ask (mode, auto-allow). */
+router.post('/claude/describe', (req, res) => {
+  try {
+    const s = requireClaudeProject();
+    res.json({ ok: true, ...describeCall(String(req.body?.tool || ''), req.body?.args || {}), project: s.project, autoAllow: s.autoAllow, mode: getMode() });
+  } catch (err) { fail(res, err); }
+});
+
+router.post('/claude/call', async (req, res) => {
+  try {
+    const s = requireClaudeProject();
+    const tool = String(req.body?.tool || '');
+    const args = expandFiles(tool, req.body?.args || {}, s.folder);
+    if (describeCall(tool, args).change) buildOnly();
+    const r = await runTool({ connection: s.connectionId, project: s.project.ref, tool, args });
+    let saved = null;
+    if (r.record) {
+      const change = { ...signRecord(r.record), lines: describeRecord(r.record) };
+      try { saved = saveChange(change, s.folder); }
+      catch (e) { return res.json({ ok: true, output: `${r.output}\n(The gateway could not save the backup file, so this change can't be undone: ${e.message})` }); }
+    }
+    const output = String(r.output || '').replace(/\nKairo saved a backup: the user can undo this from the Supabase changes list\./, '\nThe gateway saved a backup first, so this can be undone.');
+    const extra = saved ? `\nChange id: ${saved.id} (undo with supabase_undo, or in the gateway dashboard).${saved.migrationFile ? `\nMigration file: ${saved.migrationFile} (in ${s.folder})` : ''}` : '';
+    res.json({ ok: true, output: `${output}${extra}`, ...(saved ? { change: saved } : {}) });
+  } catch (err) { fail(res, err); }
+});
+
+router.get('/claude/changes', (req, res) => {
+  try { const s = requireClaudeProject(); res.json({ ok: true, project: s.project, changes: listChanges(s.project.ref) }); } catch (err) { fail(res, err); }
+});
+
+// preview: true only reports the steps and anything changed since; force: overwrite later changes.
+router.post('/claude/undo', async (req, res) => {
+  try {
+    const s = requireClaudeProject();
+    const saved = loadChange(String(req.body?.id || ''));
+    if (!saved) throw Object.assign(new Error('No saved backup with that change id (see supabase_changes).'), { status: 404 });
+    if (saved.project !== s.project.ref) throw Object.assign(new Error(`That change belongs to another project (${saved.project}); pick it in the dashboard first.`), { status: 409 });
+    if (saved.undoneBy) throw Object.assign(new Error(`That change was already undone (by ${saved.undoneBy}). Undo ${saved.undoneBy} to bring it back.`), { status: 409 });
+    const base = { connection: s.connectionId, project: s.project.ref, record: saved.record, sig: saved.sig };
+    if (req.body?.preview) {
+      const p = await previewUndo(base);
+      return res.json({ ok: true, title: saved.title, steps: (p.steps || []).map((x) => x.label), conflicts: p.conflicts || [], notes: p.notes || [], lines: p.lines || [] });
+    }
+    buildOnly();
+    const r = await runUndo({ ...base, force: req.body?.force === true });
+    let entry = null;
+    if (r.record) {
+      entry = saveChange({ ...signRecord(r.record), lines: describeRecord(r.record) }, s.folder);
+      markUndone(saved.record.id, r.record.id);
+    }
+    res.json({ ok: true, output: `${r.output}${entry ? `\nUndo id: ${entry.id} (this undo can be undone too).` : ''}`, ...(entry ? { change: entry } : {}) });
   } catch (err) { fail(res, err); }
 });
 

@@ -8,7 +8,7 @@ export class SupabaseError extends Error {
 
 function errorText(status, body) {
   const msg = typeof body === 'string' ? body : (body?.message || body?.error || body?.msg || (body ? JSON.stringify(body) : ''));
-  if (status === 401) return 'Supabase rejected the sign-in (expired or revoked). Sign in again in Kairo Settings → Supabase.';
+  if (status === 401) return 'Supabase rejected the sign-in (expired or revoked). Sign in again (Kairo Settings → Supabase, or the gateway dashboard for Claude Desktop).';
   if (status === 403) return `Supabase refused this (HTTP 403): ${String(msg).slice(0, 400) || 'the sign-in or token lacks this permission'}.`;
   if (status === 404) return `Not found (HTTP 404)${msg ? `: ${String(msg).slice(0, 300)}` : ''}. Check the project, name or path.`;
   return `Supabase error (HTTP ${status})${msg ? `: ${String(msg).slice(0, 1500)}` : ''}`;

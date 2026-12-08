@@ -737,3 +737,138 @@ $('#voice-copy')?.addEventListener('click', async () => {
   catch { showToast('Select the text and copy it'); }
 });
 refreshVoice();
+
+// Supabase for Claude Desktop: sign-in, project, folder and "allow changes without asking".
+// The sign-ins are shared with Kairo; Claude Desktop's choice is its own (data/supabase.json).
+const sb = { state: null, projects: [], loginPoll: null };
+const sbApi = (path, opts) => api(`/api/supabase${path}`, opts);
+function sbSay(text, ok = true) {
+  const out = $('#sb-result');
+  if (!out) return;
+  out.textContent = text; out.classList.remove('hidden');
+  out.style.color = ok ? '' : 'var(--red)';
+}
+function sbRender() {
+  const st = sb.state; if (!st || !$('#sb-card')) return;
+  const s = st.settings || {};
+  const conns = st.connections || [];
+  const connSel = $('#sb-conn');
+  connSel.innerHTML = conns.length
+    ? `<option value="">Choose a sign-in…</option>${conns.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label || c.id)}${c.kind === 'token' && !/token/i.test(c.label || '') ? ' (token)' : ''}</option>`).join('')}`
+    : '<option value="">Not signed in</option>';
+  connSel.value = conns.some((c) => c.id === s.connectionId) ? s.connectionId : '';
+  $('#sb-remove').hidden = !connSel.value;
+  const projSel = $('#sb-project');
+  const list = sb.projects.slice();
+  if (s.project && !list.some((p) => p.ref === s.project.ref)) list.unshift({ ref: s.project.ref, name: s.project.name });
+  projSel.disabled = !connSel.value;
+  projSel.innerHTML = !connSel.value ? '<option value="">Sign in first</option>'
+    : `<option value="">${list.length ? 'Choose a project…' : 'No projects loaded (press ↻)'}</option>${list.map((p) => `<option value="${escapeHtml(p.ref)}">${escapeHtml(p.name || p.ref)}${p.status && p.status !== 'ACTIVE_HEALTHY' ? ` (${escapeHtml(String(p.status).toLowerCase().replace(/_/g, ' '))})` : ''}</option>`).join('')}`;
+  projSel.value = s.project?.ref || '';
+  $('#sb-test').disabled = !s.project;
+  $('#sb-auto').disabled = !s.project;
+  $('#sb-auto').checked = !!s.autoAllow;
+  if (document.activeElement !== $('#sb-folder')) $('#sb-folder').value = s.folder || '';
+  const pill = $('#sb-pill');
+  pill.textContent = !conns.length ? 'Not signed in' : !s.project ? 'Pick a project' : `${s.project.name}${st.mode && st.mode !== 'build' ? ` · ${st.mode} mode (read-only)` : ''}`;
+  pill.className = `pill ${s.project ? 'pill-active' : 'pill-muted'}`;
+}
+async function sbLoadProjects() {
+  const id = sb.state?.settings?.connectionId;
+  sb.projects = [];
+  if (!id || !(sb.state.connections || []).some((c) => c.id === id)) return;
+  try { sb.projects = (await sbApi(`/projects?connection=${encodeURIComponent(id)}`)).projects || []; }
+  catch (err) { sbSay(`Could not load projects: ${err.message}`, false); }
+}
+async function sbRefresh(withProjects = true) {
+  try { sb.state = await sbApi('/claude'); } catch { return; }
+  if (withProjects) await sbLoadProjects();
+  sbRender();
+  if ($('#sb-changes-box')?.open) sbLoadChanges();
+}
+async function sbSave(patch, toast) {
+  try { sb.state.settings = (await sbApi('/claude', { method: 'PUT', body: JSON.stringify(patch) })).settings; if (toast) showToast(toast); }
+  catch (err) { showToast(err.message); }
+  sbRender();
+}
+$('#sb-conn')?.addEventListener('change', async (e) => {
+  await sbSave({ connectionId: e.target.value });
+  await sbLoadProjects(); sbRender();
+});
+$('#sb-project')?.addEventListener('change', async (e) => {
+  const p = sb.projects.find((x) => x.ref === e.target.value);
+  await sbSave({ project: p ? { ref: p.ref, name: p.name } : null }, p ? `Claude Desktop now uses "${p.name}"` : undefined);
+  $('#sb-result').classList.add('hidden');
+  if ($('#sb-changes-box')?.open) sbLoadChanges();
+});
+$('#sb-refresh')?.addEventListener('click', () => sbRefresh(true));
+$('#sb-auto')?.addEventListener('change', (e) => sbSave({ autoAllow: e.target.checked }, e.target.checked ? 'Changes run without asking (risky ones still ask)' : 'Claude asks before every change'));
+$('#sb-folder-save')?.addEventListener('click', () => sbSave({ folder: $('#sb-folder').value }, $('#sb-folder').value.trim() ? 'Project folder saved' : 'Project folder cleared'));
+$('#sb-login')?.addEventListener('click', async () => {
+  try {
+    const before = new Set((sb.state?.connections || []).map((c) => c.id));
+    const r = await sbApi('/login', { method: 'POST' });
+    window.open(r.url, '_blank', 'noopener');
+    sbSay('Finish signing in in the browser tab that opened, then come back here.');
+    clearInterval(sb.loginPoll);
+    const started = Date.now();
+    sb.loginPoll = setInterval(async () => {
+      if (Date.now() - started > 5 * 60 * 1000) { clearInterval(sb.loginPoll); return; }
+      let st; try { st = await sbApi('/claude'); } catch { return; }
+      const added = (st.connections || []).find((c) => !before.has(c.id));
+      if (!added) return;
+      clearInterval(sb.loginPoll);
+      sb.state = st;
+      await sbSave({ connectionId: added.id });
+      await sbLoadProjects(); sbRender();
+      sbSay(`Signed in as ${added.label || 'Supabase'}. Now pick a project.`);
+    }, 2000);
+  } catch (err) { sbSay(err.message, false); }
+});
+$('#sb-token-save')?.addEventListener('click', async () => {
+  const input = $('#sb-token');
+  const token = input.value.trim();
+  if (!token) { showToast('Paste the token first'); return; }
+  try {
+    const r = await sbApi('/token', { method: 'POST', body: JSON.stringify({ token }) });
+    input.value = '';
+    sb.state = await sbApi('/claude');
+    await sbSave({ connectionId: r.connection.id }, 'Token saved');
+    await sbLoadProjects(); sbRender();
+  } catch (err) { input.value = ''; sbSay(err.message, false); }
+});
+$('#sb-remove')?.addEventListener('click', async () => {
+  const id = $('#sb-conn').value;
+  if (!id || !confirm('Forget this Supabase sign-in on this computer? Kairo workspaces that use it will need to sign in again.')) return;
+  try { await sbApi(`/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }); showToast('Sign-in removed'); } catch (err) { showToast(err.message); }
+  sbRefresh(true);
+});
+$('#sb-test')?.addEventListener('click', async () => {
+  const btn = $('#sb-test'); btn.disabled = true; btn.textContent = 'Testing…';
+  try { sbSay((await sbApi('/claude/test', { method: 'POST' })).text); } catch (err) { sbSay(err.message, false); }
+  btn.disabled = false; btn.textContent = 'Test connection';
+});
+async function sbLoadChanges() {
+  const box = $('#sb-changes');
+  if (!sb.state?.settings?.project) { box.textContent = 'Pick a project first.'; return; }
+  try {
+    const r = await sbApi('/claude/changes');
+    if (!r.changes.length) { box.textContent = 'No changes made through Claude Desktop yet.'; return; }
+    box.innerHTML = r.changes.map((c) => `<div class="sb-change"><div><strong>${escapeHtml(c.title)}</strong><small class="muted">${escapeHtml(new Date(c.at).toLocaleString())} · ${escapeHtml(c.id)}${c.undoOf ? ` · undo of ${escapeHtml(c.undoOf)}` : ''}${c.undoneBy ? ' · undone' : ''}${c.migrationFile ? ` · ${escapeHtml(c.migrationFile)}` : ''}</small>${c.lines.length ? `<pre class="sb-lines">${escapeHtml(c.lines.slice(0, 8).join('\n'))}</pre>` : ''}</div>${c.undoable && !c.undoneBy ? `<button class="btn btn-secondary btn-sm" data-sb-undo="${escapeHtml(c.id)}">Undo</button>` : ''}</div>`).join('');
+  } catch (err) { box.textContent = err.message; }
+}
+$('#sb-changes-box')?.addEventListener('toggle', (e) => { if (e.target.open) sbLoadChanges(); });
+$('#sb-changes')?.addEventListener('click', async (e) => {
+  const id = e.target.closest('[data-sb-undo]')?.dataset.sbUndo; if (!id) return;
+  e.target.disabled = true;
+  try {
+    const p = await sbApi('/claude/undo', { method: 'POST', body: JSON.stringify({ id, preview: true }) });
+    const conflicts = p.conflicts || [];
+    const msg = `Undo "${p.title}"?\n\n${p.steps.slice(0, 15).map((s, i) => `${i + 1}. ${s}`).join('\n')}${conflicts.length ? `\n\n⚠ Changed since: ${conflicts.join('; ')}\nUndoing overwrites those later changes.` : ''}`;
+    if (!confirm(msg)) { e.target.disabled = false; return; }
+    const r = await sbApi('/claude/undo', { method: 'POST', body: JSON.stringify({ id, force: conflicts.length > 0 }) });
+    sbSay(r.output); showToast('Change undone');
+  } catch (err) { sbSay(err.message, false); }
+  sbLoadChanges();
+});
+sbRefresh(true);

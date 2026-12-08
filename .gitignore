@@ -31,3 +31,6 @@ data/stt/
 # Supabase sign-ins (tokens)
 data/supabase.json
 data/supabase.json.*
+
+# Supabase change backups made through Claude Desktop (real rows from your database)
+data/supabase-backups/

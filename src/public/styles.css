@@ -562,3 +562,17 @@ th {
 .usage-provider { border-top: 1px solid var(--border, #2a2f3a); padding: 6px 0; }
 .usage-provider summary { display: flex; justify-content: space-between; cursor: pointer; padding: 6px 0; }
 .usage-removed { font-style: normal; font-weight: 400; font-size: 12px; }
+
+/* Supabase for Claude Desktop */
+.sb-grid { display: grid; gap: 12px; margin-top: 8px; }
+.sb-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sb-row select, .sb-row input { flex: 1 1 220px; min-width: 0; }
+.sb-token { margin-top: 6px; }
+.sb-token summary, .sb-changes summary { cursor: pointer; font-size: 0.9em; }
+.sb-token .sb-row { margin-top: 6px; }
+.sb-switch { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.sb-switch input { margin-top: 3px; }
+.sb-changes { margin-top: 12px; }
+.sb-change { display: flex; gap: 8px; justify-content: space-between; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border, rgba(127,127,127,.2)); }
+.sb-change small { display: block; }
+.sb-change .sb-lines { white-space: pre-wrap; font-size: 0.85em; margin: 4px 0 0; }

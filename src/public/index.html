@@ -186,6 +186,53 @@
           </div>
           <pre id="voice-result" class="model-test-result hidden" role="status" aria-live="polite" style="white-space:pre-wrap"></pre>
         </div>
+        <div class="card" id="sb-card" style="margin-bottom:16px">
+          <div class="card-header">
+            <div>
+              <h2>Supabase for Claude Desktop</h2>
+              <p class="muted">The Supabase project Claude Desktop works on (Kairo picks its own per workspace). Claude asks you before every change, only changes things in Build mode, and the gateway backs up rows first so any change can be undone.</p>
+            </div>
+            <span class="pill pill-muted" id="sb-pill" style="white-space:nowrap">Checking…</span>
+          </div>
+          <div class="sb-grid">
+            <div class="field">
+              <label for="sb-conn">1. Supabase sign-in</label>
+              <div class="sb-row">
+                <select id="sb-conn"><option value="">Not signed in</option></select>
+                <button class="btn btn-primary btn-sm" id="sb-login">Sign in with browser</button>
+                <button class="btn btn-ghost btn-sm" id="sb-remove" title="Forget this sign-in" hidden>Remove</button>
+              </div>
+              <details class="sb-token">
+                <summary class="muted">…or paste an access token</summary>
+                <div class="sb-row">
+                  <input id="sb-token" type="password" placeholder="sbp_… (supabase.com/dashboard/account/tokens)" autocomplete="off" />
+                  <button class="btn btn-secondary btn-sm" id="sb-token-save">Save token</button>
+                </div>
+              </details>
+            </div>
+            <div class="field">
+              <label for="sb-project">2. Project</label>
+              <div class="sb-row">
+                <select id="sb-project" disabled><option value="">Sign in first</option></select>
+                <button class="btn btn-ghost btn-sm" id="sb-refresh" title="Reload the project list">↻</button>
+                <button class="btn btn-secondary btn-sm" id="sb-test" disabled>Test connection</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="sb-folder">3. Project folder (optional, for storage uploads, Edge Function deploys and migration files)</label>
+              <div class="sb-row">
+                <input id="sb-folder" type="text" placeholder="C:\Users\you\Desktop\my-app" autocomplete="off" />
+                <button class="btn btn-secondary btn-sm" id="sb-folder-save">Save folder</button>
+              </div>
+            </div>
+            <label class="sb-switch"><input type="checkbox" id="sb-auto" disabled /> <span><strong>Allow changes without asking</strong> <small class="muted">— Claude still asks for risky ones (deleting data, dropping tables, settings). Undo still works.</small></span></label>
+          </div>
+          <pre id="sb-result" class="model-test-result hidden" role="status" aria-live="polite" style="white-space:pre-wrap"></pre>
+          <details class="sb-changes" id="sb-changes-box">
+            <summary>Recent changes made by Claude Desktop</summary>
+            <div id="sb-changes" class="muted">Pick a project first.</div>
+          </details>
+        </div>
         <div class="connect-grid">
           <div class="card">
             <div class="card-header">

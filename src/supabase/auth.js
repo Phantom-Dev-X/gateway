@@ -132,11 +132,11 @@ export async function addToken(token, label, { fetchImpl = fetch } = {}) {
 /** A valid bearer token for a connection, refreshing a browser sign-in when it expired. */
 export async function accessToken(connectionId, { fetchImpl = fetch, force = false } = {}) {
   const conn = getConnection(connectionId);
-  if (!conn) throw Object.assign(new Error('This Supabase connection no longer exists. Sign in again in Kairo Settings → Supabase.'), { status: 404 });
+  if (!conn) throw Object.assign(new Error('This Supabase connection no longer exists. Sign in again (Kairo Settings → Supabase, or the gateway dashboard for Claude Desktop).'), { status: 404 });
   if (conn.kind === 'token') return conn.token;
   const fresh = conn.accessToken && (!conn.expiresAt || conn.expiresAt - Date.now() > 60_000);
   if (fresh && !force) return conn.accessToken;
-  if (!conn.refreshToken) throw Object.assign(new Error('The Supabase sign-in expired. Sign in again in Kairo Settings → Supabase.'), { status: 401 });
+  if (!conn.refreshToken) throw Object.assign(new Error('The Supabase sign-in expired. Sign in again (Kairo Settings → Supabase, or the gateway dashboard for Claude Desktop).'), { status: 401 });
   const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: conn.refreshToken, client_id: conn.clientId, ...(conn.clientSecret ? { client_secret: conn.clientSecret } : {}) }, fetchImpl);
   conn.accessToken = t.access_token;
   if (t.refresh_token) conn.refreshToken = t.refresh_token;

@@ -342,7 +342,8 @@ export function applySmartTokenSaver(payload, options = {}) {
         name.endsWith('write_file') || name.endsWith('edit_file') ||
         name.endsWith('run_command') ||
         name.includes('create_artifact') || name.includes('update_artifact') || name.includes('present_files') ||
-        name.includes('backgzs round')
+        name.includes('backgzs round') ||
+        name.endsWith('supabase_change') || name.endsWith('supabase_undo')
       )) {
         return false;
       }
