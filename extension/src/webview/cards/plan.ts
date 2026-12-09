@@ -6,6 +6,7 @@ import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { append, bumpThinking } from "../chat/conversation";
 import { endCountdown, registerCountdown } from "./countdown";
+import { addReview, closeReview, restoreReviewButton } from "./review";
 import type { PlanCardStatus, PlanDraft } from "../../shared/protocol";
 
 /* ================= Build mode: propose_plan ================= */
@@ -39,7 +40,7 @@ function setStatus(c: HTMLElement, status: PlanCardStatus, feedback?: string) {
   if (status === "read") actions.innerHTML = `<span class="answer-sent">Read-only plan — Kairo continues automatically.</span>`;
   else if (status === "auto") actions.innerHTML = `<span class="answer-sent">Auto-approved after the countdown (your “file edits” setting).</span>`;
   else if (status === "approved") actions.innerHTML = `<span class="answer-sent">Approved — Kairo is carrying it out.</span>`;
-  else if (status === "changes") actions.innerHTML = `<span class="answer-sent" style="color:#edc783">You asked for changes${feedback ? `: “${esc(feedback)}”` : ""}</span>`;
+  else if (status === "changes") actions.innerHTML = `<span class="answer-sent" style="color:#edc783">${feedback && /^A second reviewer checked this plan/.test(feedback) ? "Sent the reviewer's findings: Kairo is revising the plan." : `You asked for changes${feedback ? `: “${esc(feedback.length > 220 ? feedback.slice(0, 217) + "…" : feedback)}”` : ""}`}</span>`;
   else if (status === "rejected") actions.innerHTML = `<span class="answer-sent" style="color:#f3b3ba">Rejected — no files will be changed.</span>`;
   else if (status === "cancelled") actions.innerHTML = `<span class="answer-sent" style="color:#7f8ca2">Stopped before a decision.</span>`;
 }
@@ -70,6 +71,7 @@ export function addPlanProposal(callId: string, p: ProposalData, status: "read" 
   actions.append(approve, change, reject);
   const decide = (approved: boolean, feedback?: string, silent = false, auto = false) => {
     if (!pending.has(callId)) return;
+    closeReview(callId);
     pending.delete(callId);
     appliers.delete(callId);
     autoAppliers.delete(callId);
@@ -88,6 +90,8 @@ export function addPlanProposal(callId: string, p: ProposalData, status: "read" 
   registerCountdown(callId, c, () => decide(true), "starts");
   approve.addEventListener("click", () => decide(true));
   reject.addEventListener("click", () => decide(false));
+  // Second opinion (the button): "Send fixes" asks Kairo for a revised plan with the findings.
+  addReview(callId, c, (feedback) => decide(false, feedback), false, { kind: "plan" });
   change.addEventListener("click", () => {
     actions.innerHTML = "";
     const row = el("div", "feedback-row");
@@ -183,7 +187,7 @@ export function tellKairoBox(onSend: (text: string) => void, onCancel: () => voi
 }
 
 /** Overview card + draft plan card with Finalize Plan (Plan mode). */
-export function addDraft(d: PlanDraft) {
+export function addDraft(d: PlanDraft, reviewId?: string) {
   append(overviewBlock(d));
   const block = draftBlock(d, false);
   append(block, true);
@@ -199,11 +203,20 @@ export function addDraft(d: PlanDraft) {
   const card = $(".draft-card", block) as HTMLElement;
   let box: HTMLElement | null = null;
   const closeBox = () => { box?.remove(); box = null; };
+  // Second opinion on the draft (the button): "Send fixes" asks Kairo to revise the plan with them.
+  const endReview = () => { if (reviewId) closeReview(reviewId); };
+  if (reviewId) addReview(reviewId, card, (feedback) => {
+    if (state.busy || entry.finalized) return;
+    closeBox(); endReview();
+    actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Sent the reviewer's findings: Kairo is revising this plan.</span>`;
+    send({ type: "revisePlan", text: feedback });
+  }, false, { actions, before: $(".draft-footer", block) as HTMLElement, kind: "plan" });
   tell.addEventListener("click", () => {
     if (state.busy || entry.finalized) return;
     if (box) { ($("textarea", box) as HTMLTextAreaElement).focus(); return; }
     box = tellKairoBox((text) => {
       closeBox();
+      endReview();
       actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Sent: Kairo is revising this plan.</span>`;
       send({ type: "revisePlan", text });
     }, closeBox);
@@ -211,6 +224,7 @@ export function addDraft(d: PlanDraft) {
     const shown = box; setTimeout(() => shown.scrollIntoView({ block: "center" }), 60);
   });
   const markFinalizing = () => {
+    endReview();
     actions.innerHTML = `<span class="answer-sent">Finalizing — splitting into stages…</span>`;
     ($(".draft-badge", block) as HTMLElement).textContent = "FINALIZING";
     entry.finalized = true;
@@ -226,6 +240,7 @@ export function addDraft(d: PlanDraft) {
   activeDraft = {
     discussed: () => {
       if (entry.finalized) return;
+      endReview();
       actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Kept discussing: Kairo will revise this plan.</span>`;
       state.awaitingPlan = false;
     },
@@ -240,12 +255,13 @@ export function addDraft(d: PlanDraft) {
       why.style.color = "#f3b3ba";
       why.textContent = `Finalizing failed: ${error.slice(0, 160)}`;
       actions.append(why, later, tell, fin);
+      if (reviewId) restoreReviewButton(reviewId);
       state.awaitingPlan = true;
     },
   };
   later.addEventListener("click", () => {
     if (state.busy) return;
-    closeBox();
+    closeBox(); endReview();
     actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Okay — tell me what to change.</span>`;
     send({ type: "discussPlan" });
   });

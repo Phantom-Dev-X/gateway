@@ -57,6 +57,15 @@ export interface PromptOptions {
   contextNotes?: string;
   /** Pre-rendered <project_rules> block (AGENTS.md, CLAUDE.md, .kairo/rules …). */
   projectRules?: string;
+  /** How this project is checked after a change (.kairo/verify.txt or found from its files); [] = unknown. */
+  verify?: string[];
+}
+
+/** The Build-mode rule that names the project's verify command (or asks the AI to find one). */
+export function verifyRule(verify: string[] | undefined): string {
+  if (verify === undefined) return "";
+  if (verify.length) return `\n- **This project's verify command: ${verify.map((c) => `\`${c}\``).join(" and ")} (from .kairo/verify.txt). After you change code it must pass before you say the work is done.** Other checks do not replace it: a bare \`npx tsc\` checks nothing when tsconfig.json only references other configs, and the build also catches import/export mistakes. If it truly cannot run here, say exactly why and what the user should run.`;
+  return "\n- **No verify command is saved for this project yet** (no build script found, e.g. a bot or scripts). After you change code, work out the most reliable check that proves the change works cleanly and exits by itself: the tests, a type check, `node --check` on the changed files, or importing/starting the program in a mode that stops on its own (never a server or bot that keeps running). Run it with run_command and \"verify\": true; when it passes, Kairo saves it in .kairo/verify.txt for next time.";
 }
 
 export function buildSystemPrompt(rootName: string, mode: GatewayMode, extra?: string, autoCommandsOrOpts: boolean | PromptOptions = false): string {
@@ -211,7 +220,7 @@ ${planFirst ? `- Before changing files → propose_plan {"summary": "...", "step
 - Change only what the task needs: no unrelated refactors, reformatting or comment churn. Keep code secure (no injection, no hard-coded secrets).
 
 # Verification and self-review
-- Final check after code changes, before you finish: run the project's existing checks with run_command (from package.json scripts or equivalent: build, type check, lint, tests; they run without asking). If one fails, fix the cause and rerun until all pass; never weaken or delete tests to pass. Ask the user before writing NEW tests. Stop only when truly stuck (same error after several different fixes) and say exactly what still fails. If no check can run, say how the user can verify.
+- Final check after code changes, before you finish: run the project's existing checks with run_command (from package.json scripts or equivalent: build, type check, lint, tests; they run without asking). If one fails, fix the cause and rerun until all pass; never weaken or delete tests to pass. Ask the user before writing NEW tests. Stop only when truly stuck (same error after several different fixes) and say exactly what still fails. If no check can run, say how the user can verify.${mode === "build" && !opts.reviewOnly ? verifyRule(opts.verify) : ""}
 - Before the final reply, review get_diff scope "this_request": exactly what was asked? callers and imports consistent? edge cases (empty, missing, errors)? nothing half-done?
 
 # Fixing errors
@@ -231,9 +240,6 @@ Money, payouts, bank details, auth, permissions and personal data are high stake
 - SQL (Postgres, Supabase): SECURITY DEFINER bypasses RLS, so prefer SECURITY INVOKER; if DEFINER is needed, check the caller inside and SET search_path = ''. New functions are executable by PUBLIC (anon included): REVOKE EXECUTE ... FROM PUBLIC, anon, then GRANT only to the roles that need it. Every new table with user data gets RLS and a policy per operation. UNIQUE treats NULLs as different: use NOT NULL or NULLS NOT DISTINCT. UPDATE and DELETE have no ORDER BY or LIMIT (pick the row by key in a subquery). Enforce invariants (one primary account, the first account becomes primary) with constraints, partial unique indexes or triggers, not only app code. Qualify names with the schema.
 - After a failed attempt, re-check the whole change against this list, not only the line that failed.
 When you propose such a change, state in one line what you checked.`);
-
-  if (mode === "build" && !opts.reviewOnly) sections.push(`# Second opinion
-**Add "second_opinion": true to run_command, edit_file or write_file whenever you are not sure it is right, and ALWAYS for risky work: money, payments, bank details, login/auth, permissions, deleting or overwriting data, migrations, deploy/publish, git push/reset.** A different AI checks it before it runs and the user sees the verdict; say what worries you in "second_opinion_focus". If it finds problems, the user may send you its fixes: apply all of them. Supabase changes are checked automatically.`);
 
   sections.push(`# Judgment
 - Ask when something important is missing: which project, folder or file; what exactly should happen; which of several options; anything destructive or only the user can decide. Ask with ask_question (2-4 options) before searching widely or guessing. Small details the code settles: decide, proceed and state the assumption.

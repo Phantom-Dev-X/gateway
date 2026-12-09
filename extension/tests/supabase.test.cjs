@@ -419,7 +419,7 @@ test('0.16.31: no review starts by itself unless Kairo asks; the Second opinion 
   }
 });
 
-test('0.16.31: "second_opinion": true starts the review itself; the reviewer thinks first; only the findings go back to Kairo', async () => {
+test('0.16.33: Build mode works step by step: "second_opinion" from Kairo is ignored; the button still reviews (thinking first, only findings go back)', async () => {
   const calls = [];
   const { agent, events, bodies } = makeLoop([
     [['run_command', { command: 'npm run migrate', second_opinion: true, second_opinion_focus: 'does it drop the old column?' }]],
@@ -430,6 +430,7 @@ test('0.16.31: "second_opinion": true starts the review itself; the reviewer thi
       return { thinking: 'NATIVE-THOUGHTS about the column', text: '<think>INLINE-THOUGHTS</think>{"verdict":"issues","summary":"It drops a column.","issues":[{"severity":"high","problem":"Drops images.url","fix":"Copy it first"}]}' };
     },
     onEvent: (m, agent) => {
+      if (m.type === 'terminalRequest' && m.status === 'pending') setTimeout(() => { assert.equal(calls.length, 0, 'nothing started by itself'); agent.review(m.callId); }, 30);
       if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false, 'once', `A second reviewer checked this change and found problems. Fix ALL of them:\n1. [high] ${m.issues[0].problem} Fix: ${m.issues[0].fix}`);
     },
   });
@@ -437,10 +438,10 @@ test('0.16.31: "second_opinion": true starts the review itself; the reviewer thi
   const term = events.find((e) => e.type === 'terminalRequest');
   assert.equal(term.status, 'pending');
   const running = events.find((e) => e.type === 'reviewResult' && e.status === 'running');
-  assert.match(running.asked, /Kairo asked for this check: does it drop the old column\?/);
+  assert.equal(running.asked, undefined, 'Kairo did not ask: the user pressed the button');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].opts.reasoning, true); assert.equal(calls[0].opts.maxTokens, 12000);
-  assert.match(calls[0].messages[1].content, /look closely at: does it drop the old column\?/);
+  assert.doesNotMatch(calls[0].messages[1].content, /look closely at/);
   const done = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
   assert.equal(done.verdict, 'issues');
   assert.match(done.thinking, /NATIVE-THOUGHTS/); assert.match(done.thinking, /INLINE-THOUGHTS/);
@@ -449,28 +450,58 @@ test('0.16.31: "second_opinion": true starts the review itself; the reviewer thi
   assert.doesNotMatch(result, /THOUGHTS/, 'the thinking never reaches Kairo');
 });
 
-test('0.16.31: auto-approve waits for the second opinion: "looks right" then the countdown; problems stop it', async () => {
-  let n = 0;
+test('0.16.33: auto-approve terminal just counts down: "second_opinion" no longer holds it for a review', async () => {
+  let reviews = 0;
   const { agent, events } = makeLoop([
     [['run_command', { command: 'echo one', second_opinion: true }]],
-    [['run_command', { command: 'echo two', second_opinion: true }]],
+    [['run_command', { command: 'echo two' }]],
   ], {
     permissions: { autoTerminal: true },
     decide: () => null,
-    complete: async () => (++n === 1
-      ? { text: '{"verdict":"ok","summary":"Fine.","issues":[]}' }
-      : { text: '{"verdict":"issues","summary":"Wrong.","issues":[{"severity":"medium","problem":"p","fix":"f"}]}' }),
-    onEvent: (m, agent) => { if (m.type === 'approvalCountdown' && /found problems/.test(m.held || '')) agent.approve(m.callId, false); },
+    complete: async () => { reviews++; return { text: '{"verdict":"ok","summary":"Fine.","issues":[]}' }; },
   });
   await agent.send('run both', [], 'SONNET', { turnId: 'T17' });
   const [one, two] = events.filter((e) => e.type === 'terminalRequest');
   assert.equal(one.status, 'countdown'); assert.equal(two.status, 'countdown');
-  const forOne = events.filter((e) => e.callId === one.callId).map((e) => e.type === 'approvalCountdown' ? (e.until ? 'countdown' : 'held') : e.type === 'reviewResult' ? `review-${e.status}` : e.type);
-  assert.ok(forOne.indexOf('review-done') < forOne.indexOf('countdown'), `countdown after the review: ${forOne}`);
-  assert.ok(forOne.includes('autoApproved'));
-  assert.ok(events.some((e) => e.type === 'approvalCountdown' && e.callId === one.callId && /after the second opinion says it looks right/.test(e.held || '')));
-  assert.ok(!events.some((e) => e.type === 'autoApproved' && e.callId === two.callId), 'problems: not approved by itself');
-  assert.ok(!events.some((e) => e.type === 'approvalCountdown' && e.callId === two.callId && e.until), 'and no countdown started');
+  assert.ok(events.some((e) => e.type === 'autoApproved' && e.callId === one.callId));
+  assert.ok(events.some((e) => e.type === 'autoApproved' && e.callId === two.callId));
+  assert.equal(reviews, 0, 'no review started by itself');
+  assert.ok(!events.some((e) => e.type === 'reviewResult'));
+});
+
+test('0.16.33: plans get the second opinion: a finalized plan is reviewed by itself (setting on); re-shown or paused plans are not', async () => {
+  const calls = [];
+  const { agent, events } = makeLoop([], {
+    mode: 'plan',
+    complete: async (_g, messages) => { calls.push(messages); return { text: '{"verdict":"issues","summary":"Misses the importers.","issues":[{"severity":"high","problem":"SellersInfo.tsx imports it with {}","fix":"Update the import"}]}' }; },
+  });
+  const plan = { title: 'Tags', stages: [{ group: 'SONNET', title: 'Save tags', summary: 'business_tags', prompt: 'Edit SellerSettingsService.ts', files: ['src/a.ts'] }] };
+  agent.postPlanReady(plan, false, true);
+  const ready = events.find((e) => e.type === 'planReady');
+  assert.match(ready.reviewId, /^plan-final-/); assert.equal(ready.review, 'auto');
+  for (let i = 0; i < 100 && !events.some((e) => e.type === 'reviewResult' && e.status === 'done'); i++) await new Promise((r) => setTimeout(r, 10));
+  const done = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
+  assert.equal(done.callId, ready.reviewId); assert.equal(done.verdict, 'issues');
+  assert.match(calls[0][0].content, /SECOND OPINION on a plan/);
+  assert.match(calls[0][1].content, /The plan \(staged plan\): Tags[\s\S]*Stage 1 \(SONNET\): Save tags[\s\S]*src\/a\.ts/);
+  events.length = 0;
+  agent.postPlanReady(plan);
+  const again = events.find((e) => e.type === 'planReady');
+  assert.match(again.reviewId, /^plan-final-/, 'the button still works');
+  assert.equal(again.review, undefined);
+  assert.equal(calls.length, 1);
+  events.length = 0;
+  agent.postPlanReady(plan, true);
+  assert.equal(events.find((e) => e.type === 'planReady').reviewId, undefined);
+});
+
+test('0.16.33: the setting off: a finalized plan is not reviewed by itself', async () => {
+  let reviews = 0;
+  const { agent, events } = makeLoop([], { mode: 'plan', permissions: { autoReview: false }, complete: async () => { reviews++; return { text: '{"verdict":"ok","summary":"","issues":[]}' }; } });
+  agent.postPlanReady({ title: 'T', stages: [{ group: 'HAIKU', title: 's', summary: '', prompt: 'p', files: [] }] }, false, true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(events.find((e) => e.type === 'planReady').review, undefined);
+  assert.equal(reviews, 0);
 });
 
 test('0.16.31: auto-approve edits count down once per file; "Wait, I\'ll decide" stops it until you choose', async () => {

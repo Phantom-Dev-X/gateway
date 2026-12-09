@@ -267,12 +267,12 @@ function onHost(msg: ToWebview) {
       chat.notesDone(); chat.finishAssistant(); chat.hideThinking();
       addPlanProposal(msg.callId, { summary: msg.summary, steps: msg.steps, files: msg.files, verification: msg.verification }, msg.status);
       break;
-    case "draftPlan": closeTurn(); addDraft(msg.draft); break;
+    case "draftPlan": closeTurn(); addDraft(msg.draft, msg.reviewId); break;
     case "planFinalizing": chat.addNote("Finalizing the plan into stages…"); chat.showThinking("Finalizing"); break;
     case "finalizeFromChat": draftFinalizing(); break;
     case "finalizeFailed": chat.hideThinking(); draftFinalizeFailed(msg.error); break;
     case "replaceAnswer": chat.replaceAnswer(msg.text); break;
-    case "planReady": chat.hideThinking(); showStagePlan(msg.plan, msg.paused, msg.resumeNotBefore, state.replaying || !!msg.restore); break;
+    case "planReady": chat.hideThinking(); showStagePlan(msg.plan, msg.paused, msg.resumeNotBefore, state.replaying || !!msg.restore, msg.reviewId, msg.review === "auto"); break;
     case "planStarted": planStarted(msg.plan, state.replaying); break;
     case "planNotStarted": planNotStarted(msg.text); break;
     case "runStart": state.runFrom = { runId: msg.runId, index: state.entries.length }; break;

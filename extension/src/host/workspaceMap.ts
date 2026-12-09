@@ -6,6 +6,7 @@ import type { MapStateView, ToWebview } from "../shared/protocol";
 import { registerExtraTool, ToolResult } from "../tools/index";
 import { SKIP_DIRS, isCode } from "../workspace/files";
 import { SCAN_PHASES, WorkspaceFacts, scanWorkspace } from "../workspace/scanner";
+import { detectVerify, readVerifyFile, saveVerify } from "../agent/verify";
 import { MapNarrative, compactMap, mapSection, narrativeMessages, parseNarrative, renderMap, summarize } from "../workspace/mapWriter";
 
 interface SavedMap { version: 1; createdAt: number; updatedAt: number; facts: WorkspaceFacts; narrative: MapNarrative | null }
@@ -120,6 +121,12 @@ export class WorkspaceMapService implements vscode.Disposable {
       const now = Date.now();
       this.saved = { version: 1, createdAt: previous?.createdAt ?? now, updatedAt: now, facts, narrative };
       await this.persist();
+      // The project's rule for "done": its real build (or check) goes into .kairo/verify.txt the first
+      // time the map is made. The user can edit it; Kairo must see it pass after code changes.
+      if (readVerifyFile(this.root) === null) {
+        const found = detectVerify(this.root);
+        if (found.length) saveVerify(this.root, found, `Found by the workspace map on ${new Date(now).toISOString().slice(0, 10)}. Edit it if your project checks changes another way.`);
+      }
       this.startWatching();
       this.post({ type: "mapState", ...this.savedView(), background });
     } catch (err: any) {

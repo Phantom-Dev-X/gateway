@@ -12,35 +12,41 @@ import type { ReviewIssue, ToWebview } from "../../shared/protocol";
  * "Send fixes to Kairo" declines the change and gives Kairo only the findings, so it proposes a
  * corrected version (which asks again).
  */
-interface ReviewSlot { card: HTMLElement; box: HTMLElement; btn: HTMLButtonElement; sendBack: (feedback: string) => void; issues: ReviewIssue[]; summary: string }
+interface ReviewSlot { card: HTMLElement; box: HTMLElement; btn: HTMLButtonElement; sendBack: (feedback: string) => void; issues: ReviewIssue[]; summary: string; kind: "change" | "plan"; actions: HTMLElement }
+
+/** Where the button and the verdict go when the card has no ".approval-actions" row (plans). */
+export interface ReviewPlace { actions?: HTMLElement; before?: HTMLElement; kind?: "change" | "plan" }
 const slots = new Map<string, ReviewSlot>();
 
 /**
  * Add the Second opinion button (into the card's actions) and the place for the verdict (above the
  * actions). `auto`: a review already started (sensitive change), so show it as running.
  */
-export function addReview(callId: string, card: HTMLElement, sendBack: (feedback: string) => void, auto = false) {
-  const actions = $(".approval-actions", card) as HTMLElement | null;
+export function addReview(callId: string, card: HTMLElement, sendBack: (feedback: string) => void, auto = false, place: ReviewPlace = {}) {
+  const actions = place.actions || ($(".approval-actions", card) as HTMLElement | null);
   if (!actions) return;
+  const kind = place.kind || "change";
   const box = el("div", "review-box");
   box.hidden = true;
-  actions.before(box);
+  (place.before || actions).before(box);
   const btn = el("button", "btn small review-btn", "Second opinion") as HTMLButtonElement;
   btn.type = "button";
-  btn.title = "Ask another AI to check this for mistakes, missed edge cases and security problems before you decide";
+  btn.title = kind === "plan"
+    ? "Ask another AI to check this plan for missing steps, wrong files, edge cases and security problems before you approve it"
+    : "Ask another AI to check this for mistakes, missed edge cases and security problems before you decide";
   btn.addEventListener("click", () => {
     btn.disabled = true;
     send({ type: "review", callId });
   });
   actions.appendChild(btn);
-  slots.set(callId, { card, box, btn, sendBack, issues: [], summary: "" });
+  slots.set(callId, { card, box, btn, sendBack, issues: [], summary: "", kind, actions });
   if (auto) showRunning(callId, "");
 }
 
 /** Put the button back after the actions were rebuilt (e.g. the terminal card's "Back"). */
 export function restoreReviewButton(callId: string) {
   const s = slots.get(callId);
-  const actions = s && ($(".approval-actions", s.card) as HTMLElement | null);
+  const actions = s && s.actions.isConnected ? s.actions : s && ($(".approval-actions", s.card) as HTMLElement | null);
   if (s && actions && !actions.contains(s.btn)) actions.appendChild(s.btn);
 }
 
@@ -122,14 +128,16 @@ export function reviewResult(msg: Extract<ToWebview, { type: "reviewResult" }>) 
     // The fixes go to Kairo: this version is not run, Kairo corrects it and shows you a new card.
     const back = el("button", "btn small primary review-send", "Send fixes to Kairo") as HTMLButtonElement;
     back.type = "button";
-    back.title = "Don't run this version: Kairo gets only the reviewer's findings (not its thinking), fixes the change and asks you again";
+    back.title = s.kind === "plan"
+      ? "Kairo gets only the reviewer's findings (not its thinking), checks each against the code, revises the plan and shows it again"
+      : "Don't run this version: Kairo gets only the reviewer's findings (not its thinking), fixes the change and asks you again";
     back.addEventListener("click", () => {
       const cur = slots.get(msg.callId);
       if (!cur) return;
-      cur.sendBack(reviewFeedback(cur.issues, cur.summary));
+      cur.sendBack(reviewFeedback(cur.issues, cur.summary, cur.kind));
     });
     row.appendChild(back);
-    const hint = el("small", "review-hint", "Kairo fixes these and shows you the corrected version. Or decide below.");
+    const hint = el("small", "review-hint", s.kind === "plan" ? "Kairo revises the plan with the points that are right and shows it again. Or decide yourself." : "Kairo fixes these and shows you the corrected version. Or decide below.");
     row.appendChild(hint);
   } else if (verdict === "unclear") {
     // No findings to send: offer to ask again instead.

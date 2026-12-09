@@ -18,14 +18,13 @@ const fn = (name: string, description: string, properties: Record<string, unknow
 const PATH = { type: "string", description: "Workspace-relative path with forward slashes, e.g. \"src/app.ts\". Not absolute, no leading slash." };
 
 /**
- * Kairo decides when a command or edit gets a second opinion (another AI checks it before it runs).
- * Bold, so weak models notice it.
+ * Build mode works step by step: commands and edits get a second opinion only when the user taps
+ * the button on the card (Kairo no longer asks for one). "verify" marks a command as the project's
+ * way to check a change when it has no saved one (.kairo/verify.txt).
  */
-const SECOND_OPINION = {
-  second_opinion: { type: "boolean", description: "**true = a different AI checks this before it runs, and the user sees its verdict.** Set it whenever you are not sure it is right, and ALWAYS for risky work: money, payments, bank details, login/auth, permissions, deleting or overwriting data, migrations, deploy/publish, git push/reset. Leave it out for routine steps." },
-  second_opinion_focus: { type: "string", description: "Optional, with second_opinion: what the reviewer should look at closely (e.g. \"can a seller read another seller's bank account?\")." },
+const VERIFY_ARG = {
+  verify: { type: "boolean", description: "true = this command is how this project is checked after a change (only when no verify command is saved yet). When it passes, Kairo saves it in .kairo/verify.txt and uses it from now on. It must exit by itself and prove the change works." },
 };
-const SECOND_OPINION_NOTE = " **Unsure, or risky (money, auth, data loss, deploy)? Add \"second_opinion\": true.**";
 
 export const TOOL_DEFS: ToolDef[] = [
   fn(
@@ -172,7 +171,7 @@ export const TOOL_DEFS: ToolDef[] = [
       "`target` must be copied EXACTLY from the current file (same whitespace/indentation, WITHOUT the line-number prefixes from read_file) and must occur exactly once — include 2-5 surrounding lines to make it unique. " +
       "To make several changes, call edit_file several times (in one response if they don't overlap). To insert code, use a nearby existing line as target and put it plus the new code in replacement. To delete code, use an empty replacement. " +
       "If the target appears several times, either add more context or pass start_line, end_line and expected_sha256 from a fresh read_file. " +
-      "Example: {\"path\":\"src/app.ts\",\"target\":\"const port = 3000;\",\"replacement\":\"const port = Number(process.env.PORT) || 3000;\"}" + SECOND_OPINION_NOTE,
+      "Example: {\"path\":\"src/app.ts\",\"target\":\"const port = 3000;\",\"replacement\":\"const port = Number(process.env.PORT) || 3000;\"}",
     {
       path: PATH,
       target: { type: "string", description: "Exact existing text to replace (copied verbatim from the file, no line numbers)." },
@@ -180,7 +179,6 @@ export const TOOL_DEFS: ToolDef[] = [
       start_line: { type: "integer", description: "Optional 1-based start of the range that contains target; requires end_line and expected_sha256." },
       end_line: { type: "integer", description: "Optional 1-based inclusive end of that range." },
       expected_sha256: { type: "string", description: "Full-file SHA-256 printed by read_file. Required with a line range." },
-      ...SECOND_OPINION,
     },
     ["path", "target", "replacement"]
   ),
@@ -188,11 +186,10 @@ export const TOOL_DEFS: ToolDef[] = [
     "write_file",
     "Create a NEW file, or completely replace a small file, with the full content you provide (parent folders are created). " +
       "Use edit_file instead for changing part of an existing file. Never write partial content or placeholders like \"// ...rest unchanged\" — the file will contain exactly `content`. " +
-      "Example: {\"path\":\"src/utils/slugify.ts\",\"content\":\"export function slugify(s: string) {\\n  return s.toLowerCase().replace(/\\\\s+/g, '-');\\n}\\n\"}" + SECOND_OPINION_NOTE,
+      "Example: {\"path\":\"src/utils/slugify.ts\",\"content\":\"export function slugify(s: string) {\\n  return s.toLowerCase().replace(/\\\\s+/g, '-');\\n}\\n\"}",
     {
       path: PATH,
       content: { type: "string", description: "The complete file content." },
-      ...SECOND_OPINION,
     },
     ["path", "content"]
   ),
@@ -212,8 +209,8 @@ export const TOOL_DEFS: ToolDef[] = [
     "Run a shell command in the workspace root and return its output (last 4000 characters; 60 s timeout). " +
       "Use for builds, tests, type checks, linters, git, and package managers. Do NOT use it to read, list, search or edit files: grep, rg, ls, dir, tree, find, cat, head and tail are refused — use search_files, list_files and read_file (faster, no approval). Filtering a command's output (`npx tsc 2>&1 | grep error`) is fine. " +
       "Use the syntax of the user's shell shown in <environment>. Never run long-lived servers/watchers (they time out) or destructive commands without being asked. " +
-      "Example: {\"command\":\"npm test\"}" + SECOND_OPINION_NOTE,
-    { command: { type: "string", description: "The command line to execute." }, ...SECOND_OPINION },
+      "Example: {\"command\":\"npm test\"}",
+    { command: { type: "string", description: "The command line to execute." }, ...VERIFY_ARG },
     ["command"]
   ),
   fn(
@@ -541,7 +538,7 @@ const ALIASES: Record<string, Record<string, string[]>> = {
 };
 
 const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results", "limit", "before", "after", "context"]);
-const BOOL_FIELDS = new Set(["regex", "case_sensitive", "screenshot", "force_google", "include_code", "second_opinion"]);
+const BOOL_FIELDS = new Set(["regex", "case_sensitive", "screenshot", "force_google", "include_code", "second_opinion", "verify"]);
 
 /**
  * Repair common argument mistakes: alias keys, numbers sent as strings, booleans as strings,

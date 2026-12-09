@@ -114,20 +114,33 @@ test('0.16.31: Kairo asks for a second opinion with "second_opinion" (true, "tru
   assert.deepEqual(review.secondOpinionOf('not json'), { asked: false });
 });
 
-test('0.16.31: the second_opinion switch is on run_command, edit_file and write_file, in bold', () => {
+test('0.16.33: Build mode is button-only: no second_opinion switch on the tools; run_command has "verify"', () => {
   const defs = load('src/tools/definitions.ts', 'review-ui-defs-bundle');
   for (const name of ['run_command', 'edit_file', 'write_file']) {
     const t = defs.TOOL_DEFS.find((d) => d.function.name === name).function;
-    assert.equal(t.parameters.properties.second_opinion.type, 'boolean', name);
-    assert.match(t.parameters.properties.second_opinion.description, /^\*\*true = a different AI checks this/);
-    assert.ok(t.parameters.properties.second_opinion_focus, name);
-    assert.ok(!(t.parameters.required || []).includes('second_opinion'), 'optional');
-    assert.match(t.description, /\*\*Unsure, or risky .*"second_opinion": true\.\*\*/);
+    assert.ok(!t.parameters.properties.second_opinion, name);
+    assert.ok(!t.parameters.properties.second_opinion_focus, name);
+    assert.doesNotMatch(t.description, /second_opinion/, name);
   }
-  assert.ok(!defs.TOOL_DEFS.find((d) => d.function.name === 'read_file').function.parameters.properties.second_opinion);
-  assert.equal(defs.normalizeToolArgs('run_command', { command: 'x', second_opinion: 'true' }).args.second_opinion, true, 'a "true" string becomes true');
+  const run = defs.TOOL_DEFS.find((d) => d.function.name === 'run_command').function;
+  assert.equal(run.parameters.properties.verify.type, 'boolean');
+  assert.match(run.parameters.properties.verify.description, /\.kairo\/verify\.txt/);
+  assert.deepEqual(run.parameters.required, ['command']);
+  assert.equal(defs.normalizeToolArgs('run_command', { command: 'x', verify: 'true' }).args.verify, true, 'a "true" string becomes true');
 });
 
+test('0.16.33: plan subjects and plan feedback for the reviewer', () => {
+  const d = review.draftPlanSubject({ title: 'Tags', overview: 'Save tags', risks: ['imports'], steps: [{ title: 'Edit service', detail: 'add business_tags' }] });
+  assert.equal(d.kind, 'plan'); assert.match(d.body, /1\. Edit service\n   add business_tags/); assert.match(d.body, /Risks noted: imports/);
+  const p = review.proposalSubject({ summary: 'Fix tags', steps: ['a', 'b'], files: ['src/x.ts'], verification: 'npm run build' });
+  assert.match(p.body, /Files: src\/x\.ts/); assert.match(p.body, /Verify: npm run build/);
+  const msgs = review.reviewMessages(p, { goal: 'fix tags' });
+  assert.match(msgs[0].content, /SECOND OPINION on a plan/); assert.match(msgs[0].content, /changed export breaks the files that import it/);
+  assert.match(msgs[1].content, /The plan \(plan\): Fix tags/);
+  const fb = review.reviewFeedback([{ severity: 'high', problem: 'p', fix: 'f' }], '', 'plan');
+  assert.match(fb, /^A second reviewer checked this plan/); assert.match(fb, /which points you left out and why/); assert.doesNotMatch(fb, /Fix ALL/);
+  assert.match(review.reviewFeedback([{ severity: 'low', problem: 'p' }]), /Fix ALL/, 'changes keep their wording');
+});
 test('feedback for Kairo lists every issue with its fix', () => {
   const t = review.reviewFeedback([{ severity: 'high', problem: 'A', fix: 'B' }, { severity: 'low', problem: 'C', fix: '' }]);
   assert.match(t, /1\. \[high\] A Fix: B/); assert.match(t, /2\. \[low\] C$/m); assert.match(t, /Fix ALL of them/);

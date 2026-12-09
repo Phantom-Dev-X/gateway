@@ -27,7 +27,8 @@ import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseMap, loadSupabaseToolset, supabaseLoaderText, supabaseMapSection, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
-import { isSensitive, parseReview, repairMessages, reviewerModel, reviewMessages, reviewSubject, ReviewSubject, reviewThinking, secondOpinionOf } from "./review";
+import { draftPlanSubject, isSensitive, parseReview, proposalSubject, repairMessages, reviewerModel, reviewMessages, reviewSubject, ReviewSubject, reviewThinking, stagePlanSubject } from "./review";
+import { isTrivialCheck, loadVerify, saveVerify, verifyHits, VERIFY_FILE, VerifyInfo } from "./verify";
 import { modelLabel } from "../shared/models";
 import { DiagnosticsApi, EditProblemTracker } from "../tools/problems";
 import { vscodeDiagnosticsApi } from "../tools/editorTools";
@@ -166,18 +167,21 @@ const CODE_EDIT_TOOLS = new Set(["edit_file", "write_file"]);
 const NOT_CODE = /\.(md|mdx|markdown|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|bmp|pdf|log|csv)$|(^|\/)(LICENSE|CHANGELOG|\.gitignore|\.gitattributes)$/i;
 
 /** Hidden reminder when a Build reply ends without checking its code changes (sent at most twice per request). */
-export function finalCheckPrompt(state: "needed" | "failed"): string {
-  return state === "failed"
-    ? "[Kairo: final check] The last check failed. Fix the cause and run it again until it passes (never weaken or delete tests to make them pass). If you are truly stuck after several different fixes, stop and tell the user exactly what still fails and what you tried."
-    : "[Kairo: final check] You changed code but have not run a check since your last edit. Run the project's existing checks now with run_command (see the package.json scripts or equivalent: build, type check, lint, tests; they run without asking), fix anything that fails and run them again until they pass. Do not write new tests without asking the user. If no check applies to this project, or you already ran one under another name, say so in one line and finish.";
+export function finalCheckPrompt(state: "needed" | "failed", verify?: string[], lastCheck = ""): string {
+  const named = verify?.length ? verify.map((c) => `\`${c}\``).join(" and ") : "";
+  if (state === "failed") return `[Kairo: final check] The last check${lastCheck ? ` (\`${lastCheck.slice(0, 120)}\`)` : ""} failed. Fix the cause and run it again until it passes (never weaken or delete tests to make them pass).${named ? ` This project's verify command ${named} must pass before you say the work is done.` : ""} If you are truly stuck after several different fixes, stop and tell the user exactly what still fails and what you tried.`;
+  if (named) return `[Kairo: final check] You changed code, but this project's verify command has not passed since your last edit: ${named} (saved in .kairo/verify.txt). Run it now with run_command, fix anything that fails and run it again until it passes. Other checks (lint, a bare tsc) do not replace it. Do not write new tests without asking the user. If it truly cannot run here (a tool is missing), say exactly why in one line and what the user should run.`;
+  if (verify) return "[Kairo: final check] You changed code but nothing has checked it since your last edit, and this project has no saved verify command (no build script found, e.g. a bot or scripts). Work out the most reliable check that proves your change works cleanly and exits by itself: the tests, a type check, `node --check` on the changed files, or importing/starting the program in a mode that stops on its own (never a server or bot that keeps running). Run it with run_command and \"verify\": true (Kairo saves it for next time), fix anything that fails and run it again until it passes. If truly nothing can be run, say exactly why in one line.";
+  return "[Kairo: final check] You changed code but have not run a check since your last edit. Run the project's existing checks now with run_command (see the package.json scripts or equivalent: build, type check, lint, tests; they run without asking), fix anything that fails and run them again until they pass. Do not write new tests without asking the user. If no check applies to this project, or you already ran one under another name, say so in one line and finish.";
 }
 
 /**
  * The line shown under the final answer when code changed in this request but no check passed
  * after the last change ("" when verified, or when no code changed). Facts only: what really ran.
  */
-export function notVerifiedLine(state: "none" | "needed" | "failed" | "passed" | "declined", lastCheck = ""): string {
+export function notVerifiedLine(state: "none" | "needed" | "failed" | "passed" | "declined", lastCheck = "", verify: string[] = []): string {
   const name = lastCheck ? ` (\`${lastCheck.length > 80 ? lastCheck.slice(0, 77) + "…" : lastCheck}\`)` : "";
+  if (state === "needed" && verify.length) return `⚠ **Not verified:** this project's check (${verify.map((c) => `\`${c}\``).join(" and ")}) did not pass after the last change, so it is not confirmed to build or work, whatever the answer above says. Ask Kairo to run it, or run it yourself.`;
   if (state === "needed") return "⚠ **Not verified:** the code was changed, but no check (build, type check, lint or tests) ran after the last change. Whatever the answer above says, it has not been tested. Run the project's build, or ask Kairo to run its checks.";
   if (state === "failed") return `⚠ **Not verified:** the last check${name} failed, so these changes are not confirmed to work, whatever the answer above says. Ask Kairo to fix it, or run the check yourself.`;
   if (state === "declined") return `⚠ **Not verified:** the check${name} was declined or stopped, so these changes have not been tested.`;
@@ -277,6 +281,9 @@ export const ROOM_SHARE = 0.7;
 export const OUT_OF_ROOM_MESSAGE = "The models ran out of room before they could answer, even after Kairo cleared space and tried a model with more room. Press Try again, or start a new chat for this task (Kairo carries a short summary over).";
 /** Replies whose stream broke off: how often the next model is asked to carry on (per request). */
 const MAX_INTERRUPTIONS = 3;
+/** Kairo no longer asks for second opinions on commands and edits (the button still works). */
+const NO_SECOND_OPINION: { asked: boolean; focus?: string } = { asked: false };
+
 export const INTERRUPTED_NOTE = "[Kairo: your reply was interrupted (the connection to the model dropped) before it finished.] Continue exactly where it stopped: no repetition, no preamble, no restating; output only the rest (if you were writing JSON, continue the JSON from the last character).";
 export const INTERRUPTED_TOOL_NOTE = "[Kairo: your reply was interrupted (the connection to the model dropped) while you were writing a tool call, so nothing was run.] Continue where the text stopped, without repeating it, then make the tool call again in full.";
 const INTERRUPTED_RETRY_HINT = "[Kairo: your previous reply was interrupted before it finished (the connection dropped), so nothing was run.] Answer again in full.";
@@ -676,8 +683,19 @@ export class AgentLoop {
   }
 
   /** Show the stage review screen, then (when the gateway answers) which Groq workers and main models each group uses. */
-  private postPlanReady(plan: StagePlan, paused = false) {
-    this.post(paused ? { type: "planReady", plan, paused: true, resumeNotBefore: this.resumeNotBefore } : { type: "planReady", plan });
+  /**
+   * Show the finalized plan. `fresh`: just written (not re-shown): with the "Second opinion" setting
+   * on, another model reviews it at once and the verdict appears on the plan (Plan mode).
+   */
+  private postPlanReady(plan: StagePlan, paused = false, fresh = false) {
+    if (paused) this.post({ type: "planReady", plan, paused: true, resumeNotBefore: this.resumeNotBefore });
+    else {
+      const reviewId = `plan-final-${randomUUID()}`;
+      this.reviewInfo.set(reviewId, { subject: stagePlanSubject(plan), notes: (this.lastRunLog?.notes || "").slice(-3000) });
+      const auto = fresh && this.getPermissions().autoReview !== false;
+      this.post({ type: "planReady", plan, reviewId, ...(auto ? { review: "auto" as const } : {}) });
+      if (auto) void this.review(reviewId, true);
+    }
     const pending = typeof this.gateway.stageWorkers === "function" ? this.gateway.stageWorkers() : null;
     pending?.then((workers) => { if (workers) this.post({ type: "stageWorkers", workers }); }).catch(() => { /* optional */ });
   }
@@ -946,6 +964,12 @@ export class AgentLoop {
     try { environment = await collectEnvironment(this.getRootName()); } catch { /* optional context */ }
     const hasImages = this.imageRefs.size > 0 || attachments.some((a) => a.kind === "image");
     const contextNotes = this.getContextNotes();
+    // How this project is checked after a change (Build mode): .kairo/verify.txt, or found from its files.
+    const verifyRoot = (() => { try { return resolveWorkspacePath("."); } catch { return ""; } })();
+    let verify: VerifyInfo = mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet ? safeVerify(verifyRoot) : { commands: [], source: "none" };
+    const verifyTracked = mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet;
+    /** Verify commands that passed since the last code change. */
+    const verifyPassed = new Set<string>();
     const system: ChatMessage = {
       role: "system",
       content: buildSystemPrompt(this.getRootName(), mode, this.getExtraPrompt(), {
@@ -958,6 +982,7 @@ export class AgentLoop {
         planFirst: !!this.getPermissions().planFirst,
         contextNotes,
         projectRules: safeRules(),
+        ...(verifyTracked ? { verify: verify.commands } : {}),
       }),
     };
     // Only offer tools that can actually be used in this mode, so the model can't pick a blocked one.
@@ -1000,8 +1025,8 @@ export class AgentLoop {
       if (planFirst && !acceptedPlanFiles) return planGate(rawArgs);
       let target = "";
       try { target = resolveWorkspacePath(JSON.parse(rawArgs).path); } catch { return null; /* the tool reports the bad path itself */ }
-      // Kairo can ask for a second opinion on any edit ("second_opinion": true).
-      const secondOpinion = secondOpinionOf(rawArgs);
+      // Build mode works step by step: a second opinion only when the user taps the button.
+      const secondOpinion = NO_SECOND_OPINION;
       const inPlan = planFirst && acceptedPlanFiles!.some(p => samePath(p, target));
       // Goes ahead without asking: listed in the accepted plan, or this file was allowed earlier in the request.
       const quiet = inPlan || [...allowedFiles].some(p => samePath(p, target));
@@ -1073,6 +1098,8 @@ export class AgentLoop {
      * at that moment: the same check is not run again while nothing has changed since.
      */
     const passedChecks = new Map<string, number>();
+    /** A check command, or one of this project's saved verify commands. */
+    const isCheckLike = (c: string) => isCheckCommand(c) || (verify.commands.length > 0 && verifyHits(c, verify.commands).length > 0);
     let fileChanges = 0;
     /** The editor's errors before and after each file edit, added to the edit's result. */
     const editProblems = new EditProblemTracker(inspectOnly ? null : this.diagnostics(), (abs) => { try { return toWorkspaceRelative(abs); } catch { return abs; } });
@@ -1333,7 +1360,7 @@ export class AgentLoop {
               try {
                 const plan = parsePlan(finalContent);
                 this.finalizedPlan = JSON.stringify(plan, null, 2);
-                this.postPlanReady(plan);
+                this.postPlanReady(plan, false, true);
               } catch (e: any) { error = String(e.message || e); failed = true; }
             }
             else if (mode === "plan" && !opts?.quiet && !opts?.stage) {
@@ -1349,7 +1376,7 @@ export class AgentLoop {
                 const prose = (finalContent.slice(0, found.start) + finalContent.slice(found.end)).trim();
                 this.post({ type: "replaceAnswer", text: prose ? `${prose}\n\n${note}` : note });
                 this.history[this.history.length - 1] = { role: "assistant", content: `${prose ? prose + "\n\n" : ""}${stagePlanSummary(found.plan)}` };
-                this.postPlanReady(found.plan);
+                this.postPlanReady(found.plan, false, true);
               }
             }
           } else if (this.capturingPlan) {
@@ -1371,7 +1398,7 @@ export class AgentLoop {
           // Final check: the reply ends but the code changed since the last check, or the last check failed.
           if (mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet && !signal.aborted && (checkState === "needed" || checkState === "failed") && checkReminders < 2) {
             checkReminders++;
-            const note: ChatMessage = { role: "user", content: finalCheckPrompt(checkState) };
+            const note: ChatMessage = { role: "user", content: finalCheckPrompt(checkState, verifyTracked ? verify.commands : undefined, lastCheck) };
             messages.push(note);
             this.history.push(note);
             this.post({ type: "assistantDone" });
@@ -1381,7 +1408,7 @@ export class AgentLoop {
           // count. Code changed and no check passed afterwards → one plain line under the answer
           // (kept in the chat, so the model also knows next time that it was not verified).
           const unverified = mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet && !signal.aborted && !this.capturingPlan
-            ? notVerifiedLine(checkState, lastCheck) : "";
+            ? notVerifiedLine(checkState, lastCheck, verify.commands) : "";
           if (unverified) {
             this.post({ type: "assistantDelta", text: `${output.trim() ? "\n\n" : ""}${unverified}` });
             const last = this.history[this.history.length - 1];
@@ -1566,7 +1593,7 @@ export class AgentLoop {
             const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
             if (!approved || signal.aborted) { toolOk = false; userRejected = true; toolOutput = "Screenshot analysis was not approved; no screenshot was sent to the image models. Call fetch_url without screenshot to read the page structure, styles and text."; }
             else { const res = await this.runTool(tc.name, tc.arguments); toolOk = res.ok; toolOutput = res.output; }
-          } else if (tc.name === "run_command" && (() => { const c = commandOf(tc.arguments); return isCheckCommand(c) && passedChecks.get(c.trim()) === fileChanges; })()) {
+          } else if (tc.name === "run_command" && (() => { const c = commandOf(tc.arguments); return isCheckLike(c) && passedChecks.get(c.trim()) === fileChanges; })()) {
             // The same check already passed in this request and no file has changed since: its result still holds.
             const c = commandOf(tc.arguments).trim();
             toolOk = true;
@@ -1579,7 +1606,7 @@ export class AgentLoop {
             toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected; userSteered = !!res.steered;
             const c = commandOf(tc.arguments).trim();
             if (!res.noCard && !res.rejected && !res.steered) {
-              if (isCheckCommand(c)) { if (res.ok) passedChecks.set(c, fileChanges); else passedChecks.delete(c); }
+              if (isCheckLike(c)) { if (res.ok) passedChecks.set(c, fileChanges); else passedChecks.delete(c); }
               else fileChanges++; // any other command may have changed files (install, codegen, formatter…)
             }
           } else if (tc.name === "undo_changes" && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "edit", undefined, undefined, { countdown: this.getPermissions().autoEdits }))) {
@@ -1633,12 +1660,35 @@ export class AgentLoop {
           if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code", "get_problems", "find_references", "symbol_info", "package_exports"].includes(tc.name)) reads++;
           if (toolOk && ["edit_file", "write_file", "save_image", "undo_changes"].includes(tc.name)) fileChanges++;
           if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
-            try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && !NOT_CODE.test(args.path)) checkState = "needed"; } }
+            try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && !NOT_CODE.test(args.path)) { checkState = "needed"; verifyPassed.clear(); if (verify.source === "detected" && verifyRoot && saveVerify(verifyRoot, verify.commands, `Found by Kairo from this project's files on ${new Date().toISOString().slice(0, 10)}.`)) verify = { ...verify, source: "file" }; } } }
             catch { failed = true; }
           }
           if (tc.name === "run_command" && checkState !== "none") {
-            const cmd = (() => { try { return String(JSON.parse(tc.arguments || "{}").command ?? ""); } catch { return ""; } })();
-            if (isCheckCommand(cmd)) { checkState = userRejected || userSteered ? "declined" : toolOk ? "passed" : "failed"; lastCheck = cmd.trim(); }
+            const runArgs = (() => { try { return JSON.parse(tc.arguments || "{}"); } catch { return {}; } })();
+            const cmd = String(runArgs.command ?? "");
+            const hits = verify.commands.length ? verifyHits(cmd, verify.commands) : [];
+            // A command that proves nothing (echo, true…) never counts, even marked "verify".
+            const askedVerify = runArgs.verify === true && verifyTracked && !isTrivialCheck(cmd);
+            if (isCheckCommand(cmd) || hits.length || askedVerify) {
+              if (userRejected || userSteered) { checkState = "declined"; lastCheck = cmd.trim(); }
+              else if (!toolOk) { checkState = "failed"; lastCheck = cmd.trim(); }
+              else if (!verify.commands.length) {
+                // No saved way to verify this project: any passing check counts, and the one Kairo
+                // marked with "verify" is saved for next time (never one that proves nothing).
+                checkState = "passed"; lastCheck = cmd.trim();
+                if (askedVerify && verifyRoot && saveVerify(verifyRoot, [cmd.trim()], `Chosen by Kairo on ${new Date().toISOString().slice(0, 10)} (no build script found). Replace it if there is a better check.`)) {
+                  verify = { commands: [cmd.trim()], source: "file" };
+                  verifyPassed.add(cmd.trim());
+                  if (!opts?.quiet) this.post({ type: "notice", text: `Saved how to check this project: ${cmd.trim()} (in ${VERIFY_FILE}). Kairo runs it after changing code from now on; edit that file to change it.`, caption: "Verify" });
+                }
+              } else {
+                // Only the project's verify command(s) prove the change: another passing check
+                // (lint, a bare tsc) does not mark it verified, nor clear a failure.
+                for (const h of hits) verifyPassed.add(h);
+                if (hits.length) lastCheck = cmd.trim();
+                if (verify.commands.every((v) => verifyPassed.has(v))) checkState = "passed";
+              }
+            }
           }
           // A card-tool that was blocked before its card appeared (plan mode, untrusted workspace…)
           // still reports as a failed work-log row, so the user sees why nothing happened.
@@ -1729,7 +1779,10 @@ export class AgentLoop {
           if (!this.planBasis) this.planBasis = this.requestStartedAt || Date.now();
           this.hasDraftPlan = true;
           this.lastDraft = offeredDraft;
-          this.post({ type: "draftPlan", draft: offeredDraft });
+          // Draft plans get the Second opinion button (the finalized plan is reviewed by itself).
+          const reviewId = `plan-draft-${randomUUID()}`;
+          this.reviewInfo.set(reviewId, { subject: draftPlanSubject(offeredDraft), notes: (this.lastRunLog?.notes || "").slice(-3000) });
+          this.post({ type: "draftPlan", draft: offeredDraft, reviewId });
         }
       }
     }
@@ -1780,6 +1833,8 @@ export class AgentLoop {
     const kind: "read" | "edit" = plan.files.length ? "edit" : "read";
     const auto = kind === "read" || this.getAutoApprovePlans();
     // Auto-approved plans that change files wait AUTO_APPROVE_SECONDS on the card first, so they can be stopped.
+    // A plan that changes files has the Second opinion button (Build mode: only when the user taps it).
+    if (kind === "edit") this.reviewInfo.set(callId, { subject: proposalSubject(plan), notes: (this.lastRunLog?.notes || "").slice(-3000) });
     this.post({ type: "planProposal", callId, ...plan, kind, status: kind === "read" ? "read" : "pending" });
     let byTimer = false;
     const decision = kind === "read" ? { approved: true } as { approved: boolean; feedback?: string } : await new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
@@ -1908,8 +1963,8 @@ export class AgentLoop {
     const sessionOk = gate.action === "ask" && !gate.risk && this.sessionAllowedCommands.has(command);
     const ask = gate.action === "ask" && !sessionOk;
     const cwd = (() => { try { return toWorkspaceRelative(resolveWorkspacePath(".")) || "."; } catch { return "."; } })();
-    // Kairo can ask for a second opinion on any command ("second_opinion": true).
-    const secondOpinion = secondOpinionOf(rawArgs);
+    // Build mode works step by step: a second opinion only when the user taps the button.
+    const secondOpinion = NO_SECOND_OPINION;
     const perms = this.getPermissions();
     // Runs only because "auto-approve terminal" is on: it counts down first so the user can stop it.
     const bySetting = gate.action === "run" && perms.autoTerminal && gateTool("run_command", { command }, { ...perms, autoTerminal: false }).action === "ask";
@@ -1970,6 +2025,10 @@ export function changedLines(before: string, after: string, max = 40): { changes
     }
   }
   return total > changes.length ? { changes, more: total - changes.length } : { changes };
+}
+
+function safeVerify(root: string): VerifyInfo {
+  try { return loadVerify(root); } catch { return { commands: [], source: "none" }; }
 }
 
 function safeRules(): string {

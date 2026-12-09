@@ -234,6 +234,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     if (s.run) keepEvent(s.run, msg);
+    // A plan's second opinion can finish after the request ended: off screen, keep it with the
+    // chat's unseen events so the card does not stay on "checking…" when the chat is opened.
+    else if (msg.type === "reviewResult" && chat?.pending && !this.isOpen(s)) keepEvent(chat.pending, msg);
     if (!opts.keepOnly && this.isOpen(s)) this.post(msg);
     if (LIST_EVENTS.has(msg.type)) this.scheduleChatList();
     if (msg.type === "chatEnd" && s.openTurn) void this.finishTurn(s, msg.error, !!msg.stopped);

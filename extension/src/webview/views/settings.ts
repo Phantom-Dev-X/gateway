@@ -20,7 +20,7 @@ const SECTIONS: { label: string; rows: Row[] }[] = [
   ] },
   { label: "Safety controls", rows: [
     { key: "confirmDestructive", title: "Always confirm destructive actions", desc: "Keep a confirmation for deletes, resets and high-impact commands", icon: ICON.shield },
-    { key: "autoReview", title: "Second opinion on important changes", desc: "Another AI checks a change for mistakes and missed edge cases before it goes ahead: sensitive Supabase changes always, and terminal commands or file edits when Kairo asks for it. Supabase, terminal and file cards also have a “Second opinion” button", icon: ICON.shield },
+    { key: "autoReview", title: "Second opinion on important changes", desc: "Another AI checks for mistakes and missed edge cases before you approve: finalized plans (Plan mode) and sensitive Supabase changes are checked automatically. In Build mode, commands and file edits are checked only when you tap “Second opinion” on the card, so Kairo works step by step", icon: ICON.shield },
   ] },
 ];
 

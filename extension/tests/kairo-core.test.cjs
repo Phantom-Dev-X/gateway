@@ -416,7 +416,7 @@ test('code changed and no check run: Kairo reminds once, the check runs without 
   ]);
   await agent.send('add fc1', [], 'SONNET', { forceMode: 'build' });
   assert.equal(reminders(bodies).at(-1), 1, 'exactly one reminder');
-  assert.match(bodies[2].messages.at(-1).content, /have not run a check since your last edit/);
+  assert.match(bodies[2].messages.at(-1).content, /nothing has checked it since your last edit, and this project has no saved verify command/);
   const req = events.find(e => e.type === 'terminalRequest');
   assert.equal(req.status, 'auto', 'a check runs without asking (no countdown)');
   assert.ok(events.filter(e => e.type === 'approvalRequest').every(e => e.name === 'write_file'), 'only the file edit counted down');
@@ -430,7 +430,7 @@ test('a failed check gets a "fix and run it again" reminder (at most twice); doc
   ]);
   await failing.agent.send('add fc2', [], 'SONNET', { forceMode: 'build' });
   assert.equal(reminders(failing.bodies).at(-1), 2, 'stops reminding after two');
-  assert.match(failing.bodies[3].messages.at(-1).content, /The last check failed/);
+  assert.match(failing.bodies[3].messages.at(-1).content, /The last check \(`npm run build`\) failed/);
   fs.rmSync(path.join(root, 'package.json'), { force: true });
 
   const docs = editingAgent([[['write_file', { path: 'docs/notes.md', content: '# hi\n' }]]]);

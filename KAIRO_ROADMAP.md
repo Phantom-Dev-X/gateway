@@ -270,6 +270,23 @@ Deliverables:
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
 
+## 0.16.33 — "Done" means the real build passed; the automatic second opinion moves to plans
+
+**I1: verify with the project's real check.** `npx tsc` can pass while `pnpm run build` (`tsc -b && vite build`) fails.
+- `.kairo/verify.txt` holds the project's verify command(s). It is written when the workspace map is made, or at the first
+  code change, from the project's files: the `build` script first, then `typecheck`/`check`, Cargo/Go, else `npx tsc -b`
+  (project references) or `npx tsc --noEmit`. The user can edit it.
+- The system prompt names it in bold (Build mode). Only that command passing (through any package manager: `pnpm build` =
+  `npm run build`, also in a `&&` chain) counts as verified; a passing lint or bare `tsc` does not.
+- Nothing to build (bots, scripts): Kairo works out a clean-pass check that exits by itself (tests, `node --check`…) and
+  runs it with `"verify": true`; a passing, non-trivial one is saved to the file (an `echo` never counts).
+- The final-check reminder and the `⚠ Not verified` line name the command.
+
+**I2: second opinion.** Build mode works step by step: no automatic review and no `second_opinion` tool argument; the
+"Second opinion" button stays on edit, command and Build-plan cards. In Plan mode the finalized (staged) plan is reviewed
+automatically when the setting is on; draft plans have the button. "Send fixes" asks Kairo to revise the plan with the
+findings. A plan review that finishes after the request ended is kept for a chat that is off screen.
+
 ## 0.16.32 — A dropped reply ("terminated") is carried on, and no answer ends looking verified when it was not
 - **"terminated" is no longer a dead end:** when the provider closes the connection in the middle of a reply (Node reports "terminated"; also resets and timeouts), or the connection to the gateway drops, Kairo keeps what was already written and the next model carries on from there (up to 3 tries, with a short "Retrying" note). Before, this only happened when no answer text had appeared yet; once the model had started writing, the turn ended with the raw "terminated" error. A provider that rejected made-up tool calls is still retried with the list of real tools. Stop still stops.
 - **Honest ending ("Not verified"):** in Build mode, when code was changed in the request and no check (build, type check, lint, tests) passed after the last change, the answer ends with one plain line: "⚠ Not verified: …" — no check ran, the last check (named) failed, or the check was declined. It is based only on what really ran (exit codes), never on what the model says ("verified", "ready for production"). The line stays in the chat, so the model also knows next time. No line when the checks passed or nothing in the code changed.

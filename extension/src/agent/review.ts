@@ -1,11 +1,12 @@
 /**
  * Second opinion: before a change goes ahead, another model reviews it against what the user asked
  * for and lists real problems and missed edge cases.
+ * - Plans: a finalized plan (Plan mode) is reviewed automatically when the "Second opinion"
+ *   setting is on; draft plans and Build-mode plans have the button.
  * - Supabase changes: sensitive ones (security, money, auth, deletes) are reviewed automatically
- *   when the "Second opinion" setting is on.
- * - Terminal commands and file edits: Kairo decides, with "second_opinion": true on the tool call
- *   (it is told to always do so for risky work).
- * - Every Supabase, terminal and file card also has a "Second opinion" button.
+ *   when the setting is on.
+ * - Terminal commands and file edits (Build mode): only the button, so Kairo works step by step
+ *   without waiting for reviews.
  * The reviewer thinks first; its thinking is shown behind a button, and only its findings go back
  * to Kairo ("Send fixes to Kairo").
  */
@@ -13,7 +14,7 @@ import type { GatewayModel } from "../shared/models";
 import type { ReviewIssue, ReviewVerdict } from "../shared/protocol";
 
 export interface ReviewSubject {
-  kind: "sql" | "command" | "file" | "other";
+  kind: "sql" | "command" | "file" | "plan" | "other";
   /** One line for the card, e.g. "Create seller_bank_accounts table" or "src/app.ts". */
   title: string;
   /** What exactly will happen: the SQL, the command, the edit (old → new) or the arguments. */
@@ -74,14 +75,42 @@ const CHECKS: Record<ReviewSubject["kind"], string> = {
     "- Security: secrets in code, missing auth checks, injection, trusting client input, leaking private data.",
     "- Does the edit fit the rest of the file and its callers (names, signatures), and does it do everything the user asked?",
   ].join("\n"),
+  plan: [
+    "- Does the plan do what the user asked: nothing missing, nothing they did not ask for? Is anything assumed that the user should decide?",
+    "- The right files and places: every caller, import/export, type, config, route or table the change touches is covered (e.g. a changed export breaks the files that import it).",
+    "- Order and safety: steps in a workable order; nothing deletes or overwrites data without a backup; migrations and destructive steps are safe to run and to undo.",
+    "- Edge cases and security: empty/missing input, duplicates, errors, loading states; auth, permissions, RLS, money and private data handled correctly.",
+    "- Verification: the plan ends with a real check (the project's build, type check or tests) that would catch a mistake.",
+    "- Judge the plan's substance, not its wording: no comments on style or formatting.",
+  ].join("\n"),
   other: "- Is this action correct, safe and needed for the goal?",
 };
+
+/** A Plan-mode draft plan, for the reviewer. */
+export function draftPlanSubject(d: { title: string; overview?: string; risks?: string[]; steps: { title: string; detail: string }[] }): ReviewSubject {
+  const body = [d.overview ? `Overview: ${d.overview}` : "", d.risks?.length ? `Risks noted: ${d.risks.join("; ")}` : "", ...d.steps.map((s, i) => `${i + 1}. ${s.title}\n   ${s.detail}`)].filter(Boolean).join("\n");
+  return { kind: "plan", tool: "draft plan", title: d.title || "Draft plan", body };
+}
+
+/** A finalized staged plan (what the workers will carry out), for the reviewer. */
+export function stagePlanSubject(p: { title: string; stages: { group: string; title: string; summary: string; prompt: string; files: string[] }[] }): ReviewSubject {
+  const body = p.stages.map((s, i) => `Stage ${i + 1} (${s.group}): ${s.title}\nFiles: ${s.files.join(", ") || "(none)"}\n${s.summary ? `Summary: ${s.summary}\n` : ""}Instructions: ${clip(s.prompt, 4000)}`).join("\n\n");
+  return { kind: "plan", tool: "staged plan", title: p.title || "Plan", body };
+}
+
+/** A Build-mode plan (propose_plan), for the reviewer. */
+export function proposalSubject(p: { summary: string; steps: string[]; files: string[]; verification?: string }): ReviewSubject {
+  const body = [`Summary: ${p.summary}`, ...p.steps.map((s, i) => `${i + 1}. ${s}`), `Files: ${p.files.join(", ") || "(none)"}`, p.verification ? `Verify: ${p.verification}` : ""].filter(Boolean).join("\n");
+  return { kind: "plan", tool: "plan", title: p.summary.slice(0, 120) || "Plan", body };
+}
 
 /** Messages for the reviewer model. */
 export function reviewMessages(subject: ReviewSubject, ctx: { goal: string; notes?: string; earlierFailure?: string; focus?: string }) {
   const system = [
-    "You are a meticulous senior engineer giving a SECOND OPINION on one change another AI assistant is about to make. The user will read your verdict before approving it.",
-    "Judge whether the change achieves the user's goal correctly and safely, and look hard for missed edge cases. Check in particular:",
+    subject.kind === "plan"
+      ? "You are a meticulous senior engineer giving a SECOND OPINION on a plan another AI assistant wrote and will carry out. The user will read your verdict before approving the plan."
+      : "You are a meticulous senior engineer giving a SECOND OPINION on one change another AI assistant is about to make. The user will read your verdict before approving it.",
+    `Judge whether the ${subject.kind === "plan" ? "plan" : "change"} achieves the user's goal correctly and safely, and look hard for missed edge cases. Check in particular:`,
     CHECKS[subject.kind],
     "Report only real problems that matter, each with a concrete fix (exact SQL/code where possible). No style nitpicks, no praise, no restating the change.",
     "First THINK it through inside <think>...</think>: what the change does, what could go wrong, and each check above (at most about 500 words). Then, after </think>, reply with ONLY this JSON, nothing after it: {\"verdict\":\"ok\"|\"issues\",\"summary\":\"one plain sentence a non-expert understands\",\"issues\":[{\"severity\":\"high\"|\"medium\"|\"low\",\"problem\":\"plain words\",\"fix\":\"what to change\"}]}",
@@ -93,7 +122,7 @@ export function reviewMessages(subject: ReviewSubject, ctx: { goal: string; note
     ctx.notes?.trim() ? `The assistant's notes for this step:\n${clip(ctx.notes.trim(), 3000)}` : "",
     ctx.earlierFailure ? `The previous attempt failed with: ${clip(ctx.earlierFailure, 800)}` : "",
     ctx.focus?.trim() ? `The assistant asked for this second opinion and wants you to look closely at: ${clip(ctx.focus.trim(), 800)}` : "",
-    `The change (${subject.kind === "sql" ? "SQL for the Supabase project" : subject.kind === "command" ? "terminal command" : subject.kind === "file" ? "file change" : subject.tool}): ${subject.title}\n${clip(subject.body, 24000)}`,
+    `${subject.kind === "plan" ? "The plan" : "The change"} (${subject.kind === "sql" ? "SQL for the Supabase project" : subject.kind === "command" ? "terminal command" : subject.kind === "file" ? "file change" : subject.tool}): ${subject.title}\n${clip(subject.body, 24000)}`,
   ].filter(Boolean).join("\n\n");
   return [{ role: "system", content: system }, { role: "user", content: user }];
 }
@@ -191,7 +220,8 @@ export function repairMessages(notes: string) {
 }
 
 /** What the assistant is told when the user sends the reviewer's findings back. */
-export function reviewFeedback(issues: ReviewIssue[], summary = ""): string {
+export function reviewFeedback(issues: ReviewIssue[], summary = "", kind: "change" | "plan" = "change"): string {
   const list = issues.map((i, n) => `${n + 1}. [${i.severity}] ${i.problem}${i.fix ? ` Fix: ${i.fix}` : ""}`).join("\n");
+  if (kind === "plan") return `A second reviewer checked this plan and found problems. Check each point against the code: change the plan for every point that is right, and say in one line which points you left out and why. Then show the complete revised plan:\n${list || summary}`;
   return `A second reviewer checked this change and found problems. Fix ALL of them, re-check the whole change for other edge cases, then propose it again:\n${list || summary}`;
 }

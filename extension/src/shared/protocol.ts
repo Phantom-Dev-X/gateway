@@ -346,9 +346,9 @@ export type ToWebview =
   | { type: "terminalOutput"; callId: string; chunk: string }
   | { type: "terminalEnd"; callId: string; exitCode: number | null; ok: boolean }
   | { type: "planProposal"; callId: string; summary: string; steps: string[]; files: string[]; verification?: string; kind: "read" | "edit"; status: "read" | "auto" | "pending" }
-  | { type: "draftPlan"; draft: PlanDraft }
+  | { type: "draftPlan"; draft: PlanDraft; reviewId?: string }
   | { type: "planFinalizing" }
-  | { type: "planReady"; plan: StagePlan; paused?: boolean; resumeNotBefore?: number; restore?: boolean }
+  | { type: "planReady"; plan: StagePlan; paused?: boolean; resumeNotBefore?: number; restore?: boolean; reviewId?: string; review?: "auto" }
   /** A request started in this chat (the transcript from here on can be played back). */
   | { type: "runStart"; runId: string }
   /** Plan execution really started (Approve Plan may have waited in the queue first). */

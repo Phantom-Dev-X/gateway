@@ -7,6 +7,7 @@ import { toast } from "../core/toast";
 import { showView } from "../core/views";
 import { append } from "../chat/conversation";
 import { tellKairoBox } from "../cards/plan";
+import { addReview, closeReview } from "../cards/review";
 import { MODELS, modelLabel, GatewayModel } from "../../shared/models";
 import type { StagePhase, StagePlan, StageWorkers, StageWorker } from "../../shared/protocol";
 
@@ -57,7 +58,10 @@ function updateSummary() {
 }
 
 /** Finalized plan → stage review view (and a chat card that reopens it). */
-export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore = 0, noView = false) {
+/** The finalized plan's second opinion (shown on the stage review screen). */
+let planReviewId = "";
+
+export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore = 0, noView = false, reviewId?: string, autoReview = false) {
   state.plan = plan;
   state.awaitingPlan = true;
   paused = isPaused;
@@ -68,6 +72,19 @@ export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore
     plan.stages.map((s, i) => `<div class="assign-card"><div class="assign-top"><span class="assign-num">${pad2(i + 1)}</span><div class="assign-name"><strong>${esc(s.title)}</strong><small></small></div></div><p>${linkText(s.summary || s.prompt.slice(0, 280))}</p><div class="assign-files">${s.files.map(linkText).join(" · ")}</div><div class="assign-bottom"><label for="stageModel${i}">Group</label><select class="stage-select" id="stageModel${i}">${opts(s.group)}</select></div><div class="assign-chain" hidden></div></div>`).join("") +
     `<p class="model-note">Stages run one at a time, in order. The main model wrote the plan; the workers only apply it.</p>` +
     `<div class="welcome-actions"><button class="btn small quiet-btn" id="discussPlanBtn">${isPaused ? "Discuss instead (undo partial edits)" : "Not yet — keep discussing"}</button>${isPaused ? "" : `<button class="btn small" id="tellPlanBtn" title="Type what should change: Kairo revises the plan in one go and shows it again">Tell Kairo…</button>`}</div><div id="tellPlanSlot"></div>`;
+  if (planReviewId) closeReview(planReviewId);
+  planReviewId = reviewId || "";
+  if (reviewId) {
+    // Second opinion on the plan: automatic when the setting is on, and the button. "Send fixes"
+    // asks Kairo to revise the plan with the findings (like Tell Kairo…).
+    const row = $(".welcome-actions", $("#stageBody")) as HTMLElement;
+    addReview(reviewId, $("#stageBody") as HTMLElement, (feedback) => {
+      if (state.busy) return;
+      closeReview(reviewId);
+      send({ type: "revisePlan", text: feedback });
+      showView("chatView");
+    }, autoReview, { actions: row, kind: "plan" });
+  }
   $$<HTMLSelectElement>(".stage-select").forEach((s) => s.addEventListener("change", updateSummary));
   $("#discussPlanBtn").addEventListener("click", () => { send({ type: "discussPlan" }); showView("chatView"); });
   // Not offered while paused: a paused stage first needs its partial edits decided (Discuss instead / Resume).
@@ -114,6 +131,7 @@ function approvePlan() {
   approveLabel = btn.innerHTML;
   btn.disabled = true;
   btn.textContent = "Starting…";
+  if (planReviewId) { closeReview(planReviewId); planReviewId = ""; }
   send({ type: "executePlan", model: state.model, stageModels: models });
 }
 

@@ -213,10 +213,15 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
   // Accuracy comes first (the user's rule): this is only a guard against accidental bloat, not a
   // target to compress the prompt to.
   assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 20000);
-  // 0.16.31: Kairo decides on a second opinion; the rule is bold so weak models notice it (Build only).
-  assert.match(prompts.buildSystemPrompt('proj', 'build', '', {}), /# Second opinion\n\*\*Add "second_opinion": true to run_command, edit_file or write_file/);
-  assert.doesNotMatch(prompts.buildSystemPrompt('proj', 'plan', '', {}), /# Second opinion/);
-  assert.doesNotMatch(prompts.buildSystemPrompt('proj', 'teach', '', {}), /# Second opinion/);
+  // 0.16.33: Build mode works step by step: no second-opinion rule for Kairo (the button stays).
+  for (const m of ['build', 'plan', 'teach']) assert.doesNotMatch(prompts.buildSystemPrompt('proj', m, '', {}), /second_opinion|# Second opinion/);
+  // The project's verify command is named in bold (Build only); unknown → Kairo finds one and saves it.
+  const withVerify = prompts.buildSystemPrompt('proj', 'build', '', { verify: ['npm run build'] });
+  assert.match(withVerify, /\*\*This project's verify command: `npm run build` \(from \.kairo\/verify\.txt\)\. After you change code it must pass before you say the work is done\.\*\*/);
+  assert.match(withVerify, /a bare `npx tsc` checks nothing/);
+  assert.match(prompts.buildSystemPrompt('proj', 'build', '', { verify: [] }), /\*\*No verify command is saved for this project yet\*\*[\s\S]*"verify": true/);
+  assert.doesNotMatch(prompts.buildSystemPrompt('proj', 'build', '', {}), /verify command/);
+  assert.doesNotMatch(prompts.buildSystemPrompt('proj', 'plan', '', { verify: ['npm run build'] }), /verify command/);
 });
 
 test('prompt makes the agent codebase-aware: callers, conventions, checks, evidence, early stop, self-review', () => {
