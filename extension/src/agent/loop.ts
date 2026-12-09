@@ -27,6 +27,8 @@ import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
 import { isSensitive, parseReview, reviewerModel, reviewMessages, reviewSubject, ReviewSubject } from "./review";
 import { modelLabel } from "../shared/models";
+import { DiagnosticsApi, EditProblemTracker } from "../tools/problems";
+import { vscodeDiagnosticsApi } from "../tools/editorTools";
 export { buildSystemPrompt } from "./prompts";
 import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, ApprovalKind, StagePlan, ToWebview, DEFAULT_PERMISSIONS, SupabaseApproval, SupabaseChange } from "../shared/protocol";
 
@@ -98,7 +100,7 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
 }
 
 /** Tools a stage executor gets: apply edits, run the plan's checks, read its own files as a fallback. */
-export const STAGE_TOOLS = new Set(["edit_file", "write_file", "find_edit_match", "run_command", "read_file", "recall_memory", "save_image", "read_output"]);
+export const STAGE_TOOLS = new Set(["edit_file", "write_file", "find_edit_match", "run_command", "read_file", "recall_memory", "save_image", "read_output", "get_problems", "find_references", "symbol_info", "package_exports"]);
 export const STAGE_REMINDER = "Apply the next operation now with a tool call: no long reasoning, the plan already did the thinking. When all operations are done, finish with the RECEIPT line (or BLOCKED: reason).";
 
 /** Append a reminder to the last user/tool message of the outgoing request only (never stored). */
@@ -156,6 +158,8 @@ function planCommandCheck(rawArgs: string): PlanCommandCheck {
 
 const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan", "run_command"]);
 const FILE_WRITE_TOOLS = ["edit_file", "write_file", "save_image"];
+/** Edits whose result gets the editor's error list for the file. */
+const CODE_EDIT_TOOLS = new Set(["edit_file", "write_file"]);
 /** Edits to these files need no build / test run afterwards. */
 const NOT_CODE = /\.(md|mdx|markdown|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|bmp|pdf|log|csv)$|(^|\/)(LICENSE|CHANGELOG|\.gitignore|\.gitattributes)$/i;
 
@@ -237,6 +241,8 @@ const QUIET_NO_TOOLS_HINT = "[Kairo: no tools are available in this step and non
 const RESUME_NOTE = "[Kairo: the user pressed Continue] Continue the previous request from where it stopped. Some steps may already be done — check the current state (files may already be changed) and don't repeat finished work.";
 
 export class AgentLoop {
+  /** The editor's problem list (replaceable in tests). */
+  diagnostics: () => DiagnosticsApi | null = vscodeDiagnosticsApi;
   private abort: AbortController | null = null;
   private busy = false;
   private pendingApproval: PendingApproval | null = null;
@@ -884,6 +890,8 @@ export class AgentLoop {
     let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
     /** Identical read results seen in this send(), to stop wasteful re-reads. */
     const readCache = new Map<string, { output: string; repeats: number; id: string }>();
+    /** The editor's errors before and after each file edit, added to the edit's result. */
+    const editProblems = new EditProblemTracker(inspectOnly ? null : this.diagnostics(), (abs) => { try { return toWorkspaceRelative(abs); } catch { return abs; } });
 
     let error: string | undefined;
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
@@ -1195,6 +1203,8 @@ export class AgentLoop {
 
           /** Set when the tool rendered its own card (terminal, plan); otherwise the result goes in the work log. */
           let shownInCard = false;
+          const editTarget = CODE_EDIT_TOOLS.has(tc.name) ? (() => { try { return resolveWorkspacePath(JSON.parse(tc.arguments || "{}").path); } catch { return ""; } })() : "";
+          if (editTarget) await editProblems.beforeEdit(editTarget);
           let toolOutput: string;
           let toolOk = true;
           const planCheck: PlanCommandCheck | null = inspectOnly && tc.name === "run_command" ? planCommandCheck(tc.arguments) : null;
@@ -1330,7 +1340,7 @@ export class AgentLoop {
             toolOk = res.ok;
             toolOutput = res.output;
             // Re-reading identical content wastes time and context: point back to the earlier result.
-            if (toolOk && ["read_file", "list_files", "search_files", "find_symbol", "search_code"].includes(tc.name)) {
+            if (toolOk && ["read_file", "list_files", "search_files", "find_symbol", "search_code", "find_references", "symbol_info", "package_exports"].includes(tc.name)) {
               const key = `${tc.name}\0${tc.arguments}`;
               const seen = readCache.get(key);
               if (seen && seen.output === toolOutput && seen.repeats < 1) {
@@ -1356,7 +1366,7 @@ export class AgentLoop {
             consecutiveReadOnlyFailures = 0;
             if (!recoverableEdit) failed = true;
           }
-          if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code"].includes(tc.name)) reads++;
+          if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code", "get_problems", "find_references", "symbol_info", "package_exports"].includes(tc.name)) reads++;
           if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && !NOT_CODE.test(args.path)) checkState = "needed"; } }
             catch { failed = true; }
@@ -1396,6 +1406,7 @@ export class AgentLoop {
           };
           messages.push(toolMsg);
           this.history.push(toolMsg);
+          if (editTarget && toolOk) editProblems.afterEdit(editTarget, toolMsg);
           if (opts?.stage && !toolOk && !recoverableEdit && !userSteered) {
             if (readOnlyFailure) {
               if (consecutiveReadOnlyFailures >= 3) {
@@ -1409,6 +1420,8 @@ export class AgentLoop {
           }
         }
 
+        // After this round of edits: wait for the language server and add its errors to the edit results.
+        if (editProblems.hasPending) await editProblems.report(signal);
         if (!opts?.quiet) this.post({ type: "assistantDone" });
         if (error) break;
 
@@ -1429,6 +1442,7 @@ export class AgentLoop {
         }
       }
     } finally {
+      editProblems.dispose();
       if (opts?.completeTurn !== false) {
         void this.gateway.completeTurn?.(turnId);
         this.executedToolCallIdsByTurn.delete(turnId);

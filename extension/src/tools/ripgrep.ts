@@ -2,7 +2,7 @@ import * as cp from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import type { Hit } from "../codeindex/codeIndex";
-import { SKIP_DIRS } from "../workspace/files";
+import { ALWAYS_SKIP, SKIP_DIRS, insideSkippedDir } from "../workspace/files";
 
 /**
  * ripgrep — the engine behind VS Code's Find in Files — for text searches the code index cannot
@@ -59,11 +59,15 @@ export function ripgrepSearch(root: string, q: RgQuery, appRoot?: string): Promi
   const maxHits = q.maxHits ?? 60;
   const args = ["--json", "--no-config", "--no-require-git", "--max-filesize", "2M", "--max-columns", "500", "--max-columns-preview", q.caseSensitive ? "-s" : "-i"];
   if (!q.regex) args.push("-F");
-  for (const d of SKIP_DIRS) args.push("-g", `!${d}`);
+  const target = (q.target || "").replace(/\\/g, "/").replace(/^\.\/?/, "").replace(/\/+$/, "");
+  // A folder that is normally skipped (node_modules/some-lib) was asked for explicitly: search it
+  // fully (its dist/, ignored files), skipping only nested node_modules and VCS folders.
+  const deep = insideSkippedDir(target);
+  if (deep) args.push("--no-ignore", "--hidden");
+  for (const d of deep ? ALWAYS_SKIP : SKIP_DIRS) args.push("-g", `!${d}`);
   for (const x of EXCLUDES) args.push("-g", `!${x}`);
   if (q.glob) args.push("-g", q.glob);
   args.push("-e", q.query);
-  const target = (q.target || "").replace(/\\/g, "/").replace(/^\.\/?/, "").replace(/\/+$/, "");
   // Always pass a path: without one, ripgrep searches stdin when it is not a terminal.
   args.push("--", target || ".");
 

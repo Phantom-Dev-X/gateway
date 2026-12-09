@@ -13,9 +13,10 @@ import { OUTPUT_BUDGET, enclosingFor, parseContextArgs, renderRange, symbolName,
 import type { CodeSymbol } from "../codeindex/symbols";
 import type { GrepMode, Hit } from "../codeindex/codeIndex";
 import { ripgrepSearch } from "./ripgrep";
-import { SKIP_DIRS } from "../workspace/files";
+import { ALWAYS_SKIP, SKIP_DIRS, insideSkippedDir } from "../workspace/files";
 import { extractSymbols } from "../codeindex/symbols";
 import { formatOutline } from "../codeindex/format";
+import { findReferences, getProblems, packageExportsTool, symbolInfo } from "./editorTools";
 export { assessCommandRisk } from "./shell";
 export { setRipgrepPath } from "./ripgrep";
 
@@ -527,6 +528,9 @@ async function list_files(args: any): Promise<ToolResult> {
   if (st.isFile()) return { ok: false, output: `"${dirArg}" is a FILE, not a directory. Use read_file to read it.` };
   const maxDepth = Math.min(8, Math.max(1, Math.floor(Number(args.depth ?? 3)) || 3));
   const results: string[] = [];
+  // Inside node_modules (or dist…) on purpose: show a package's dist/ and build/ folders too.
+  const deep = !!dirArg && insideSkippedDir(toWorkspaceRelative(startDir));
+  const skipDir = (name: string) => (deep ? ALWAYS_SKIP.has(name) : IGNORE_DIRS.has(name));
   let truncated = false;
 
   const walk = async (dir: string, depth: number, relBase: string): Promise<void> => {
@@ -545,9 +549,12 @@ async function list_files(args: any): Promise<ToolResult> {
       }
       const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
       if (ent.isDirectory()) {
-        if (IGNORE_DIRS.has(ent.name)) continue;
+        if (skipDir(ent.name)) continue;
         results.push(`${rel}/`);
         await walk(path.join(dir, ent.name), depth + 1, rel);
+      } else if (ent.isSymbolicLink() && (await fs.stat(path.join(dir, ent.name)).catch(() => null))?.isDirectory()) {
+        // pnpm links packages: show the folder, list it by name to look inside (links are not followed, no loops).
+        if (!skipDir(ent.name)) results.push(`${rel}/ (link)`);
       } else {
         results.push(rel);
       }
@@ -660,6 +667,7 @@ async function walkSearch(root: string, start: string, single: boolean, o: { que
     }
   };
 
+  const deep = insideSkippedDir(toWorkspaceRelative(start));
   const walk = async (dir: string): Promise<void> => {
     if (capped || scanned > 20000) { capped = true; return; }
     let entries: import("fs").Dirent[];
@@ -668,7 +676,7 @@ async function walkSearch(root: string, start: string, single: boolean, o: { que
       if (capped) return;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        if (IGNORE_DIRS.has(ent.name) || SKIP_DIRS.has(ent.name) || ent.name.startsWith(".")) continue;
+        if (deep ? ALWAYS_SKIP.has(ent.name) : IGNORE_DIRS.has(ent.name) || SKIP_DIRS.has(ent.name) || ent.name.startsWith(".")) continue;
         await walk(full);
       } else if (ent.isFile()) {
         if (globRe && !globRe.test(globOnPath ? toWorkspaceRelative(full) : ent.name)) continue;
@@ -840,6 +848,14 @@ export async function executeTool(
         return await gitInfo(args, getWorkspaceRoot(), signal);
       case "search_files":
         return (codeIntel ? await codeIntel.searchFiles(args) : null) ?? await search_files(args);
+      case "get_problems":
+        return await getProblems(args, signal);
+      case "find_references":
+        return await findReferences(args);
+      case "symbol_info":
+        return await symbolInfo(args);
+      case "package_exports":
+        return await packageExportsTool(args);
       case "run_command": {
         // Files a command creates/changes are recorded by the host's file watcher meanwhile.
         writeObserver?.commandStart?.();

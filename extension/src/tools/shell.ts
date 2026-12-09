@@ -348,7 +348,10 @@ export function searchCommandRedirect(command: string, opts?: { stage?: boolean 
   }
   flush(atStart);
   if (!suggestions.length) return null;
-  const head = `Not run: searching, listing and reading files go through Kairo's own tools, not the shell (they are faster, use the code index and need no approval). Use instead: ${suggestions.join("; ")}.`;
+  // Looking through a library for a name: package_exports answers in one call.
+  const lib = /node_modules[\\/]+((?:@[\w.-]+[\\/]+)?[\w.-]+)/.exec(String(command || ""));
+  const libHint = lib && !opts?.stage ? ` To see which names ${lib[1].replace(/\\/g, "/")} exports: package_exports ${j({ package: lib[1].replace(/\\/g, "/") })}.` : "";
+  const head = `Not run: searching, listing and reading files go through Kairo's own tools, not the shell (they are faster, use the code index and need no approval). Use instead: ${suggestions.join("; ")}.${libHint}`;
   const tail = opts?.stage
     ? " If the plan's operations cannot be applied as written, read_file this stage's file once, or end with BLOCKED: <reason>."
     : " run_command is for builds, tests, type checks, git and package managers; piping their output (e.g. `npx tsc 2>&1 | grep error`) is fine. If this command also did something else, run that part on its own.";

@@ -2,7 +2,7 @@ import type { Permissions } from "../shared/protocol";
 import { assessCommandRisk } from "../tools/shell";
 
 /** Tools that only look at the workspace. */
-export const READ_TOOLS = new Set(["read_file", "list_files", "search_files", "find_edit_match", "find_symbol", "search_code", "git_info"]);
+export const READ_TOOLS = new Set(["read_file", "list_files", "search_files", "find_edit_match", "find_symbol", "search_code", "git_info", "get_problems", "find_references", "symbol_info", "package_exports"]);
 /** Tools that change files (always behind an accepted plan in Build mode). */
 export const EDIT_TOOLS = new Set(["edit_file", "write_file", "save_image"]);
 

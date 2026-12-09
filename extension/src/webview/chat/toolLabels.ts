@@ -15,6 +15,10 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "search_files": return { label: `Searching for “${short(a.query ?? a.pattern, 40)}”`, detail: [a.dir || a.path || a.glob ? short(a.dir || a.path || a.glob) : "", a.expand ? `whole ${a.expand}` : a.before || a.after || a.context ? "with surrounding lines" : ""].filter(Boolean).join(" · ") };
     case "find_symbol": return { label: `Finding the definition of “${short(a.name ?? a.symbol ?? a.query, 40)}”`, detail: a.kind ? String(a.kind) : a.dir ? short(a.dir) : "" };
     case "search_code": return { label: `Searching the code for “${short(a.query, 40)}”`, detail: a.dir || a.glob ? short(a.dir || a.glob) : "" };
+    case "get_problems": return { label: `Checking the editor's errors${path ? ` in ${path}` : ""}`, detail: a.include_warnings ? "with warnings" : "" };
+    case "find_references": return { label: `Finding every use of “${short(a.symbol, 40)}”`, detail: short(path) };
+    case "symbol_info": return { label: `Looking up the type of “${short(a.symbol, 40)}”`, detail: short(path) };
+    case "package_exports": return { label: `Checking what ${short(a.package, 40) || "a library"} exports`, detail: a.filter ? `names with “${short(a.filter, 30)}”` : "" };
     case "find_edit_match": return { label: `Locating the edit in ${path || "a file"}`, detail: "" };
     case "edit_file": return { label: `Editing ${path || "a file"}`, detail: "" };
     case "write_file": return { label: `Writing ${path || "a file"}`, detail: "" };

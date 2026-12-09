@@ -51,7 +51,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   fn(
     "list_files",
-    "List files and folders inside a directory (recursive up to `depth`, skipping node_modules/.git/build output). " +
+    "List files and folders inside a directory (recursive up to `depth`, skipping node_modules/.git/build output inside it; pass a dir inside node_modules, e.g. \"node_modules/some-lib/dist\", to look into a library). " +
       "Use to discover project structure or what a folder contains. The top-level project tree is already in <environment>, so do not list the root again unless you need deeper levels. " +
       "Use this — not read_file — whenever the path is a folder. " +
       "Example: {\"dir\":\"src/components\",\"depth\":2}",
@@ -73,7 +73,7 @@ export const TOOL_DEFS: ToolDef[] = [
       regex: { type: "boolean", description: "Treat query as a JavaScript regular expression. Default false (literal)." },
       case_sensitive: { type: "boolean", description: "Default false (case-insensitive)." },
       glob: { type: "string", description: "Optional file-name filter, e.g. \"*.ts\" or \"*.{js,jsx}\"." },
-      dir: { type: "string", description: "Optional workspace-relative directory or single file to search in, e.g. \"src\" or \"src/app.ts\"." },
+      dir: { type: "string", description: "Optional workspace-relative directory or single file to search in, e.g. \"src\" or \"src/app.ts\". node_modules is skipped unless dir points inside it, e.g. \"node_modules/some-lib\"." },
       before: { type: "integer", description: "Lines of code to include before each match." },
       after: { type: "integer", description: "Lines of code to include after each match." },
       expand: { type: "string", enum: ["function", "class", "file"], description: "Return each match's whole enclosing function/component (\"function\"), class (\"class\") or file (\"file\") instead of just the line." },
@@ -106,6 +106,55 @@ export const TOOL_DEFS: ToolDef[] = [
       limit: { type: "integer", description: "Max results (default 8, max 20)." },
     },
     ["query"]
+  ),
+  fn(
+    "get_problems",
+    "The editor's error list (the red squiggles / Problems panel) from the language servers (TypeScript, ESLint, Python, …), with the code line of each error. Much faster than a full build. " +
+      "Use it to see errors in a file or folder before and while fixing them, and after changes. After every edit_file/write_file the result already lists that file's errors, so call this for OTHER files (e.g. the files that import what you changed) or a whole folder. " +
+      "With a path it opens and checks those files (a folder: up to 40 source files); without a path it lists what the editor knows now (open or edited files only). The build/type check is still the final word for the whole project. " +
+      "Example: {\"path\":\"src/components/DashboardSettings.tsx\"} or {\"path\":\"src/services\"} or {}",
+    {
+      path: { type: "string", description: "Optional workspace-relative file or folder to check." },
+      include_warnings: { type: "boolean", description: "Also list warnings (default: errors only, warnings counted)." },
+    }
+  ),
+  fn(
+    "find_references",
+    "Every place a symbol (variable, function, component, state setter, type, prop, field) is used, from the language server (\"Find All References\"): exact, not a text search. " +
+      "ALWAYS use it before removing, renaming or changing the signature of anything, and update or keep every use it lists. Give the file where the symbol appears and its name; add line when the name appears several times. " +
+      "Example: {\"path\":\"src/components/DashboardSettings.tsx\",\"symbol\":\"setSelectedBank\"} or {\"path\":\"src/api.ts\",\"symbol\":\"verifyAccount\",\"line\":42}",
+    {
+      path: { ...PATH, description: "File where the symbol is used or defined." },
+      symbol: { type: "string", description: "The identifier, exactly as written in the code." },
+      line: { type: "integer", description: "Optional 1-based line where it appears (default: its declaration or first use in the file)." },
+      occurrence: { type: "integer", description: "Optional: which occurrence on that line (default 1)." },
+    },
+    ["path", "symbol"]
+  ),
+  fn(
+    "symbol_info",
+    "What the editor knows about a symbol: its type (the hover text), where it is defined, and the definition of its type, with code (also inside node_modules type definitions). " +
+      "Use it instead of guessing field names, props or signatures: e.g. on a variable holding an API response to see its real fields (account_name vs accountName), on a component to see its props, on an import to see what the library declares. " +
+      "Example: {\"path\":\"src/components/DashboardSettings.tsx\",\"symbol\":\"result\",\"line\":2564}",
+    {
+      path: { ...PATH, description: "File where the symbol appears." },
+      symbol: { type: "string", description: "The identifier, exactly as written in the code." },
+      line: { type: "integer", description: "Optional 1-based line where it appears." },
+      occurrence: { type: "integer", description: "Optional: which occurrence on that line (default 1)." },
+    },
+    ["path", "symbol"]
+  ),
+  fn(
+    "package_exports",
+    "The exact names an installed library exports (components, icons, functions, types), read from its type definitions in node_modules. " +
+      "Use it BEFORE importing anything from a library you have not seen used with that exact name in this project, and whenever an import fails with \"has no exported member\": never try names one by one. filter finds names containing a word (several words = any of them). " +
+      "Example: {\"package\":\"@phosphor-icons/react\",\"filter\":\"spin circle\"} or {\"package\":\"date-fns\",\"filter\":\"format\"}",
+    {
+      package: { type: "string", description: "Package name as imported, e.g. \"@phosphor-icons/react\" or \"lodash/fp\"." },
+      filter: { type: "string", description: "Optional words; only export names containing one of them are listed." },
+      from: { type: "string", description: "Optional file or folder that imports it (monorepos: which node_modules to use)." },
+    },
+    ["package"]
   ),
   fn(
     "edit_file",
@@ -391,6 +440,10 @@ export const TOOL_EXAMPLES: Record<string, string> = {
   recall_history: '{"query":"words to find"}',
   workspace_map: '{"section":"entry points"}',
   git_info: '{"action":"tracked","paths":["data"]}',
+  get_problems: '{"path":"src/app.tsx"}',
+  find_references: '{"path":"src/app.tsx","symbol":"setSelectedBank"}',
+  symbol_info: '{"path":"src/app.tsx","symbol":"result","line":42}',
+  package_exports: '{"package":"@phosphor-icons/react","filter":"spin"}',
 };
 
 /**
@@ -403,6 +456,10 @@ const TOOL_ALIASES: Record<string, string> = {
   grep: "search_files", search: "search_files", find: "search_files", grep_search: "search_files", search_file: "search_files", find_in_files: "search_files", ripgrep: "search_files",
   git: "git_info", git_status: "git_info", git_log: "git_info", git_diff: "git_info", git_ls_files: "git_info",
   codebase_search: "search_code", semantic_search: "search_code", search_codebase: "search_code", code_search: "search_code",
+  find_usages: "find_references", references: "find_references", find_all_references: "find_references", get_references: "find_references", list_usages: "find_references", usages: "find_references",
+  get_errors: "get_problems", get_diagnostics: "get_problems", diagnostics: "get_problems", problems: "get_problems", read_lints: "get_problems", read_linter_errors: "get_problems", get_lint_errors: "get_problems", check_errors: "get_problems",
+  hover: "symbol_info", get_type: "symbol_info", type_info: "symbol_info", get_symbol_info: "symbol_info", get_hover: "symbol_info",
+  list_exports: "package_exports", get_exports: "package_exports", module_exports: "package_exports", package_info: "package_exports",
   find_definition: "find_symbol", go_to_definition: "find_symbol", goto_definition: "find_symbol", get_definition: "find_symbol", find_symbols: "find_symbol", workspace_symbols: "find_symbol", symbol_search: "find_symbol", search_symbols: "find_symbol", find_function: "find_symbol", find_class: "find_symbol", find_file: "find_symbol",
   edit: "edit_file", replace: "edit_file", str_replace: "edit_file", str_replace_editor: "edit_file", replace_in_file: "edit_file", apply_diff: "edit_file", search_replace: "edit_file", search_and_replace: "edit_file", modify_file: "edit_file", update_file: "edit_file",
   write: "write_file", create_file: "write_file", write_to_file: "write_file", save_file: "write_file", new_file: "write_file",

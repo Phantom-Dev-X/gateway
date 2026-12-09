@@ -9,6 +9,18 @@ export const SKIP_DIRS = new Set([
   ".terraform", "tmp", ".tmp", "logs",
 ]);
 
+/** Folders skipped even when looking inside a skipped folder (a library's own node_modules, VCS data). */
+export const ALWAYS_SKIP = new Set(["node_modules", ".git", ".hg", ".svn"]);
+
+/**
+ * Is this workspace-relative folder inside one that is skipped by default (node_modules, dist…)?
+ * Then the AI asked for it explicitly (e.g. a library's type definitions), so its contents
+ * (including a package's own dist/ or build/) are shown; only ALWAYS_SKIP stays skipped below it.
+ */
+export function insideSkippedDir(rel: string): boolean {
+  return String(rel || "").replace(/\\/g, "/").split("/").some((seg) => SKIP_DIRS.has(seg));
+}
+
 export const BINARY_EXT = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".psd", ".pdf", ".zip", ".gz", ".tgz", ".rar", ".7z",
   ".exe", ".dll", ".so", ".dylib", ".bin", ".class", ".jar", ".war", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3",

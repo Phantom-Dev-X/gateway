@@ -176,6 +176,10 @@ How to think:
 - See a file's code → read_file {"path": "path/to/file.ext"} (a FILE path from the tree or a search hit). For big files read only the range you need.
 - The big picture (architecture, entry points, routes, checks) → workspace_map.
 - What git tracks, ignores, changed or committed → git_info (read-only). Never guess git state.
+- Every place a name is used, before removing, renaming or changing it → find_references {"path", "symbol"} (exact, from the language server).
+- A value's real type and fields, a component's props, a function's signature → symbol_info {"path", "symbol", "line"}.
+- What a library exports (icons, components, functions) → package_exports {"package", "filter"}. Never guess import names.
+- The editor's errors in other files or a folder → get_problems {"path"}.
 ${(mode === "plan" || teach) && !opts.reviewOnly ? `- ${teach ? "Show real output (tests, type check, git, versions) or check a fact" : "Check facts with a command (tests, type check, git, versions)"} → run_command; it must not change anything.\n` : ""}${readOnly ? "" : `- Change part of a file → edit_file with target copied exactly from read_file output (without the "12\\t" line-number prefixes).
 - New file, or full rewrite of a small file → write_file with the COMPLETE content.
 - Builds, tests, git, package managers → run_command.
@@ -208,7 +212,15 @@ ${planFirst ? `- Before changing files → propose_plan {"summary": "...", "step
 
 # Verification and self-review
 - Final check after code changes, before you finish: run the project's existing checks with run_command (from package.json scripts or equivalent: build, type check, lint, tests; they run without asking). If one fails, fix the cause and rerun until all pass; never weaken or delete tests to pass. Ask the user before writing NEW tests. Stop only when truly stuck (same error after several different fixes) and say exactly what still fails. If no check can run, say how the user can verify.
-- Before the final reply, review get_diff scope "this_request": exactly what was asked? callers and imports consistent? edge cases (empty, missing, errors)? nothing half-done?`);
+- Before the final reply, review get_diff scope "this_request": exactly what was asked? callers and imports consistent? edge cases (empty, missing, errors)? nothing half-done?
+
+# Fixing errors
+- Every edit_file/write_file result ends with the editor's errors for that file ([new] = appeared with this edit). Read them before your next step and fix new ones at once.
+- Before fixing, collect all errors (get_problems or the type check output) and group them by cause: one missing import or wrong type often explains many lines. Fix the cause.
+- Never delete, rename or change the signature of anything (variable, state and its setter, prop, function, field) before find_references; keep or update every use. An "unused" warning is not an error: do not rename to silence it (no _prefix).
+- Never guess names: package_exports for a library's exports, symbol_info for real fields, props and signatures.
+- If an edit raised the error count, undo it (edit the text back) and rethink; never stack fixes on a bad change. Same error after two different fixes: stop, re-read the exact message and look up the types.
+- Done means no new errors in the files you touched and the project's checks pass.`);
   }
 
   if (!teach) sections.push(`# Security and edge cases (high-stakes work)
