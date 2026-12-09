@@ -9,29 +9,30 @@
 import "./styles/index.css";
 import type { ToWebview } from "../shared/protocol";
 import { $ } from "./core/dom";
-import { state, flushPersist } from "./core/state";
+import { state, flushPersist, persistNow } from "./core/state";
 import { send, webviewState } from "./core/vscode";
-import { toast } from "./core/toast";
+import { toast, muteToasts } from "./core/toast";
 import { showView, wireBackButtons, onViewChange } from "./core/views";
 import * as chat from "./chat/conversation";
 import { initComposer, addAttachment, clearAttachments, onVoiceState } from "./chat/composer";
 import { showWelcome } from "./chat/welcome";
 import { onMapProgress, onMapState, openWorkspaceMap } from "./chat/workspaceMap";
 import { replay } from "./chat/replay";
-import { addQuestionCard, closeOpenQuestions } from "./cards/question";
-import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals } from "./cards/terminal";
-import { addApprovalCard, addImageApprovalCard, approvalResult, closeOpenApprovals } from "./cards/approval";
+import { addQuestionCard, closeOpenQuestions, applyAnswer, discardQuestions } from "./cards/question";
+import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals, applyTerminalDecision, discardTerminals } from "./cards/terminal";
+import { addApprovalCard, addImageApprovalCard, approvalResult, closeOpenApprovals, applyApproval, discardApprovals } from "./cards/approval";
 import { reviewResult } from "./cards/review";
-import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed } from "./cards/plan";
+import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed, applyPlanDecision, discardPlans } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions, renderTextSizes, renderSupabase } from "./views/settings";
 import { applyInitialTextSizes, applyTextSizes, textSizes } from "./core/textSize";
-import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting, setStageWorkers } from "./views/planViews";
+import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting, setStageWorkers, planStarted, planNotStarted, resetPlanViews } from "./views/planViews";
+import { initQueue, renderQueue, renderOthersBanner } from "./views/queue";
 import { initFiles, renderFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
 import { initUsage, renderTaskHeader, renderUsageView, openUsage } from "./views/usage";
 import { addTurnFooter, showTaskPrompt, hideTaskPrompt, addRestoreNote, refreshTurnControls, closeRewindMenu } from "./chat/messageActions";
 import { addSelfCheck } from "./cards/selfCheck";
-import type { TurnView, UsageTotals } from "../shared/protocol";
+import type { TurnView, UsageTotals, UserActionView } from "../shared/protocol";
 import { initHistory, renderHistory } from "./views/history";
 import { describeTool } from "./chat/toolLabels";
 
@@ -48,8 +49,8 @@ function sendMessage(text: string) {
   clearAttachments();
 }
 
+/** Always allowed: a chat that is working keeps working in the background. */
 function newSession() {
-  if (state.busy) { toast("Stop the current task first"); return; }
   send({ type: "newChat" });
 }
 
@@ -65,6 +66,7 @@ function init() {
   initFiles();
   initHistory();
   initUsage();
+  initQueue();
   wireBackButtons();
   chat.initScroll();
   initComposer(sendMessage);
@@ -122,8 +124,23 @@ function setTurns(turns: TurnView[] | undefined) {
 const zeroUsage = (): UsageTotals => ({ prompt: 0, completion: 0, total: 0, requests: 0, estimated: 0 });
 
 function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[], usage?: UsageTotals) {
+  // The cards of the chat on screen until now belong to it (it may still be working in the
+  // background): forget them here without recording anything into the chat being opened.
+  if (id !== state.chatId) {
+    flushPersist(); // save what was drawn in the chat being left before its entries are replaced
+    discardQuestions();
+    discardTerminals();
+    discardApprovals();
+    discardPlans();
+    resetPlanViews();
+    toolArgs.clear();
+    closeRewindMenu();
+  }
+  chat.setRouteChip(undefined);
+  renderActiveModel();
   state.chatId = id;
   state.entries = [...entries];
+  state.runFrom = null;
   state.awaitingPlan = false;
   setTurns(turns);
   state.tokens = { ...zeroUsage(), ...(usage || {}) };
@@ -135,6 +152,35 @@ function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[],
   else showWelcome();
   renderFiles();
   chat.scrollDown(true);
+}
+
+/**
+ * Draw what a chat did while it was not on screen, exactly as if it had been watched, then save
+ * it as normal transcript entries (the host then forgets the played-back events).
+ */
+function playBack(id: string, events: ToWebview[]) {
+  if (!events.length) { state.replayedId = id; persistNow(); return; }
+  if (!state.entries.length) chat.clearConversation();
+  state.replaying = true;
+  muteToasts(true);
+  try {
+    for (const ev of events) {
+      try { onHost(ev); } catch (err) { console.error("Kairo playback:", ev.type, err); }
+    }
+  } finally {
+    state.replaying = false;
+    muteToasts(false);
+  }
+  state.replayedId = id;
+  persistNow();
+  chat.scrollDown(true);
+}
+
+/** A choice the user already made on a card (kept by the host while the chat was not on screen). */
+function applyUserAction(a: UserActionView) {
+  if (a.kind === "answer") applyAnswer(a.callId, a.answer);
+  else if (a.kind === "planDecision") applyPlanDecision(a.callId, a.approved, a.feedback);
+  else if (!applyTerminalDecision(a.callId, a.approved, a.scope, a.feedback)) applyApproval(a.callId, a.approved, a.scope, a.feedback);
 }
 
 
@@ -220,7 +266,12 @@ function onHost(msg: ToWebview) {
     case "finalizeFromChat": draftFinalizing(); break;
     case "finalizeFailed": chat.hideThinking(); draftFinalizeFailed(msg.error); break;
     case "replaceAnswer": chat.replaceAnswer(msg.text); break;
-    case "planReady": chat.hideThinking(); showStagePlan(msg.plan, msg.paused, msg.resumeNotBefore); break;
+    case "planReady": chat.hideThinking(); showStagePlan(msg.plan, msg.paused, msg.resumeNotBefore, state.replaying || !!msg.restore); break;
+    case "planStarted": planStarted(msg.plan, state.replaying); break;
+    case "planNotStarted": planNotStarted(msg.text); break;
+    case "runStart": state.runFrom = { runId: msg.runId, index: state.entries.length }; break;
+    case "userAction": applyUserAction(msg.action); break;
+    case "queue": state.queue = msg.items; renderQueue(); break;
     case "planCleared": if (!state.planRunning) { clearStagePlan(); state.awaitingPlan = false; } break;
     case "stageProgress": stageProgress(msg.stage, msg.total, msg.phase, msg.detail, msg.model); break;
     case "stageWorkers": setStageWorkers(msg.workers); break;
@@ -257,7 +308,13 @@ function onHost(msg: ToWebview) {
       break;
     case "chatLoaded":
       if (typeof msg.askTaskComplete === "boolean") state.askTaskComplete = msg.askTaskComplete;
+      renderBusy(false);
       loadChat(msg.id, msg.entries, msg.turns, msg.usage);
+      if (msg.replay) playBack(msg.replay.id, msg.replay.events);
+      renderBusy(!!msg.busy);
+      if (!msg.busy) chat.hideThinking();
+      renderQueue();
+      renderOthersBanner();
       break;
     case "turns": setTurns(msg.turns); refreshTurnControls(); break;
     case "turnEnd":
@@ -282,8 +339,8 @@ function onHost(msg: ToWebview) {
     case "diff": onDiff(msg); break;
     case "chatList":
       state.chats = msg.chats;
-      state.chatId = msg.activeId || state.chatId;
       renderHistory();
+      renderOthersBanner();
       break;
   }
 }

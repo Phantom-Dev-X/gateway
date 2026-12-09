@@ -56,7 +56,7 @@ function updateSummary() {
 }
 
 /** Finalized plan → stage review view (and a chat card that reopens it). */
-export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore = 0) {
+export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore = 0, noView = false) {
   state.plan = plan;
   state.awaitingPlan = true;
   paused = isPaused;
@@ -89,16 +89,44 @@ export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore
   card.innerHTML = `<div class="interaction-head">${ICON.plan}<span>${isPaused ? "Plan paused" : "Plan finalized"}</span><span class="approval-state">${isPaused ? "PAUSED" : "REVIEW"}</span></div><div class="interaction-body"><p class="interaction-desc"><strong>${esc(plan.title)}</strong> · ${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}. Review the stages and their groups, then approve.</p><div class="approval-actions"><button class="btn primary small">Review stages →</button></div></div>`;
   $("button", card).addEventListener("click", () => showView("stageView"));
   append(card, true);
-  showView("stageView");
+  if (!noView) showView("stageView");
 }
 
+let approveLabel = "";
 function approvePlan() {
   if (!state.plan || state.busy) return;
   const models = stageModels();
   state.plan.stages.forEach((s, i) => { s.group = models[i] || s.group; });
-  state.awaitingPlan = false;
-  startExecution(state.plan);
+  // The host starts it (planStarted) — or queues it / offers to rethink it first (planNotStarted).
+  const btn = $<HTMLButtonElement>("#approvePlanBtn");
+  approveLabel = btn.innerHTML;
+  btn.disabled = true;
+  btn.textContent = "Starting…";
   send({ type: "executePlan", model: state.model, stageModels: models });
+}
+
+/** The plan really started: show its progress. */
+export function planStarted(plan: StagePlan, noView = false) {
+  state.awaitingPlan = false;
+  if (isExecuting()) return;
+  startExecution(plan, noView);
+}
+
+/** Approve Plan did not start it (queued, rethinking, or cancelled): the button works again. */
+export function planNotStarted(text?: string) {
+  const btn = $<HTMLButtonElement>("#approvePlanBtn");
+  if (state.plan) { btn.disabled = false; btn.innerHTML = approveLabel || "Approve Plan&nbsp; →"; }
+  if (text) toast(text);
+}
+
+/** Another chat was opened: forget this chat's plan screens (the host shows the new chat's plan if it has one). */
+export function resetPlanViews() {
+  clearStagePlan();
+  exec = null;
+  state.planRunning = false;
+  $("#executionBody").innerHTML = "";
+  const active = document.querySelector(".view.active")?.id;
+  if (active === "stageView" || active === "executionView") showView("chatView");
 }
 
 export function clearStagePlan() {
@@ -115,7 +143,7 @@ const PHASE_TEXT: Record<StagePhase, string> = { working: "In progress", editing
 
 let exec: { plan: StagePlan; done: Set<number>; current: number; updates: number } | null = null;
 
-export function startExecution(plan: StagePlan) {
+export function startExecution(plan: StagePlan, noView = false) {
   state.planRunning = true;
   exec = { plan, done: new Set(), current: 0, updates: 0 };
   $("#executionBody").innerHTML =
@@ -128,7 +156,7 @@ export function startExecution(plan: StagePlan) {
   $("#execFooterText").textContent = "Stage 1 is starting…";
   $<HTMLButtonElement>("#cancelExecBtn").disabled = false;
   execLog("Plan approved. Execution is starting…");
-  showView("executionView");
+  if (!noView) showView("executionView");
 }
 
 export function execLog(text: string, kind: "info" | "ok" | "err" = "info") {

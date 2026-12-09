@@ -24,6 +24,29 @@ import { resolveWorkspacePath } from "./paths";
 import { GATEWAY_MODES } from "../shared/protocol";
 import type { FromWebview, GatewayMode, PermissionKey, ToWebview } from "../shared/protocol";
 import { GatewayModel, isGatewayModel } from "../shared/models";
+import type { Attachment, QueueItemView, UserActionView } from "../shared/protocol";
+import { RunBuffer, QueuedMessage, busyWriterNote, changesByOthers, changesFiles, keepEvent, liveState, otherChatsNote, planConflictText, planFiles, rethinkMessage, startable } from "./chatRuns";
+import { currentRunContext } from "../tools/runContext";
+
+/** One chat's agent and what it is doing. Every chat has its own; several can run at once. */
+interface ChatSession {
+  chatId: string;
+  loop: AgentLoop;
+  /** The request in progress (set between beginTurn and the matching chatEnd). */
+  openTurn: TurnInfo | null;
+  starting: boolean;
+  /** Mode of the request in progress (the mode buttons can change meanwhile). */
+  runMode: GatewayMode;
+  /** The request in progress changes files (holds the single "writer" place). */
+  writer: boolean;
+  /** Live events of the request in progress, for playing back when the chat is opened. */
+  run: RunBuffer | null;
+  lastContextWindow?: number;
+}
+
+/** Events that can change a chat's state in the chat list (running, needs you…). */
+const LIST_EVENTS = new Set<ToWebview["type"]>(["busy", "chatEnd", "approvalRequest", "imageApprovalRequest", "questionRequest", "terminalRequest", "planProposal", "draftPlan", "planReady", "approvalResult", "terminalEnd", "planCleared"]);
+const QUEUE_KEY = "kairo.queue.v1";
 
 /** Confirmation shown before a permission is switched to the less safe value. */
 const RISKY_SWITCH: Partial<Record<PermissionKey, { when: boolean; message: string; confirm: string }>> = {
@@ -48,7 +71,15 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   private view?: vscode.WebviewView;
   private gateway: GatewayClient;
-  private loop: AgentLoop;
+  /** Each chat's agent (created when needed; idle ones are dropped). */
+  private sessions = new Map<string, ChatSession>();
+  /** The chat whose request changes files right now (only one at a time). */
+  private writerId: string | null = null;
+  /** Messages waiting to start, oldest first. */
+  private queue: QueuedMessage[] = [];
+  /** Terminal commands allowed "for this session", shared by all chats. */
+  private readonly sessionAllowed = new Set<string>();
+  private listTimer?: ReturnType<typeof setTimeout>;
   private chats: ChatStore;
   private model: GatewayModel;
   private mode: GatewayMode = "plan";
@@ -60,12 +91,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   /** Saved workspace map (workspace intelligence). */
   private map?: WorkspaceMapService;
   private codeIndex?: CodeIndexService;
-  /** The request in progress (set between beginTurn and the matching chatEnd). */
-  private openTurn: TurnInfo | null = null;
   /** Settings → Supabase (sign-ins are kept by the gateway; the project choice per workspace). */
   private readonly supabase: SupabaseSettings;
-  private starting = false;
-  private lastContextWindow?: number;
   private turnsSincePrune = 0;
   /** Detailed + short summaries of requests leaving the word-for-word window (gateway Groq models). */
   private readonly summaries = new RequestSummaries((t) => this.gateway.summarize(t));
@@ -80,31 +107,13 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.model = config.defaultModel();
     this.gateway = new GatewayClient(config.gatewayUrl());
     this.supabase = new SupabaseSettings(this.gateway, this.workspaceState, (m) => this.post(m));
-    this.loop = new AgentLoop({
-      gateway: this.gateway,
-      post: (m) => this.post(m),
-      getMode: () => this.mode,
-      getRootName: () => vscode.workspace.workspaceFolders?.[0]?.name ?? "workspace",
-      getExtraPrompt: config.customInstructions,
-      getPermissions: config.permissions,
-      getContextNotes: () => this.contextNotes(),
-      getSupabase: () => this.supabase.choice(),
-      setSupabaseAutoAllow: (on) => this.supabase.setAutoAllow(on),
-      saveSupabaseChange: (change) => this.supabase.saveChange(change),
-      changesDuringTurn: async () => {
-        const turn = this.openTurn;
-        if (!turn?.cpBefore || !this.history) return [];
-        await this.history.settle();
-        return this.history.changes.changedSince(turn.cpBefore).map((r) => ({ path: r.path, source: r.source }));
-      },
-    });
     this.recoverInterrupted();
+    this.queue = this.loadQueue();
     if (storageUri) setOutputDir(path.join(storageUri.fsPath, "kairo-outputs"));
     this.initHistory(storageUri);
     this.initMap(storageUri);
     this.initCodeIndex();
-    const current = this.chats.current();
-    this.loop.restoreConversation(current.messages, current.imageRefs || []);
+    this.session(this.chats.current().id);
     this.disposables.push(vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration(config.SECTION)) this.post({ type: "permissions", permissions: config.permissions() });
       if (e.affectsConfiguration(`${config.SECTION}.appearance`)) this.post({ type: "textSizes", textSizes: config.textSizes() });
@@ -124,7 +133,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   dispose() {
     if (this.pollTimer) clearInterval(this.pollTimer);
-    this.loop.stop();
+    if (this.listTimer) clearTimeout(this.listTimer);
+    for (const s of this.sessions.values()) s.loop.dispose();
     this.supabase.dispose();
     this.history?.dispose();
     this.map?.dispose();
@@ -134,17 +144,292 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   /* ---------------- commands ---------------- */
 
+  /** A new chat. Never blocked: a chat that is still working carries on in the background. */
   newChat() {
-    if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Resume or discuss the paused plan before starting a new session — switching would lose its undo checkpoint."); return; }
-    if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current task before starting a new session."); return; }
-    this.loop.clear();
-    this.chats.create();
-    this.loop.restoreConversation([], []);
+    this.chats.create(this.keepChat);
+    this.session(this.chats.current().id);
     this.sendChatState();
     this.saveChats();
+    this.dropIdleSessions();
   }
 
-  stopGeneration() { this.loop.stop(); }
+  stopGeneration() { this.cur.loop.stop(); }
+
+  /* ---------------- chats running side by side ---------------- */
+
+  /** The chat's agent, created (from the saved conversation) when first needed. */
+  private session(chatId: string): ChatSession {
+    const existing = this.sessions.get(chatId);
+    if (existing) return existing;
+    const s = { chatId, openTurn: null, starting: false, runMode: this.mode, writer: false, run: null } as unknown as ChatSession;
+    s.loop = new AgentLoop({
+      gateway: this.gateway,
+      chatId,
+      sessionAllowedCommands: this.sessionAllowed,
+      post: (m) => this.postFrom(s, m),
+      getMode: () => s.runMode,
+      getRootName: () => vscode.workspace.workspaceFolders?.[0]?.name ?? "workspace",
+      getExtraPrompt: config.customInstructions,
+      getPermissions: config.permissions,
+      getContextNotes: () => this.contextNotes(s),
+      getSupabase: () => this.supabase.choice(),
+      setSupabaseAutoAllow: (on) => this.supabase.setAutoAllow(on),
+      saveSupabaseChange: (change) => this.supabase.saveChange(change),
+      changesDuringTurn: async () => {
+        const turn = s.openTurn;
+        if (!turn?.cpBefore || !this.history) return [];
+        await this.history.settle();
+        return this.history.changes.changedSince(turn.cpBefore).map((r) => ({ path: r.path, source: r.source }));
+      },
+    });
+    const chat = this.chats.get(chatId);
+    if (chat) s.loop.restoreConversation(chat.messages, chat.imageRefs || []);
+    this.sessions.set(chatId, s);
+    return s;
+  }
+
+  /** The open chat's agent. */
+  private get cur(): ChatSession { return this.session(this.chats.current().id); }
+  private isOpen(s: ChatSession): boolean { return this.chats.current()?.id === s.chatId; }
+  private running(s: ChatSession): boolean { return s.loop.isBusy || !!s.openTurn || s.starting; }
+  /** Waiting for the user: an approval, a question, or a plan choice. */
+  private needsYou(s: ChatSession): boolean { return s.loop.waitingForUser || (!s.loop.isBusy && (s.loop.awaitingPlanDecision || s.loop.hasPausedStage)); }
+  private titleOf = (id: string) => this.chats.get(id)?.title;
+  /** Chats that must not be dropped as "empty": something runs, waits or is queued in them. */
+  private keepChat = (id: string): boolean => {
+    const s = this.sessions.get(id);
+    return (!!s && (this.running(s) || this.needsYou(s))) || this.queue.some((q) => q.chatId === id) || this.writerId === id;
+  };
+
+  /** Forget agents of chats that are closed and idle (they are rebuilt from the saved chat when needed). */
+  private dropIdleSessions() {
+    const open = this.chats.current()?.id;
+    for (const [id, s] of this.sessions) {
+      if (id === open || this.running(s) || s.loop.hasDraft || s.loop.plan || s.loop.hasPausedStage || s.loop.waitingForUser || s.run || this.queue.some((q) => q.chatId === id)) continue;
+      s.loop.dispose();
+      this.sessions.delete(id);
+    }
+  }
+
+  /**
+   * Every event of a chat's agent comes through here. Bookkeeping happens for every chat; the
+   * webview only gets the open chat's events. While a request runs, its events are also kept so
+   * the chat can be played back when it is opened.
+   */
+  private postFrom(s: ChatSession, msg: ToWebview, opts: { keepOnly?: boolean } = {}) {
+    const chat = this.chats.get(s.chatId);
+    if (msg.type === "chatEnd") {
+      const snapshot = s.loop.conversationSnapshot();
+      if (chat) this.chats.setConversation(s.chatId, snapshot.messages, snapshot.imageRefs);
+      this.saveChats();
+    } else if (msg.type === "usage") {
+      msg = priceUsage(msg, config.usagePrices());
+      if (chat) addToChat((chat.usage ||= emptyUsage()), msg);
+      if (s.openTurn) addToTurn((s.openTurn.usage ||= emptyTurnUsage()), msg);
+      if (msg.contextWindow) s.lastContextWindow = msg.contextWindow;
+      if (this.isOpen(s) && chat) {
+        this.post(msg);
+        this.post({ type: "chatUsage", usage: chat.usage || emptyUsage() });
+      }
+      return;
+    }
+    if (s.run) keepEvent(s.run, msg);
+    if (!opts.keepOnly && this.isOpen(s)) this.post(msg);
+    if (LIST_EVENTS.has(msg.type)) this.scheduleChatList();
+    if (msg.type === "chatEnd" && s.openTurn) void this.finishTurn(s, msg.error, !!msg.stopped);
+  }
+
+  /** A choice the user made on a card: the agent already has it; keep it for playback. */
+  private keepUserAction(s: ChatSession, action: UserActionView) {
+    this.postFrom(s, { type: "userAction", action }, { keepOnly: true });
+    this.scheduleChatList();
+  }
+
+  private scheduleChatList() {
+    if (this.listTimer) return;
+    this.listTimer = setTimeout(() => { this.listTimer = undefined; this.postChatList(); }, 120);
+  }
+
+  /** Changes files and someone else is already doing that. */
+  private writerBlocked(chatId: string): boolean { return !!this.writerId && this.writerId !== chatId; }
+
+  /* ---------------- the queue ---------------- */
+
+  private loadQueue(): QueuedMessage[] {
+    const saved = this.workspaceState.get<QueuedMessage[]>(QUEUE_KEY, []);
+    return Array.isArray(saved) ? saved.filter((q) => q && typeof q.id === "string" && this.chats.get(q.chatId)) : [];
+  }
+  private saveQueue() { void Promise.resolve(this.workspaceState.update(QUEUE_KEY, this.queue)).catch(() => undefined); }
+
+  private queueViews(): QueueItemView[] {
+    return this.queue.map((q) => {
+      const s = this.sessions.get(q.chatId);
+      const ahead = this.queue.find((o) => o.chatId === q.chatId);
+      const waitingFor = s && this.running(s) ? "waits for this chat's current request to finish"
+        : ahead && ahead.id !== q.id ? "waits for the message before it"
+        : s && this.needsYou(s) ? "waits for you to answer in this chat"
+        : changesFiles(q) && this.writerBlocked(q.chatId) ? `waits for “${this.titleOf(this.writerId!) || "another chat"}” to finish changing files`
+        : "starting…";
+      return { id: q.id, chatId: q.chatId, chatTitle: this.titleOf(q.chatId) || "New conversation", text: q.text.slice(0, 400), mode: q.mode, kind: q.kind, waitingFor };
+    });
+  }
+  private postQueue() { this.post({ type: "queue", items: this.queueViews() }); }
+
+  private enqueue(item: Omit<QueuedMessage, "id" | "createdAt">) {
+    this.queue.push({ ...item, id: randomUUID(), createdAt: Date.now() });
+    this.saveQueue();
+    this.postQueue();
+    this.postChatList();
+    this.pumpQueue();
+  }
+
+  /** Start every queued message that can start now. */
+  private pumpQueue() {
+    if (!this.queue.length) return;
+    const chatFree = (id: string) => { const s = this.sessions.get(id); return !s || (!this.running(s) && !this.needsYou(s)); };
+    const ready = startable(this.queue, chatFree, !!this.writerId);
+    if (!ready.length) { this.postQueue(); return; }
+    this.queue = this.queue.filter((q) => !ready.includes(q));
+    this.saveQueue();
+    for (const q of ready) void this.startQueued(q);
+    this.postQueue();
+    this.postChatList();
+  }
+
+  private async startQueued(q: QueuedMessage) {
+    if (!this.chats.get(q.chatId)) return;
+    const s = this.session(q.chatId);
+    if (q.kind === "executePlan") await this.startPlan(s, q.model, q.stageModels, true);
+    else if (q.kind === "resume") await this.resumeIn(s, q.mode);
+    else await this.startSend(s, q.text, q.attachments, q.model, q.mode);
+  }
+
+  /** Start a request in a chat (the caller checked that it may start). */
+  private async startSend(s: ChatSession, text: string, attachments: Attachment[], model: GatewayModel, mode: GatewayMode) {
+    s.runMode = mode;
+    s.writer = mode === "build";
+    if (s.writer) this.writerId = s.chatId;
+    s.starting = true;
+    let turn: TurnInfo;
+    try { turn = await this.beginTurn(s, "send", text); }
+    catch (err) { this.releaseWriter(s); throw err; }
+    finally { s.starting = false; }
+    this.watchRun(s, turn, s.loop.send(text, [...attachments], model, { turnId: turn.id }));
+  }
+
+  /** If a request ends without its usual chatEnd (an unexpected error), still close it and free its place. */
+  private watchRun(s: ChatSession, turn: TurnInfo, done: Promise<unknown>) {
+    void done.then(() => null, (err) => { console.error("Kairo request failed:", err); return err ?? new Error("unknown error"); }).then((err) => {
+      if (s.openTurn?.id !== turn.id || s.loop.isBusy) return;
+      // chatEnd closes the request and frees its place (the single file-changing place, the queue).
+      this.postFrom(s, { type: "busy", busy: false });
+      this.postFrom(s, { type: "chatEnd", error: err ? `The request stopped with an error: ${String((err as any)?.message || err).slice(0, 300)}` : "The request ended before Kairo finished it.", resumable: true });
+    });
+  }
+
+  private planTitle(s: ChatSession): string {
+    try { return JSON.parse(s.loop.plan || "{}").title || "the plan"; } catch { return "the plan"; }
+  }
+
+  /** Plan files that someone else changed after the plan was worked out. */
+  private async planConflicts(s: ChatSession) {
+    const since = s.loop.planBasisAt;
+    const files = new Set(planFiles(s.loop.plan));
+    if (!since || !files.size || !this.history) return [];
+    await this.history.settle();
+    const records = [...files].flatMap((f) => this.history!.changes.list({ path: f, limit: 300 }));
+    return changesByOthers(records, s.chatId, since, this.titleOf, { paths: files });
+  }
+
+  /**
+   * Carry out the open plan of a chat (the single place that changes files must be free). First:
+   * if files the plan relies on were changed since it was worked out, offer to rethink it.
+   */
+  private async startPlan(s: ChatSession, model: GatewayModel, stageModels?: GatewayModel[], fromQueue = false) {
+    const title = this.planTitle(s);
+    const notStarted = (text?: string) => { if (this.isOpen(s)) this.post({ type: "planNotStarted", ...(text ? { text } : {}) }); };
+    if (!s.loop.plan) {
+      if (fromQueue) this.post({ type: "toast", text: `The queued plan in “${this.titleOf(s.chatId) || "a chat"}” was not started: it is no longer waiting for approval.` });
+      else notStarted("There is no plan waiting for approval.");
+      return;
+    }
+    if (this.running(s)) { notStarted("Kairo is still working in this chat."); return; }
+    const conflicts = await this.planConflicts(s);
+    if (conflicts.length) {
+      const pick = await vscode.window.showWarningMessage(`Plan “${title}”: some of its files changed since it was worked out`, { modal: true, detail: planConflictText(conflicts) }, "Rethink", "Run anyway");
+      if (!pick) { notStarted("The plan was not started."); return; }
+      if (pick === "Rethink") { await this.rethinkPlan(s, conflicts); return; }
+    }
+    // Something may have started while the question was open.
+    if (this.running(s)) { notStarted("Kairo is still working in this chat."); return; }
+    if (this.writerBlocked(s.chatId)) {
+      this.enqueue({ chatId: s.chatId, kind: "executePlan", text: `Carry out the plan: ${title}`, attachments: [], model, mode: "build", ...(stageModels ? { stageModels } : {}) });
+      notStarted("Another chat started changing files first — the plan is queued and starts by itself after it.");
+      return;
+    }
+    // Waiting out a rate limit: the agent shows the plan again with the time it can start.
+    if (!s.loop.canExecutePlan) { notStarted(); void s.loop.executePlan(model, stageModels); return; }
+    s.runMode = "build";
+    s.writer = true;
+    this.writerId = s.chatId;
+    s.starting = true;
+    let turn: TurnInfo;
+    try { turn = await this.beginTurn(s, "plan", `Execute plan: ${title}`); }
+    catch (err) { this.releaseWriter(s); throw err; }
+    finally { s.starting = false; }
+    try { this.postFrom(s, { type: "planStarted", plan: JSON.parse(s.loop.plan!) }); } catch { /* unreadable plan: executePlan reports it */ }
+    this.watchRun(s, turn, s.loop.executePlan(model, stageModels));
+  }
+
+  /** Rethink: reopen the plan and ask Kairo (Plan mode, same chat) to fit it to the changed files. */
+  private async rethinkPlan(s: ChatSession, conflicts: ReturnType<typeof changesByOthers>) {
+    const result = await s.loop.discussPlan(false, true);
+    if (!result.ok) { this.post({ type: "toast", text: result.message }); return; }
+    s.loop.restartPlanBasis();
+    if (this.isOpen(s)) this.post({ type: "discussPlanResult", ok: true, message: "", implicit: true });
+    await this.startSend(s, rethinkMessage(conflicts), [], this.model, "plan");
+  }
+
+  private releaseWriter(s: ChatSession) {
+    if (s.writer) { s.writer = false; if (this.writerId === s.chatId) this.writerId = null; }
+  }
+
+  /**
+   * The message cannot start now (this chat is busy, or another chat is changing files): ask where
+   * it should go. It waits in the queue and starts by itself.
+   */
+  private async askQueue(s: ChatSession, text: string, attachments: Attachment[], model: GatewayModel, mode: GatewayMode) {
+    const busyHere = this.running(s) || this.queue.some((q) => q.chatId === s.chatId);
+    const writer = this.writerId ? this.titleOf(this.writerId) || "another chat" : "";
+    const message = busyHere
+      ? (this.running(s) ? "Kairo is still working in this chat. Where should this message go?" : "Messages are already waiting in this chat's queue. Where should this one go?")
+      : `Another chat (“${writer}”) is changing files. Only one chat changes files at a time, so this Build message waits and starts by itself when that chat finishes.`;
+    const detail = busyHere
+      ? `“This chat” waits until the current request here (and any message queued before it) is finished, then starts by itself.\n“A new chat” ${mode === "build" && this.writerId ? `waits for “${writer}” to finish changing files, then starts by itself.` : "starts right away in a new chat."}\nQueued messages show above the message box, where you can edit or remove them.`
+      : "Queued messages show above the message box, where you can edit or remove them.";
+    const here = busyHere ? "This chat" : "Queue in this chat", fresh = busyHere ? "A new chat" : "Queue in a new chat";
+    const pick = await vscode.window.showInformationMessage(message, { modal: true, detail }, here, fresh);
+    if (!pick) { this.giveBack(text, attachments); return; }
+    if (pick === here) { this.enqueue({ chatId: s.chatId, kind: "send", text, attachments, model, mode }); this.post({ type: "toast", text: "Queued — it starts by itself" }); return; }
+    const chat = this.chats.createDetached(text);
+    this.saveChats();
+    if (mode === "build" && this.writerId) {
+      this.enqueue({ chatId: chat.id, kind: "send", text, attachments, model, mode });
+      this.post({ type: "toast", text: "Queued in a new chat — find it under Chats" });
+      return;
+    }
+    // Reading modes start right away: open the new chat so the answer is in front of the user.
+    this.chats.select(chat.id, this.keepChat);
+    const ns = this.session(chat.id);
+    this.sendChatState();
+    await this.startSend(ns, text, attachments, model, mode);
+  }
+
+  /** Put a message that was not sent back into the composer. */
+  private giveBack(text: string, attachments: Attachment[]) {
+    this.post({ type: "composerFill", text });
+    for (const a of attachments) this.post({ type: "attachedFile", name: a.name, path: a.path, preview: a.content, selection: !!a.selection, kind: a.kind });
+  }
 
   attachActiveFile() {
     const res = activeEditorAttachment();
@@ -178,13 +463,39 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   }
 
   private saveChats() {
+    // A chat working in the background: save its events so far, so a reload can still show them.
+    for (const s of this.sessions.values()) {
+      const chat = this.chats.get(s.chatId);
+      if (s.run && chat && !this.isOpen(s)) chat.pending = { id: s.run.id, from: s.run.from, events: s.run.events };
+    }
     void this.chats.save().catch((err: any) => void vscode.window.showErrorMessage(`Could not save chat history: ${err?.message || err}`));
   }
 
+  /**
+   * Show the open chat. A chat that worked (or still works) while it was not on screen is sent as
+   * its saved transcript plus the events to play back; the webview draws and saves them.
+   */
   private sendChatState() {
     const current = this.chats.current();
-    this.post({ type: "chatLoaded", id: current.id, entries: current.entries, turns: this.turnViews(current), usage: current.usage || emptyUsage(), askTaskComplete: config.historySettings().askTaskComplete });
+    const s = this.session(current.id);
+    let entries = current.entries;
+    let replay: { id: string; events: ToWebview[] } | undefined;
+    if (s.run) {
+      entries = current.entries.slice(0, s.run.from);
+      replay = { id: s.run.id, events: s.run.events };
+      delete current.pending; // the live run supersedes what was saved of it
+    } else if (current.pending) {
+      entries = current.entries.slice(0, current.pending.from);
+      replay = { id: current.pending.id, events: current.pending.events };
+    }
+    this.post({ type: "chatLoaded", id: current.id, entries, turns: this.turnViews(current), usage: current.usage || emptyUsage(), askTaskComplete: config.historySettings().askTaskComplete, ...(replay ? { replay } : {}), busy: this.running(s) });
+    // A finalized plan lives in the chat's agent, not in the transcript: show it again.
+    const plan = s.loop.plan;
+    if (plan && !s.loop.isBusy) {
+      try { this.post({ type: "planReady", plan: JSON.parse(plan), ...(s.loop.hasPausedStage ? { paused: true } : {}), restore: true }); } catch { /* unreadable plan */ }
+    }
     this.postChatList();
+    this.postQueue();
   }
 
   /* ---------------- change history, turns, rewind ---------------- */
@@ -194,12 +505,13 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     if (!root || !storageUri) return;
     try {
       this.history = new HistoryService(path.join(storageUri.fsPath, "kairo-history"), root, {
-        currentChatId: () => this.chats.current().id,
-        currentTurnId: () => this.openTurn?.id,
-        previousTurnId: () => (this.chats.current().turns || []).filter((t) => t.id !== this.openTurn?.id).at(-1)?.id,
-        historyLen: () => this.absLen(),
+        // Tools run inside a chat (see tools/runContext.ts); everything else is about the open chat.
+        currentChatId: () => this.ctxChatId(),
+        currentTurnId: () => this.sessions.get(this.ctxChatId())?.openTurn?.id,
+        previousTurnId: () => { const id = this.ctxChatId(); const open = this.sessions.get(id)?.openTurn?.id; return (this.chats.get(id)?.turns || []).filter((t) => t.id !== open).at(-1)?.id; },
+        historyLen: () => { const chat = this.chats.get(this.ctxChatId()); return chat ? this.absLen(chat) : 0; },
         chats: () => this.chats.all(),
-        note: (text, undoCp) => this.post({ type: "restored", text, undoCp }),
+        note: (text, undoCp) => { const id = currentRunContext()?.chatId; if (id && this.sessions.has(id)) this.postFrom(this.sessions.get(id)!, { type: "restored", text, undoCp }); else this.post({ type: "restored", text, undoCp }); },
       });
       void this.history.ready.then(() => this.prune()).catch((err) => console.error("Kairo history:", err));
     } catch (err) {
@@ -246,14 +558,22 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       const cut = markInterrupted(chat.turns);
       if (!cut.length) continue;
       changed = true;
-      chat.entries.push({ kind: "error", text: "This request was interrupted (VS Code closed or reloaded before it finished).", resumable: true });
+      const text = "This request was interrupted (VS Code closed or reloaded before it finished).";
+      // Worked in the background: the note goes after the events that were kept for playback.
+      if (chat.pending) chat.pending.events.push({ type: "chatEnd", error: text, resumable: true });
+      else chat.entries.push({ kind: "error", text, resumable: true });
     }
     if (changed) this.saveChats();
   }
 
-  /** Task history rows: the saved chats with their state, size, tokens and changed files. */
+  /** The chat a tool call belongs to, or the open chat outside tool calls. */
+  private ctxChatId(): string {
+    const id = currentRunContext()?.chatId;
+    return id && this.chats.get(id) ? id : this.chats.current().id;
+  }
+
+  /** Chat list rows: the saved chats with their state, size, tokens and changed files. */
   private chatSummaries(): ChatSummary[] {
-    const current = this.chats.current().id;
     const filesByChat = new Map<string, Set<string>>();
     if (this.history) {
       for (const r of this.history.changes.list({ source: "ai", limit: 20000 })) {
@@ -263,12 +583,18 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         set.add(r.path);
       }
     }
-    return this.chats.list().map((c) => {
+    return this.chats.list(this.keepChat).map((c) => {
       const chat = this.chats.get(c.id)!;
-      const live = c.id === current ? { running: this.loop.isBusy || !!this.openTurn, waiting: this.loop.awaitingPlanDecision || this.loop.hasPausedStage } : undefined;
+      const s = this.sessions.get(c.id);
+      const queued = this.queue.filter((q) => q.chatId === c.id).length;
+      const running = !!s && this.running(s), needs = !!s && this.needsYou(s);
+      const live = s ? { running, waiting: needs } : undefined;
       const last = chat.turns?.at(-1);
+      const now = liveState({ running, needsYou: needs, queued });
       return {
         ...c,
+        ...(now ? { live: now } : {}),
+        ...(queued ? { queued } : {}),
         status: taskStatus(chat, live),
         requests: last?.n ?? chat.archivedTurns ?? 0,
         files: filesByChat.get(c.id)?.size || 0,
@@ -281,7 +607,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   private postChatList() { this.post({ type: "chatList", chats: this.chatSummaries(), activeId: this.chats.current().id }); }
 
-  private absLen(chat: SavedChat = this.chats.current()) { return (chat.archivedCount || 0) + this.loop.historyLength; }
+  private absLen(chat: SavedChat = this.chats.current()) { return (chat.archivedCount || 0) + this.session(chat.id).loop.historyLength; }
 
   private turnViews(chat: SavedChat) {
     return turnViews(chat.turns || [], (cp) => !!this.history?.isRestorable(cp));
@@ -289,24 +615,56 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   private postTurns() { this.post({ type: "turns", turns: this.turnViews(this.chats.current()) }); }
 
-  /** System-prompt context: the carried-over task summary and the archive index of this chat. */
-  private contextNotes(): string {
-    const chat = this.chats.current();
+  /**
+   * System-prompt context of one chat: the carried-over task summary, the archive index, what
+   * other chats changed since this chat's last request, and which files a chat is changing now.
+   */
+  private contextNotes(s: ChatSession): string {
+    const chat = this.chats.get(s.chatId);
+    if (!chat) return "";
     const parts: string[] = [];
     const map = this.map?.promptSection();
     if (map) parts.push(map);
     if (chat.carryover) parts.push(`# Previous task (carried over)\n${chat.carryover}`);
-    const segs = (this.history?.archive.forChat(chat.id) || []).filter((s) => !s.removed);
+    const segs = (this.history?.archive.forChat(chat.id) || []).filter((seg) => !seg.removed);
     if (segs.length) parts.push(earlierInChat(segs));
+    try {
+      const others = this.otherChatChanges(s);
+      if (others) parts.push(others);
+      const busy = this.busyWriterContext(s);
+      if (busy) parts.push(busy);
+    } catch (err) { console.error("Kairo chat notes:", err); }
     return parts.join("\n\n");
   }
 
+  /** What other chats changed since this chat's last finished request. */
+  private otherChatChanges(s: ChatSession): string {
+    const chat = this.chats.get(s.chatId);
+    if (!this.history || !chat) return "";
+    const lastDone = (chat.turns || []).filter((t) => t.id !== s.openTurn?.id && t.endTs).at(-1);
+    if (!lastDone?.endTs) return "";
+    const records = this.history.changes.list({ source: "ai_or_restore", limit: 3000 });
+    const list = changesByOthers(records, s.chatId, lastDone.endTs, this.titleOf, { onlyChats: true });
+    if (!list.length) return "";
+    const mine = new Set(this.history.changes.list({ chatId: s.chatId, source: "ai", limit: 3000 }).map((r) => r.path));
+    return otherChatsNote(list, mine);
+  }
+
+  /** For a reading chat (Plan, Teach) while another chat changes files: which files and why. */
+  private busyWriterContext(s: ChatSession): string {
+    if (!this.writerId || this.writerId === s.chatId) return "";
+    const w = this.sessions.get(this.writerId);
+    if (!w) return "";
+    const changed = w.openTurn && this.history ? [...new Set(this.history.changes.list({ turnId: w.openTurn.id, source: "ai", limit: 500 }).map((r) => r.path))] : [];
+    return busyWriterNote({ title: this.titleOf(w.chatId) || "another chat", task: w.openTurn?.text || "", changed, planned: planFiles(w.loop.plan) }, s.runMode);
+  }
+
   /** Move the oldest requests to the archive when the conversation is too big for the model. */
-  private async maybeArchive(chat: SavedChat) {
+  private async maybeArchive(s: ChatSession, chat: SavedChat) {
     if (!this.history) return;
-    const messages = this.loop.conversationSnapshot().messages;
+    const messages = s.loop.conversationSnapshot().messages;
     const hs = config.historySettings();
-    const cut = chooseArchiveCut(messages, hs.keepRequests, archiveThreshold(hs.archiveThreshold, this.lastContextWindow));
+    const cut = chooseArchiveCut(messages, hs.keepRequests, archiveThreshold(hs.archiveThreshold, s.lastContextWindow));
     if (!cut) return;
     const part = messages.slice(0, cut);
     const ranges = requestRanges(part);
@@ -328,19 +686,20 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         void this.summaries.start(msgs).then((sum) => { if (sum) return archive.setSummary(seg.id, sum); }).catch(() => {});
       }
     }
-    this.loop.dropOldest(cut);
+    s.loop.dropOldest(cut);
     chat.archivedCount = (chat.archivedCount || 0) + cut;
     chat.archivedTurns = to;
-    const snap = this.loop.conversationSnapshot();
+    const snap = s.loop.conversationSnapshot();
     this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
     // Routine (one request sliding out of the window) stays quiet; a bigger move is worth a toast.
-    if (to - from >= 1) this.post({ type: "toast", text: `Archived ${to - from + 1} earlier requests — Kairo can still look them up` });
+    if (to - from >= 1 && this.isOpen(s)) this.post({ type: "toast", text: `Archived ${to - from + 1} earlier requests — Kairo can still look them up` });
   }
 
-  private async beginTurn(kind: TurnInfo["kind"], text: string): Promise<TurnInfo> {
-    const chat = this.chats.current();
-    this.loop.normalizeHistory();
-    try { await this.maybeArchive(chat); } catch (err) { console.error("Kairo archive:", err); }
+  private async beginTurn(s: ChatSession, kind: TurnInfo["kind"], text: string): Promise<TurnInfo> {
+    const chat = this.chats.get(s.chatId);
+    if (!chat) throw new Error("That chat no longer exists.");
+    s.loop.normalizeHistory();
+    try { await this.maybeArchive(s, chat); } catch (err) { console.error("Kairo archive:", err); }
     this.backfillSummaries(chat.id);
     const turns = (chat.turns ||= []);
     const turn: TurnInfo = { id: randomUUID(), n: (turns.at(-1)?.n ?? chat.archivedTurns ?? 0) + 1, text: text.slice(0, 2000), kind, ts: Date.now(), histStart: this.absLen(chat), usage: emptyTurnUsage() };
@@ -349,22 +708,32 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         await this.history.ready;
         await this.history.settle();
         turn.cpBefore = this.history.changes.checkpoint({ chatId: chat.id, turnId: turn.id, phase: "before", label: text.replace(/\s+/g, " ").slice(0, 80) || "Request", historyLen: turn.histStart }).id;
-        this.history.changes.setContext({ chatId: chat.id, turnId: turn.id, task: text });
+        // File changes are credited to the one chat that may change files (reading chats change none).
+        if (s.writer) this.history.changes.setContext({ chatId: chat.id, turnId: turn.id, task: text });
       } catch (err) { console.error("Kairo checkpoint:", err); }
     }
     turns.push(turn);
-    this.openTurn = turn;
+    s.openTurn = turn;
+    if (chat.title === "New conversation" && text.trim()) chat.title = text.replace(/^Continue: /, "").replace(/\s+/g, " ").trim().slice(0, 80);
+    // Keep this request's events for playback (continuing unshown events of an earlier run).
+    const runId = randomUUID();
+    if (chat.pending) { s.run = { id: runId, from: chat.pending.from, events: chat.pending.events, inherited: true }; delete chat.pending; }
+    else s.run = { id: runId, from: chat.entries.length, events: [] };
+    this.postFrom(s, { type: "runStart", runId });
     this.postChatList();
     return turn;
   }
 
-  /** chatEnd of the open request: record the "after" restore point and tell the webview. */
-  private async finishTurn(error?: string, stopped = false) {
-    const turn = this.openTurn;
+  /** chatEnd of a chat's request: record the "after" restore point and tell the webview. */
+  private async finishTurn(s: ChatSession, error?: string, stopped = false) {
+    const turn = s.openTurn;
     if (!turn) return;
-    this.openTurn = null;
-    const chat = this.chats.current();
-    this.loop.normalizeHistory();
+    s.openTurn = null;
+    // Let the agent post what follows its chatEnd (a draft plan, busy off) into this run first.
+    await new Promise((r) => setTimeout(r, 0));
+    const chat = this.chats.get(s.chatId);
+    if (!chat) { this.endRun(s); this.releaseWriter(s); this.pumpQueue(); return; }
+    s.loop.normalizeHistory();
     turn.histEnd = this.absLen(chat);
     turn.endTs = Date.now();
     turn.failed = !!error;
@@ -375,28 +744,41 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         turn.files = new Set(this.history.changes.list({ turnId: turn.id, source: "ai", limit: 2000 }).map((r) => r.path)).size;
         turn.cpAfter = this.history.changes.checkpoint({ chatId: chat.id, turnId: turn.id, phase: "after", label: `After: ${turn.text.replace(/\s+/g, " ").slice(0, 70)}`, historyLen: turn.histEnd }).id;
       } catch (err) { console.error("Kairo checkpoint:", err); }
-      this.history.changes.setContext(null);
+      if (s.writer) this.history.changes.setContext(null);
     }
-    const snap = this.loop.conversationSnapshot();
+    const snap = s.loop.conversationSnapshot();
     this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
-    this.saveChats();
-    this.preSummarize(snap.messages);
+    this.preSummarize(snap.messages, s);
     // Teach mode is a conversation, not a task: no "Task done?" after every explanation.
-    const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !this.loop.awaitingPlanDecision && this.mode !== "teach";
-    this.post({ type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete: askComplete && !stopped, ...(turn.usage?.requests ? { usage: turn.usage } : {}) });
-    this.postTurns();
+    const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !s.loop.awaitingPlanDecision && s.runMode !== "teach";
+    this.postFrom(s, { type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete: askComplete && !stopped, ...(turn.usage?.requests ? { usage: turn.usage } : {}) });
+    this.endRun(s);
+    this.releaseWriter(s);
+    this.saveChats();
+    if (this.isOpen(s)) this.postTurns();
+    else if (this.view) this.post({ type: "toast", text: `${stopped ? "Stopped" : error ? "Ended with a problem" : "Finished"} in the background: “${chat.title.slice(0, 50)}”` });
     this.postChatList();
+    this.pumpQueue();
     if (++this.turnsSincePrune >= 10) { this.turnsSincePrune = 0; void this.prune(); }
+  }
+
+  /** The request is over. Off screen, its events stay with the chat until it is opened. */
+  private endRun(s: ChatSession) {
+    const run = s.run;
+    if (!run) return;
+    s.run = null;
+    const chat = this.chats.get(s.chatId);
+    if (chat && !this.isOpen(s)) chat.pending = { id: run.id, from: run.from, events: run.events };
   }
 
   /**
    * Start summarizing the request(s) the next request will move out of the word-for-word window,
    * so their summaries are ready when they are archived.
    */
-  private preSummarize(messages: ChatMessage[]) {
+  private preSummarize(messages: ChatMessage[], s: ChatSession) {
     try {
       const hs = config.historySettings();
-      const cut = chooseArchiveCut(messages, hs.keepRequests, archiveThreshold(hs.archiveThreshold, this.lastContextWindow));
+      const cut = chooseArchiveCut(messages, hs.keepRequests, archiveThreshold(hs.archiveThreshold, s.lastContextWindow));
       if (!cut) return;
       const part = messages.slice(0, cut);
       for (const [a, b] of requestRanges(part).slice(-4)) void this.summaries.start(part.slice(a, b));
@@ -428,15 +810,21 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     } catch (err) { console.error("Kairo prune:", err); }
   }
 
-  private guardIdle(action: string): boolean {
-    if (this.loop.isBusy || this.openTurn || this.starting) { void vscode.window.showWarningMessage(`Stop the current task before ${action}.`); return false; }
-    if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage(`Resume or discuss the paused plan before ${action}.`); return false; }
+  /**
+   * The open chat must be idle. Putting files back also waits while another chat is changing files
+   * (it would write over that chat's work in progress).
+   */
+  private guardIdle(action: string, files = true): boolean {
+    const s = this.cur;
+    if (this.running(s)) { void vscode.window.showWarningMessage(`Stop the current task before ${action}.`); return false; }
+    if (s.loop.hasPausedStage) { void vscode.window.showWarningMessage(`Resume or discuss the paused plan before ${action}.`); return false; }
+    if (files && this.writerBlocked(s.chatId)) { void vscode.window.showWarningMessage(`Another chat (“${this.titleOf(this.writerId!) || "another chat"}”) is changing files right now. Wait until it finishes before ${action}.`); return false; }
     return true;
   }
 
   /** Rewind to before/after a request: chat, files, or both. Your own edits are never replaced silently. */
   private async rewind(turnId: string, point: RewindPoint, mode: RewindMode) {
-    if (!this.guardIdle("rewinding")) return;
+    if (!this.guardIdle("rewinding", mode !== "chat")) return;
     const chat = this.chats.current();
     const turn = chat.turns?.find((t) => t.id === turnId);
     if (!turn) { this.post({ type: "toast", text: "This request has no restore point" }); return; }
@@ -493,7 +881,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   private async rewindChat(chat: SavedChat, turn: TurnInfo, point: RewindPoint, target: number) {
     const base = chat.archivedCount || 0;
-    const snap = this.loop.conversationSnapshot();
+    const loop = this.session(chat.id).loop;
+    const snap = loop.conversationSnapshot();
     let messages: ChatMessage[] = snap.messages;
     let removed: ChatMessage[] = [];
     if (target >= base) {
@@ -519,7 +908,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     if (removed.length && this.history) {
       await this.history.archive.archive(chat.id, removed, turn.n, chat.turns?.at(-1)?.n ?? turn.n, { removed: true }).catch(() => undefined);
     }
-    this.loop.restoreConversation(messages, snap.imageRefs);
+    loop.restoreConversation(messages, snap.imageRefs);
     this.chats.setConversation(chat.id, messages, snap.imageRefs);
     chat.turns = (chat.turns || []).filter((t) => (point === "before" ? t.n < turn.n : t.n <= turn.n));
     const entries = cutEntries(chat.entries, turn.id, point);
@@ -581,40 +970,58 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
    * new request (its own rewind point) that picks up the same conversation.
    */
   private async resumeTurn() {
-    if (this.loop.awaitingPlanDecision) { this.post({ type: "toast", text: "Answer the plan question first" }); return; }
-    if (this.loop.hasPausedStage) { this.post({ type: "toast", text: "Use Resume on the paused plan" }); return; }
-    if (this.loop.isBusy || this.openTurn || this.starting) { this.post({ type: "toast", text: "Kairo is still working" }); return; }
+    const s = this.cur;
+    if (s.loop.awaitingPlanDecision) { this.post({ type: "toast", text: "Answer the plan question first" }); return; }
+    if (s.loop.hasPausedStage) { this.post({ type: "toast", text: "Use Resume on the paused plan" }); return; }
+    if (this.running(s)) { this.post({ type: "toast", text: "Kairo is still working" }); return; }
     if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "toast", text: "Open a workspace folder first" }); return; }
-    const chat = this.chats.current();
-    const last = (chat.turns || []).filter((t) => t.kind !== "plan").at(-1);
-    if (!last) { this.post({ type: "toast", text: "Nothing to continue" }); return; }
-    this.loop.normalizeHistory();
+    const mode = this.mode;
+    if (mode === "build" && this.writerBlocked(s.chatId)) {
+      const pick = await vscode.window.showInformationMessage(`Another chat (“${this.titleOf(this.writerId!) || "another chat"}”) is changing files. Only one chat changes files at a time.`, { modal: true, detail: "Queue Continue: it starts by itself when that chat finishes." }, "Queue Continue");
+      if (pick) this.enqueue({ chatId: s.chatId, kind: "resume", text: "Continue", attachments: [], model: this.model, mode });
+      return;
+    }
+    await this.resumeIn(s, mode);
+  }
+
+  /** Continue a chat's last request (the caller checked that it may start). */
+  private async resumeIn(s: ChatSession, mode: GatewayMode) {
+    const chat = this.chats.get(s.chatId);
+    const last = (chat?.turns || []).filter((t) => t.kind !== "plan").at(-1);
+    if (!chat || !last) { if (this.isOpen(s)) this.post({ type: "toast", text: "Nothing to continue" }); return; }
+    s.loop.normalizeHistory();
     // Interrupted before anything was saved (VS Code closed mid-request): send the request again.
     const nothingSaved = this.absLen(chat) <= last.histStart;
     const original = last.kind === "resume" ? last.text.replace(/^Continue: /, "") : last.text;
-    this.starting = true;
+    s.runMode = mode;
+    s.writer = mode === "build";
+    if (s.writer) this.writerId = s.chatId;
+    s.starting = true;
     let turn: TurnInfo;
-    try { turn = await this.beginTurn("resume", `Continue: ${original}`); } finally { this.starting = false; }
-    this.post({ type: "resumeStart", turnId: turn.id, text: original.replace(/\s+/g, " ").slice(0, 140) });
+    try { turn = await this.beginTurn(s, "resume", `Continue: ${original}`); }
+    catch (err) { this.releaseWriter(s); throw err; }
+    finally { s.starting = false; }
+    this.postFrom(s, { type: "resumeStart", turnId: turn.id, text: original.replace(/\s+/g, " ").slice(0, 140) });
     // Hand the next attempt the stopped one's working notes, actions and error (see agent/handover.ts).
     const handover = nothingSaved ? "" : buildHandover(handoverFromEntries(chat.entries || []));
-    void this.loop.send(nothingSaved ? original : "", [], this.model, { turnId: turn.id, resume: true, ...(handover ? { handover } : {}) });
+    this.watchRun(s, turn, s.loop.send(nothingSaved ? original : "", [], this.model, { turnId: turn.id, resume: true, ...(handover ? { handover } : {}) }));
   }
 
   /** "Task done": mark this chat complete and continue in a new chat that carries a summary. */
   private async completeTask() {
-    if (!this.guardIdle("starting a new task")) return;
+    if (!this.guardIdle("starting a new task", false)) return;
     const chat = this.chats.current();
     if (!chat.messages.length && !chat.entries.length) return;
     chat.completedAt = Date.now();
     const files = this.history ? [...new Set(this.history.changes.list({ chatId: chat.id, source: "ai", limit: 2000 }).map((r) => r.path))] : [];
     const archived = (this.history?.archive.forChat(chat.id) || []).filter((s) => !s.removed).map((s) => s.summary);
     const carryover = buildCarryover(chat.title, chat.messages, archived, files, chat.id);
-    this.loop.clear();
-    const next = this.chats.create();
+    const old = this.sessions.get(chat.id);
+    if (old && !this.queue.some((q) => q.chatId === chat.id)) { old.loop.dispose(); this.sessions.delete(chat.id); }
+    const next = this.chats.create(this.keepChat);
     next.carryover = carryover;
     next.entries = [{ kind: "carryover", title: chat.title, summary: carryover }];
-    this.loop.restoreConversation([], []);
+    this.session(next.id);
     this.sendChatState();
     this.saveChats();
     void this.prune();
@@ -654,22 +1061,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  /** Straight to the webview (about the open chat or the whole window). A chat's agent posts through postFrom. */
   post(msg: ToWebview) {
-    if (msg.type === "chatEnd") {
-      const snapshot = this.loop.conversationSnapshot();
-      this.chats.setConversation(this.chats.current().id, snapshot.messages, snapshot.imageRefs);
-      this.saveChats();
-      if (this.openTurn) void this.finishTurn(msg.error, !!msg.stopped);
-    } else if (msg.type === "usage") {
-      msg = priceUsage(msg, config.usagePrices());
-      const chat = this.chats.current();
-      addToChat((chat.usage ||= emptyUsage()), msg);
-      if (this.openTurn) addToTurn((this.openTurn.usage ||= emptyTurnUsage()), msg);
-      if (msg.contextWindow) this.lastContextWindow = msg.contextWindow;
-      void this.view?.webview.postMessage(msg);
-      void this.view?.webview.postMessage({ type: "chatUsage", usage: chat.usage } satisfies ToWebview);
-      return;
-    }
     void this.view?.webview.postMessage(msg);
   }
 
@@ -703,8 +1096,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         if (state?.mode && GATEWAY_MODES.includes(state.mode)) this.mode = state.mode;
         this.postInit();
         if (this.map) { await this.map.ready; this.post({ type: "mapState", ...this.map.view() }); }
-        this.sendChatState();
         this.post({ type: "planCleared" });
+        this.sendChatState();
         void this.refreshStatus();
         void this.supabase.handle({ action: "refresh" });
         break;
@@ -717,23 +1110,46 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "mapExport": await this.map?.exportMap(); break;
       case "mapOpen": await this.map?.openMap(); break;
       case "send": {
+        const s = this.cur;
+        const text = String(msg.text ?? "");
+        const attachments = [...(msg.attachments || [])];
+        if (isGatewayModel(msg.model)) this.model = msg.model;
         // Typing "finalize" / "finalize the plan" does what the Finalize Plan button does.
-        if (this.loop.hasDraft && !this.loop.isBusy && isFinalizeCommand(String(msg.text ?? ""))) {
-          if (isGatewayModel(msg.model)) this.model = msg.model;
+        if (s.loop.hasDraft && !s.loop.isBusy && isFinalizeCommand(text)) {
           this.post({ type: "finalizeFromChat" });
-          void this.loop.finalizePlan(this.model);
+          void s.loop.finalizePlan(this.model);
           break;
         }
         // A plan waiting for a choice must be answered on its card (Finalize, Keep discussing, Approve…).
-        if (this.loop.awaitingPlanDecision) { this.post({ type: "chatEnd", error: "Please choose an option on the plan first (Finalize, Keep discussing, or Approve)." }); return; }
-        if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "chatEnd", error: "Open a workspace folder first." }); return; }
-        if (this.loop.isBusy || this.openTurn || this.starting) { this.post({ type: "toast", text: "Kairo is still working" }); return; }
-        if (isGatewayModel(msg.model)) this.model = msg.model;
-        const text = String(msg.text ?? "");
-        this.starting = true;
-        let turn: TurnInfo;
-        try { turn = await this.beginTurn("send", text); } finally { this.starting = false; }
-        void this.loop.send(text, [...(msg.attachments || [])], this.model, { turnId: turn.id });
+        if (s.loop.awaitingPlanDecision && !this.running(s)) { this.postFrom(s, { type: "chatEnd", error: "Please choose an option on the plan first (Finalize, Keep discussing, or Approve)." }); return; }
+        if (!vscode.workspace.workspaceFolders?.length) { this.postFrom(s, { type: "chatEnd", error: "Open a workspace folder first." }); return; }
+        const mode = this.mode;
+        // Busy here, or a Build message while another chat changes files: it waits in the queue.
+        if (this.running(s) || this.queue.some((q) => q.chatId === s.chatId) || (mode === "build" && this.writerBlocked(s.chatId))) {
+          await this.askQueue(s, text, attachments, this.model, mode);
+          break;
+        }
+        await this.startSend(s, text, attachments, this.model, mode);
+        break;
+      }
+      case "queueRemove": {
+        const before = this.queue.length;
+        this.queue = this.queue.filter((q) => q.id !== msg.id);
+        if (this.queue.length !== before) { this.saveQueue(); this.post({ type: "toast", text: "Removed from the queue" }); }
+        this.postQueue();
+        this.postChatList();
+        break;
+      }
+      case "queueEdit": {
+        // Editing takes the message out of the queue and puts it back in the message box.
+        const item = this.queue.find((q) => q.id === msg.id);
+        if (!item) break;
+        this.queue = this.queue.filter((q) => q.id !== msg.id);
+        this.saveQueue();
+        if (item.chatId !== this.chats.current().id && this.chats.get(item.chatId)) { this.chats.select(item.chatId, this.keepChat); this.sendChatState(); }
+        this.postQueue();
+        this.postChatList();
+        if (item.kind === "send") this.giveBack(item.text, item.attachments);
         break;
       }
       case "rewind": await this.rewind(msg.turnId, msg.point === "after" ? "after" : "before", msg.mode === "chat" || msg.mode === "files" ? msg.mode : "both"); break;
@@ -764,29 +1180,34 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         await this.sendChanges(msg.scope === "workspace" ? "workspace" : "chat");
         break;
       }
-      case "stop": this.loop.stop(); break;
+      case "stop": this.cur.loop.stop(); break;
       case "newChat": this.newChat(); break;
       case "listChats": this.postChatList(); break;
       case "openChat": {
-        if (this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Resume or discuss the paused plan before switching tasks; its undo checkpoint lives only in this session."); break; }
-        if (this.loop.isBusy) { void vscode.window.showWarningMessage("Stop the current task before switching."); break; }
-        const selected = this.chats.select(msg.id);
-        if (!selected) { void vscode.window.showErrorMessage("That task could not be found."); break; }
-        this.loop.restoreConversation(selected.messages, selected.imageRefs || []);
+        // Never blocked: a chat that is working keeps working in the background.
+        if (msg.id === this.chats.current().id) { this.sendChatState(); break; }
+        const selected = this.chats.select(msg.id, this.keepChat);
+        if (!selected) { void vscode.window.showErrorMessage("That chat could not be found."); break; }
+        this.session(selected.id);
         this.sendChatState();
         this.saveChats();
+        this.dropIdleSessions();
         break;
       }
       case "deleteChat": {
-        if (this.loop.isBusy || this.loop.hasPausedStage) { void vscode.window.showWarningMessage("Finish or stop the current task before deleting history."); break; }
-        const selected = this.chats.list().find((c) => c.id === msg.id);
+        const s = this.sessions.get(msg.id);
+        if (s && (this.running(s) || s.loop.hasPausedStage)) { void vscode.window.showWarningMessage("That chat is still working (or has a paused plan). Open it and stop it first, then delete it."); break; }
+        const selected = this.chats.list(this.keepChat).find((c) => c.id === msg.id);
         if (!selected) break;
-        const answer = await vscode.window.showWarningMessage(`Delete “${selected.title}”? This cannot be undone.`, { modal: true }, "Delete");
+        const queued = this.queue.filter((q) => q.chatId === msg.id).length;
+        const answer = await vscode.window.showWarningMessage(`Delete “${selected.title}”? This cannot be undone.`, { modal: true, ...(queued ? { detail: `Its ${queued} queued message${queued === 1 ? "" : "s"} will be removed too.` } : {}) }, "Delete");
         if (answer !== "Delete") break;
-        const active = this.chats.current().id === msg.id;
+        this.queue = this.queue.filter((q) => q.chatId !== msg.id);
+        this.saveQueue();
+        if (s) { s.loop.dispose(); this.sessions.delete(msg.id); }
         this.chats.delete(msg.id);
         void this.history?.archive.deleteChat(msg.id);
-        if (active) this.loop.restoreConversation([], []);
+        this.session(this.chats.current().id);
         this.sendChatState();
         this.saveChats();
         break;
@@ -802,7 +1223,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         this.mode = msg.mode;
         this.post({ type: "state", mode: this.mode });
         // A running request keeps the mode it started with; the switch is pointed out to the model next time.
-        if (this.loop.isBusy) this.post({ type: "toast", text: `${msg.mode[0].toUpperCase()}${msg.mode.slice(1)} mode applies from your next message — Kairo is finishing the current one` });
+        if (this.running(this.cur)) this.post({ type: "toast", text: `${msg.mode[0].toUpperCase()}${msg.mode.slice(1)} mode applies from your next message — Kairo is finishing the current one` });
         if (!(await this.gateway.setMode(msg.mode))) this.post({ type: "toast", text: "Could not sync the mode with the gateway" });
         break;
       }
@@ -813,10 +1234,28 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: "textSizes", textSizes: config.textSizes() });
         break;
       }
-      case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : msg.scope === "project" ? "project" : "once", typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 6000) : undefined); break;
-      case "answer": this.loop.answer(msg.callId, String(msg.answer ?? "")); break;
-      case "planDecision": this.loop.decidePlan(msg.callId, msg.approved, msg.feedback); break;
-      case "review": if (typeof msg.callId === "string") void this.loop.review(msg.callId); break;
+      case "approve": {
+        const s = this.cur;
+        const scope = msg.scope === "session" ? "session" : msg.scope === "project" ? "project" : "once";
+        const feedback = typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 6000) : undefined;
+        s.loop.approve(msg.callId, msg.approved, scope, feedback);
+        this.keepUserAction(s, { kind: "approve", callId: msg.callId, approved: msg.approved, scope, ...(feedback ? { feedback } : {}) });
+        break;
+      }
+      case "answer": {
+        const s = this.cur;
+        const answer = String(msg.answer ?? "");
+        s.loop.answer(msg.callId, answer);
+        this.keepUserAction(s, { kind: "answer", callId: msg.callId, answer });
+        break;
+      }
+      case "planDecision": {
+        const s = this.cur;
+        s.loop.decidePlan(msg.callId, msg.approved, msg.feedback);
+        this.keepUserAction(s, { kind: "planDecision", callId: msg.callId, approved: msg.approved, ...(msg.feedback ? { feedback: msg.feedback } : {}) });
+        break;
+      }
+      case "review": if (typeof msg.callId === "string") void this.cur.loop.review(msg.callId); break;
       case "attachActiveFile": this.attachActiveFile(); break;
       case "attachDropped": await this.attachPath(msg.path); break;
       case "voice": await this.voice(msg.action); break;
@@ -832,28 +1271,45 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         if (chosen) for (const uri of chosen) await this.attachPath(uri.fsPath);
         break;
       }
-      case "persistHistory":
+      case "persistHistory": {
+        const chat = this.chats.get(msg.id);
+        if (!chat || !Array.isArray(msg.entries)) break;
         this.chats.setEntries(msg.id, msg.entries);
+        // Where the running request starts in the transcript (for playing it back later).
+        const s = this.sessions.get(msg.id);
+        if (s?.run && !s.run.inherited && msg.runFrom?.runId === s.run.id) s.run.from = Math.max(0, Math.min(msg.runFrom.index, msg.entries.length));
+        // Events played back are now drawn and saved as normal transcript entries.
+        if (msg.replayed && chat.pending?.id === msg.replayed) delete chat.pending;
         this.saveChats();
         break;
+      }
       case "discussPlan": {
-        const result = await this.loop.discussPlan(msg.keepChanges === true);
-        if (result.ok) { const s = this.loop.conversationSnapshot(); this.chats.setConversation(this.chats.current().id, s.messages, s.imageRefs); this.saveChats(); }
+        const s = this.cur;
+        const result = await s.loop.discussPlan(msg.keepChanges === true);
+        if (result.ok) { const snap = s.loop.conversationSnapshot(); this.chats.setConversation(s.chatId, snap.messages, snap.imageRefs); this.saveChats(); }
         this.post({ type: "discussPlanResult", ...result });
+        this.scheduleChatList();
+        this.pumpQueue();
         break;
       }
       case "finalizePlan":
         if (isGatewayModel(msg.model)) this.model = msg.model;
-        void this.loop.finalizePlan(this.model);
+        void this.cur.loop.finalizePlan(this.model);
         break;
       case "executePlan": {
-        if (this.loop.isBusy || this.openTurn || this.starting) break;
+        const s = this.cur;
+        if (this.running(s)) { this.post({ type: "planNotStarted", text: "Kairo is still working in this chat." }); break; }
         if (isGatewayModel(msg.model)) this.model = msg.model;
-        let title = "the plan";
-        try { title = JSON.parse(this.loop.plan || "{}").title || title; } catch { /* untitled */ }
-        this.starting = true;
-        try { await this.beginTurn("plan", `Execute plan: ${title}`); } finally { this.starting = false; }
-        void this.loop.executePlan(this.model, Array.isArray(msg.stageModels) ? msg.stageModels.filter(isGatewayModel) : undefined);
+        const stageModels = Array.isArray(msg.stageModels) ? msg.stageModels.filter(isGatewayModel) : undefined;
+        if (this.writerBlocked(s.chatId)) {
+          const writer = this.titleOf(this.writerId!) || "another chat";
+          const pick = await vscode.window.showInformationMessage(`Another chat (“${writer}”) is changing files. Only one chat changes files at a time.`, { modal: true, detail: "Queue the plan: it starts by itself when that chat finishes. Before it starts, Kairo checks whether that chat changed any file the plan relies on, and offers to rethink the plan if it did." }, "Queue the plan");
+          if (!pick) { this.post({ type: "planNotStarted" }); break; }
+          this.enqueue({ chatId: s.chatId, kind: "executePlan", text: `Carry out the plan: ${this.planTitle(s)}`, attachments: [], model: this.model, mode: "build", ...(stageModels ? { stageModels } : {}) });
+          this.post({ type: "planNotStarted", text: "Queued — the plan starts by itself when the other chat finishes." });
+          break;
+        }
+        await this.startPlan(s, this.model, stageModels);
         break;
       }
       case "openFile": await this.openFile(msg.path, msg.line, msg.endLine); break;

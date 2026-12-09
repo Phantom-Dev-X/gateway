@@ -65,6 +65,9 @@ export function closeAllReviews() {
   for (const id of [...slots.keys()]) closeReview(id);
 }
 
+/** Another chat was opened: forget the review buttons of the old one (its cards are gone). */
+export function discardReviews() { slots.clear(); }
+
 const LABEL: Record<string, string> = { high: "Serious", medium: "Should fix", low: "Minor" };
 
 export function reviewResult(msg: Extract<ToWebview, { type: "reviewResult" }>) {

@@ -44,6 +44,8 @@ function setStatus(c: HTMLElement, status: PlanCardStatus, feedback?: string) {
 }
 
 const pending = new Map<string, { card: HTMLElement; data: ProposalData }>();
+/** Apply a decision made earlier (a chat played back after it worked off screen). */
+const appliers = new Map<string, (approved: boolean, feedback?: string) => void>();
 
 export function addPlanProposal(callId: string, p: ProposalData, status: "read" | "auto" | "pending") {
   const c = proposalCard(p, status);
@@ -56,15 +58,19 @@ export function addPlanProposal(callId: string, p: ProposalData, status: "read" 
   const change = el("button", "btn small", "Request changes");
   const reject = el("button", "btn danger small", "Reject");
   actions.append(approve, change, reject);
-  const decide = (approved: boolean, feedback?: string) => {
+  const decide = (approved: boolean, feedback?: string, silent = false) => {
+    if (!pending.has(callId)) return;
     pending.delete(callId);
+    appliers.delete(callId);
     state.awaitingPlan = false;
     const st: PlanCardStatus = approved ? "approved" : feedback ? "changes" : "rejected";
     setStatus(c, st, feedback);
     record({ kind: "plan", ...p, status: st, feedback });
+    if (silent) return;
     send({ type: "planDecision", callId, approved, feedback });
     bumpThinking(approved ? "Starting" : "Revising");
   };
+  appliers.set(callId, (approved, feedback) => decide(approved, feedback, true));
   approve.addEventListener("click", () => decide(true));
   reject.addEventListener("click", () => decide(false));
   change.addEventListener("click", () => {
@@ -88,7 +94,19 @@ export function addPlanStatic(p: ProposalData, status: PlanCardStatus, feedback?
   append(c);
 }
 
+/** Show a plan decision that was already sent (playback). */
+export function applyPlanDecision(callId: string, approved: boolean, feedback?: string): boolean {
+  const apply = appliers.get(callId);
+  if (!apply) return false;
+  apply(approved, feedback);
+  return true;
+}
+
+/** Another chat was opened: forget the old chat's plan cards (nothing is recorded). */
+export function discardPlans() { pending.clear(); appliers.clear(); activeDraft = null; state.awaitingPlan = false; }
+
 export function closeOpenPlans() {
+  appliers.clear();
   for (const { card, data } of pending.values()) {
     setStatus(card, "cancelled");
     record({ kind: "plan", ...data, status: "cancelled" });

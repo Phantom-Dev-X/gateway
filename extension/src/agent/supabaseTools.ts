@@ -50,6 +50,22 @@ export async function loadSupabaseToolset(gateway: GatewayClient, project: { ref
 /** For tests. */
 export function _resetSupabaseToolCache() { cache = null; }
 
+/**
+ * The Supabase map (real tables, columns, keys, functions, enums, buckets) for the system prompt, so
+ * the AI uses real names instead of guessing. The gateway caches it and clears it after changes.
+ */
+export async function loadSupabaseMap(gateway: GatewayClient, connectionId: string, ref: string, signal?: AbortSignal): Promise<string> {
+  const q = new URLSearchParams({ connection: connectionId, project: ref });
+  const r = await gateway.supabase<{ text?: string }>("GET", `/map?${q.toString()}`, undefined, { timeoutMs: 20000, signal });
+  return typeof r?.text === "string" ? r.text.trim() : "";
+}
+
+export function supabaseMapSection(projectName: string, map: string): string {
+  return `# Supabase database map (project "${projectName}", read live at the start of this request)
+These are the real tables and columns. Use exactly these names in SQL and code; a table or column that is not listed does not exist. If what you need is missing, say so and ask the user before adding a column or table. After you change the schema in this request, your change is not shown here yet.
+${map}`;
+}
+
 /** One line per group for the load_tools description, and the note on top of it. */
 export function supabaseLoaderText(set: SupabaseToolset, readOnly: boolean): { extra: Record<string, string>; note: string } {
   const extra: Record<string, string> = {};

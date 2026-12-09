@@ -160,7 +160,25 @@ export type TaskStatus = "running" | "pending" | "failed" | "completed" | "open"
 export interface ChatSummary {
   id: string; title: string; updatedAt: number; count: number;
   status?: TaskStatus; requests?: number; files?: number; tokens?: number; cost?: number; lastRequest?: string;
+  /** Right now: working, waiting for the user (an approval, a question, a plan choice), or only queued messages. */
+  live?: "running" | "needs" | "queued";
+  /** Messages waiting in the queue for this chat. */
+  queued?: number;
 }
+
+/** A message waiting to start (the Build chat was busy when it was sent). */
+export interface QueueItemView {
+  id: string; chatId: string; chatTitle: string; text: string; mode: GatewayMode;
+  kind: "send" | "executePlan" | "resume";
+  /** Why it waits, in plain words ("waits for “Fix login” to finish"). */
+  waitingFor: string;
+}
+
+/** A choice the user made on a card, kept so a chat played back later shows it (see host/chatRuns.ts). */
+export type UserActionView =
+  | { kind: "answer"; callId: string; answer: string }
+  | { kind: "approve"; callId: string; approved: boolean; scope?: "once" | "session" | "project"; feedback?: string }
+  | { kind: "planDecision"; callId: string; approved: boolean; feedback?: string };
 
 /** Tokens of one request (all model calls it made). */
 export interface TurnUsage { prompt: number; completion: number; cacheRead: number; cacheWrite: number; requests: number; cost?: number; estimated?: boolean }
@@ -320,14 +338,23 @@ export type ToWebview =
   | { type: "planProposal"; callId: string; summary: string; steps: string[]; files: string[]; verification?: string; kind: "read" | "edit"; status: "read" | "auto" | "pending" }
   | { type: "draftPlan"; draft: PlanDraft }
   | { type: "planFinalizing" }
-  | { type: "planReady"; plan: StagePlan; paused?: boolean; resumeNotBefore?: number }
+  | { type: "planReady"; plan: StagePlan; paused?: boolean; resumeNotBefore?: number; restore?: boolean }
+  /** A request started in this chat (the transcript from here on can be played back). */
+  | { type: "runStart"; runId: string }
+  /** Plan execution really started (Approve Plan may have waited in the queue first). */
+  | { type: "planStarted"; plan: StagePlan }
+  /** Approve Plan did not start the plan (queued, rethinking, or cancelled). */
+  | { type: "planNotStarted"; text?: string }
+  /** Played back only: a choice the user made on a card. */
+  | { type: "userAction"; action: UserActionView }
+  | { type: "queue"; items: QueueItemView[] }
   | { type: "planCleared" }
   | { type: "stageProgress"; stage: number; total: number; phase: StagePhase; detail?: string; model?: string }
   | { type: "stageWorkers"; workers: StageWorkers }
   | { type: "discussPlanResult"; implicit?: boolean; ok: boolean; message: string }
   | { type: "planFinished" }
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
-  | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; usage?: UsageTotals; askTaskComplete?: boolean }
+  | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; usage?: UsageTotals; askTaskComplete?: boolean; replay?: { id: string; events: ToWebview[] }; busy?: boolean }
   | { type: "turns"; turns: TurnView[] }
   | { type: "turnEnd"; turnId: string; files: number; failed: boolean; askComplete: boolean; usage?: TurnUsage }
   | { type: "resumeStart"; turnId: string; text: string }
@@ -369,7 +396,9 @@ export type FromWebview =
   | { type: "attachImage" }
   | { type: "voice"; action: "start" | "stop" | "cancel" }
   | { type: "loadImages"; key: string; ids: string[] }
-  | { type: "persistHistory"; id: string; entries: UiHistEntry[] }
+  | { type: "persistHistory"; id: string; entries: UiHistEntry[]; runFrom?: { runId: string; index: number }; replayed?: string }
+  | { type: "queueEdit"; id: string }
+  | { type: "queueRemove"; id: string }
   | { type: "listChats" }
   | { type: "openChat"; id: string }
   | { type: "deleteChat"; id: string }

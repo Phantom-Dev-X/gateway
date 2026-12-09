@@ -228,6 +228,8 @@ export class GatewayClient {
       gateway_turn_id?: string;
       gateway_preserve_prompt?: boolean;
       gateway_reasoning?: boolean; gateway_output_tokens?: number;
+      /** This chat's mode (several chats can run at once, each in its own mode). */
+      gateway_mode?: GatewayMode;
     },
     onDelta: (text: string) => void,
     signal?: AbortSignal,

@@ -1,5 +1,5 @@
 import type { Memento } from "vscode";
-import type { ChatMessage, ChatSummary, UiHistEntry } from "../shared/protocol";
+import type { ChatMessage, ChatSummary, ToWebview, UiHistEntry } from "../shared/protocol";
 import { randomUUID } from "crypto";
 import type { TurnInfo, ChatUsage } from "./turns";
 
@@ -17,6 +17,12 @@ export interface SavedChat {
   carryover?: string;
   /** When the user marked the task complete. */
   completedAt?: number;
+  /**
+   * What a request did while this chat was not on screen: the live events since entry `from`.
+   * Opening the chat plays them back, which draws and saves the transcript exactly as if it had
+   * been watched (see host/chatRuns.ts).
+   */
+  pending?: { id: string; from: number; events: ToWebview[] };
 }
 export type { ChatSummary } from "../shared/protocol";
 
@@ -40,25 +46,34 @@ export class ChatStore {
   all(): SavedChat[] { return this.chats; }
   get(id: string): SavedChat | undefined { return this.chats.find(c => c.id === id); }
   touch(id: string): void { const c = this.get(id); if (c) c.updatedAt = Date.now(); }
-  list(): ChatSummary[] {
-    return this.chats.filter(c => c.entries.length || c.messages.length).slice().sort((a,b) => b.updatedAt-a.updatedAt).map(c => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, count: c.entries.length }));
+  /** Saved chats, newest first. Empty chats are left out unless `keep` says they matter (running or queued). */
+  list(keep: (id: string) => boolean = () => false): ChatSummary[] {
+    return this.chats.filter(c => c.entries.length || c.messages.length || c.pending || c.turns?.length || keep(c.id)).slice().sort((a,b) => b.updatedAt-a.updatedAt).map(c => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, count: c.entries.length }));
   }
-  create(): SavedChat {
+  /** Open a new empty chat (the current one is reused when it is still empty and not busy). */
+  create(keep: (id: string) => boolean = () => false): SavedChat {
     const current = this.chats.find(c => c.id === this.activeId);
-    if (current && !current.entries.length && !current.messages.length) return current;
-    const chat: SavedChat = { id: randomUUID(), title: "New conversation", updatedAt: Date.now(), entries: [], messages: [], imageRefs: [] };
-    this.chats.push(chat); this.activeId = chat.id; return chat;
+    if (current && this.isEmpty(current) && !keep(current.id)) return current;
+    const chat = this.createDetached();
+    this.activeId = chat.id; return chat;
   }
-  select(id: string): SavedChat | null {
+  /** A new chat that is not opened (a message queued "in a new chat"). */
+  createDetached(title = "New conversation"): SavedChat {
+    const chat: SavedChat = { id: randomUUID(), title: title.replace(/\s+/g, " ").trim().slice(0, 80) || "New conversation", updatedAt: Date.now(), entries: [], messages: [], imageRefs: [] };
+    this.chats.push(chat); return chat;
+  }
+  /** Open another chat. The one being left is dropped only if it is empty and nothing runs or waits in it. */
+  select(id: string, keep: (id: string) => boolean = () => false): SavedChat | null {
     const target = this.chats.find(c => c.id === id); if (!target) return null;
     const previous = this.current();
-    if (previous.id !== id && !previous.entries.length && !previous.messages.length) this.chats = this.chats.filter(c => c.id !== previous.id);
+    if (previous && previous.id !== id && this.isEmpty(previous) && !keep(previous.id)) this.chats = this.chats.filter(c => c.id !== previous.id);
     this.activeId = id; return target;
   }
+  private isEmpty(c: SavedChat): boolean { return !c.entries.length && !c.messages.length && !c.pending && !c.turns?.length; }
   delete(id: string): boolean {
     if (!this.chats.some(c => c.id === id)) return false;
     this.chats = this.chats.filter(c => c.id !== id);
-    if (this.activeId === id) { this.activeId = ""; this.create(); }
+    if (this.activeId === id) { this.activeId = ""; const chat = this.createDetached(); this.activeId = chat.id; }
     return true;
   }
   setEntries(id: string, entries: UiHistEntry[]): void {

@@ -1,6 +1,7 @@
 import express from 'express';
 import { executeGroupChat, markStreamFailure } from '../router/failover.js';
 import { createOpenAIStreamTagger } from '../router/tagger.js';
+import { MODES } from '../utils/modeState.js';
 import { GROUP_DESCRIPTIONS } from '../config/providers.js';
 import { applySmartTokenSaver } from '../utils/tokenSaver.js';
 import { describeImageParts, hasImageParts } from '../utils/imageParts.js';
@@ -46,13 +47,17 @@ router.post('/chat/completions', async (req, res) => {
   const stageNumber = Number.isSafeInteger(body.gateway_stage_number) ? body.gateway_stage_number : undefined;
   // gateway_output_tokens: room the client would like for long replies (raised per model as far as it allows).
   const outputTokens = Number.isSafeInteger(body.gateway_output_tokens) && body.gateway_output_tokens > 0 ? Math.min(body.gateway_output_tokens, 65536) : undefined;
-  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, gateway_output_tokens, ...providerBody } = body;
+  // gateway_mode: the mode of the client chat that sent this request. Kairo runs several chats at
+  //   once (a Teach chat next to a Build chat), so one shared gateway mode cannot describe them all.
+  const clientMode = MODES.includes(body.gateway_mode) ? body.gateway_mode : undefined;
+  const modeOverride = stagePlan ? 'build' : clientMode;
+  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, gateway_output_tokens, gateway_mode, ...providerBody } = body;
   if (Array.isArray(providerBody.messages)) providerBody.messages = restoreToolCallExtras(providerBody.messages);
   // Images become accurate text descriptions first (the chat models read text only).
   if (hasImageParts(providerBody.messages)) providerBody.messages = (await describeImageParts(providerBody.messages)).messages;
   const captureId = newCaptureId();
   let savedPayload;
-  try { savedPayload = applySmartTokenSaver(providerBody, { ...(stagePlan ? { modeOverride: 'build', stagePlan: true } : {}), preservePrompt }); }
+  try { savedPayload = applySmartTokenSaver(providerBody, { ...(modeOverride ? { modeOverride } : {}), ...(stagePlan ? { stagePlan: true } : {}), preservePrompt }); }
   catch (err) {
     saveCapture(captureId, { endpoint: '/v1/chat/completions', requestedModel, status: 400, summary: err.message, incoming: body });
     return res.status(400).json({ error: { message: err.message, type: 'invalid_request_error' } });
@@ -64,7 +69,7 @@ router.post('/chat/completions', async (req, res) => {
     stream,
     stagePlan,
     turnId,
-    options: { reasoning: wantReasoning, preservePrompt, captureId, stageNumber, outputTokens }
+    options: { reasoning: wantReasoning, preservePrompt, captureId, stageNumber, outputTokens, modeOverride }
   });
 
   if (!result.ok) {
@@ -125,7 +130,7 @@ router.post('/chat/completions', async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const tagPayload = createOpenAIStreamTagger(result.group, `${result.provider.name} / ${result.candidate.modelId}`, stagePlan ? 'build' : undefined);
+  const tagPayload = createOpenAIStreamTagger(result.group, `${result.provider.name} / ${result.candidate.modelId}`, modeOverride);
   const recordExtras = createStreamExtrasRecorder();
   // Usage: the provider's usage chunk when it sends one, otherwise an estimate from the streamed text.
   let reportedUsage = null;

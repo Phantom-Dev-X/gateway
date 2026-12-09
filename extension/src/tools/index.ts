@@ -1,6 +1,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import * as crypto from "crypto";
+import { allSeenScopes, currentRunContext } from "./runContext";
 import * as vscode from "vscode";
 import * as fsSync from "fs";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
@@ -98,13 +99,27 @@ export interface CodeIntel {
 let codeIntel: CodeIntel | null = null;
 export function setCodeIntel(ci: CodeIntel | null) { codeIntel = ci; }
 
-/** SHA-256 of each file as Kairo last saw it (read or written), to notice edits made in between. */
-const seenHashes = new Map<string, string>();
+/**
+ * SHA-256 of each file as Kairo last saw it (read or written), to notice edits made in between.
+ * Each chat has its own record (runContext.ts): a file another chat read is not "seen" by this one,
+ * so a whole-file overwrite still needs this chat's own fresh read. Outside any chat a global map
+ * is used.
+ */
+const globalSeen = new Map<string, string>();
+const seenMap = () => currentRunContext()?.seen ?? globalSeen;
 const sha = (s: string | Buffer) => crypto.createHash("sha256").update(s).digest("hex");
 export function rememberSeen(abs: string, content: string | Buffer | null) {
-  if (content === null) seenHashes.delete(abs); else seenHashes.set(abs, sha(content));
+  const ctx = currentRunContext();
+  // Inside a chat: only that chat saw it. Outside (files a command produced, seen by the chat that
+  // ran it): every chat that already knew the file gets the new version.
+  const targets = ctx ? [ctx.seen] : [globalSeen, ...[...allSeenScopes()].filter((m) => m.has(abs))];
+  for (const m of targets) { if (content === null) m.delete(abs); else m.set(abs, sha(content)); }
 }
-export function forgetSeen(abs?: string) { if (abs) seenHashes.delete(abs); else seenHashes.clear(); }
+/** Forget one file (its bytes changed outside the chats, e.g. a restore) in every chat, or clear this chat's record. */
+export function forgetSeen(abs?: string) {
+  if (abs) { globalSeen.delete(abs); for (const m of allSeenScopes()) m.delete(abs); return; }
+  seenMap().clear();
+}
 
 async function observedWrite<T extends ToolResult>(abs: string, tool: string, before: Buffer | null, run: () => Promise<T>): Promise<T> {
   writeObserver?.begin(abs);
@@ -473,7 +488,7 @@ async function edit_file(args: any): Promise<ToolResult> {
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
   if (doc.isDirty || doc.getText() !== text) return { ok: false, output: "Editor or file changed since read; save and re-read before editing." };
   // Only the target is replaced, so edits made since Kairo's last read are kept — but say so.
-  const seen = seenHashes.get(abs);
+  const seen = seenMap().get(abs);
   const changedSinceRead = seen !== undefined && seen !== sha(text);
   return observedWrite(abs, "edit_file", Buffer.from(text, "utf8"), async () => {
     const edit = new vscode.WorkspaceEdit();
@@ -499,7 +514,7 @@ async function write_file(args: any): Promise<ToolResult> {
   // seen the current version, or edits made since then (usually the user's) would be lost.
   const existing = await fs.readFile(abs).catch(() => null);
   if (existing) {
-    const seen = seenHashes.get(abs);
+    const seen = seenMap().get(abs);
     if (seen === undefined) return { ok: false, output: `${toWorkspaceRelative(abs)} already exists. Read it first (read_file), then use edit_file for changes — write_file would replace the whole file.` };
     if (seen !== sha(existing)) return { ok: false, output: `${toWorkspaceRelative(abs)} changed after you last read it (probably edited by the user). Re-read it and keep their changes; prefer edit_file.` };
   }

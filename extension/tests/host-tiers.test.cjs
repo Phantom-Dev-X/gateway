@@ -65,15 +65,16 @@ test('host: 6 requests → the 3 oldest are archived one by one with Groq summar
   };
   const msgs = [];
   for (let n = 1; n <= 6; n++) msgs.push(...request(n, n === 4 ? [{ role: 'user', content: '[Kairo auto-continue] do it now' }, { role: 'assistant', content: 'ok' }] : []));
-  provider.loop.restoreConversation(msgs, []);
+  const s = provider.cur;
+  s.loop.restoreConversation(msgs, []);
   const chat = provider.chats.current();
 
   // A finished request starts the summaries of the requests the next message will archive.
-  provider.preSummarize(provider.loop.conversationSnapshot().messages);
-  await provider.maybeArchive(chat);
+  provider.preSummarize(s.loop.conversationSnapshot().messages, s);
+  await provider.maybeArchive(s, chat);
   await new Promise((r) => setTimeout(r, 50));
 
-  const live = provider.loop.conversationSnapshot().messages;
+  const live = s.loop.conversationSnapshot().messages;
   assert.equal(live.filter((x) => x.role === 'user' && !x.content.startsWith('[Kairo')).length, 3, 'the last 3 requests stay word for word');
   assert.match(live[0].content, /request number 4/);
   assert.ok(live.some((x) => x.content === '[Kairo auto-continue] do it now'), 'the auto-continue note stays with request 4');
@@ -87,7 +88,7 @@ test('host: 6 requests → the 3 oldest are archived one by one with Groq summar
   const summarized = calls.length;
   assert.ok(summarized >= 3 && summarized <= 4, `each request summarized once (plus one retry of the failure): ${summarized}`);
 
-  const notes = provider.contextNotes();
+  const notes = provider.contextNotes(s);
   assert.match(notes, /# Earlier in this chat/);
   assert.match(notes, /### arc_\w+ · request 1\n- Asked: change thing1/);
   assert.match(notes, /### arc_\w+ · request 2\nAsked: “request number 2: change thing2”/, 'extractive summary until Groq succeeds');

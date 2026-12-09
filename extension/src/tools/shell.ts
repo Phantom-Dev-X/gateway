@@ -90,6 +90,36 @@ function windowsGitBash(workspaceRoot: string): string | null {
   return gitBash;
 }
 
+/**
+ * Windows programs that take "/X" switches (taskkill /F, findstr /V, robocopy /E…). Git Bash turns an
+ * argument like /F into a path (F:/) for Windows programs, so for these commands path conversion is
+ * switched off. Everything else keeps Git Bash's normal conversion, which tools installed as
+ * Linux-style scripts need (pnpm, yarn, npx from Program Files: "/c/Program Files/…" → "C:\Program Files\…").
+ */
+const WIN_SWITCH_TOOLS = new Set(["taskkill", "tasklist", "findstr", "where", "sc", "reg", "icacls", "netstat", "ipconfig", "schtasks", "wmic", "robocopy", "xcopy", "cmd", "attrib", "certutil", "netsh", "shutdown", "systeminfo", "powercfg", "msiexec", "wevtutil", "bcdedit", "choice", "timeout", "fc", "takeown", "cipher", "forfiles", "setx", "runas", "subst", "mklink", "dir", "copy", "del", "move", "type"]);
+export function usesWindowsSwitches(command: string): boolean {
+  const segments = String(command || "").split(/&&|\|\||[|;&\n]/);
+  for (const seg of segments) {
+    const words = seg.trim().split(/\s+/).filter(Boolean);
+    let k = 0;
+    while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k])) k++;
+    const prog = (words[k] || "").replace(/^["']|["']$/g, "").replace(/^.*[\\/]/, "").replace(/\.(exe|com)$/i, "").toLowerCase();
+    if (!WIN_SWITCH_TOOLS.has(prog)) continue;
+    if (words.slice(k + 1).some((w) => /^["']?\/[A-Za-z?][A-Za-z0-9?:+-]*["']?$/.test(w))) return true;
+  }
+  return false;
+}
+
+/** The environment for a command: Git Bash stays in the folder; path conversion is off only for /X switches. */
+export function gitBashEnv(base: NodeJS.ProcessEnv, kind: string, command: string): NodeJS.ProcessEnv {
+  if (kind !== "gitbash") return base;
+  const env: NodeJS.ProcessEnv = { ...base, CHERE_INVOKING: "1" };
+  // An inherited setting (e.g. from the user's own shell) would break pnpm/npx in the same way.
+  delete env.MSYS_NO_PATHCONV; delete env.MSYS2_ARG_CONV_EXCL;
+  if (usesWindowsSwitches(command)) env.MSYS_NO_PATHCONV = "1";
+  return env;
+}
+
 /** The program that runs run_command, and its arguments. */
 export function shellFor(command: string, workspaceRoot: string): { file: string; args: string[]; kind: "gitbash" | "cmd" | "bash"; verbatim?: boolean } {
   if (process.platform !== "win32") return { file: "/bin/bash", args: ["-c", command], kind: "bash" };
@@ -126,9 +156,7 @@ export function runShell(
       cwd: opts.cwd,
       windowsVerbatimArguments: !!shell.verbatim,
       // CHERE_INVOKING keeps Git Bash in the workspace folder instead of switching to the home folder.
-      // MSYS_NO_PATHCONV leaves Windows-style switches alone (findstr /V, taskkill /F, dir /s) instead of
-      // rewriting them as paths (V:/, F:/).
-      env: { ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1", ...(shell.kind === "gitbash" ? { CHERE_INVOKING: "1", MSYS_NO_PATHCONV: "1" } : {}) },
+      env: gitBashEnv({ ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1" }, shell.kind, command),
       windowsHide: true,
     });
     let all = ""; let dropped = 0;

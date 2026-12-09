@@ -472,7 +472,7 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
           limits,
           isStream: result.isStream,
           response: result.response,
-          data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName, stagePlan ? 'build' : undefined),
+          data: result.isStream ? null : tagOpenAICompletion(result.data, group, candidate.displayName, stagePlan ? 'build' : options.modeOverride),
           attempts
         };
       }

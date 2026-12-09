@@ -67,9 +67,16 @@ export function renderActiveModel(group?: string, label?: string) {
 export function renderBusy(busy: boolean) {
   state.busy = busy;
   $("#liveDot")?.classList.toggle("busy", busy);
+  syncSendButton();
+}
+
+/** While this chat works the button stops it — unless a message is typed: then it sends it to the queue. */
+export function syncSendButton() {
   const btn = $("#sendButton");
-  btn.classList.toggle("stop", busy);
-  btn.title = busy ? "Stop" : "Send message";
+  const typed = !!$<HTMLTextAreaElement>("#promptInput").value.trim() || state.attachments.length > 0;
+  const stop = state.busy && !typed;
+  btn.classList.toggle("stop", stop);
+  btn.title = stop ? "Stop" : state.busy ? "Send — it waits until Kairo finishes here (or goes to a new chat)" : "Send message";
   btn.setAttribute("aria-label", btn.title);
 }
 

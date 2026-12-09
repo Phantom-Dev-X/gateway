@@ -1,3 +1,4 @@
+import type { QueueItemView } from "../../shared/protocol";
 import type { Attachment, ChatSummary, GatewayMode, LastUsage, MapStateView, Permissions, StagePlan, TurnView, UiHistEntry, UsageTotals } from "../../shared/protocol";
 import { DEFAULT_PERMISSIONS } from "../../shared/protocol";
 import { DEFAULT_MODEL, GatewayModel } from "../../shared/models";
@@ -41,6 +42,14 @@ export const state = {
   /** Saved workspace map (from the host) and mapping progress. */
   map: { status: "none" } as MapStateView,
   mapProgress: null as { phase: number; total: number; label: string } | null,
+  /** Where the running request starts in `entries` (told to the host, for playing the chat back later). */
+  runFrom: null as { runId: string; index: number } | null,
+  /** Events of a chat that worked off screen are being played back (no view switches or toasts). */
+  replaying: false,
+  /** Playback finished: the next save tells the host the events are now saved entries. */
+  replayedId: "" as string,
+  /** Messages waiting to start (all chats). */
+  queue: [] as QueueItemView[],
 };
 
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
@@ -49,13 +58,18 @@ function flush() {
   persistTimer = undefined;
   if (!state.chatId) return;
   webviewState.set({ chatId: state.chatId, mode: state.mode, model: state.model });
-  send({ type: "persistHistory", id: state.chatId, entries: [...state.entries] });
+  send({ type: "persistHistory", id: state.chatId, entries: [...state.entries], ...(state.runFrom ? { runFrom: { ...state.runFrom } } : {}), ...(state.replayedId ? { replayed: state.replayedId } : {}) });
+  state.replayedId = "";
 }
 
 /** Record a transcript entry; saving is debounced. */
 export function record(entry: UiHistEntry): void {
   state.entries.push(entry);
-  if (state.entries.length > 600) state.entries = state.entries.slice(-600);
+  if (state.entries.length > 600) {
+    const cut = state.entries.length - 600;
+    state.entries = state.entries.slice(-600);
+    if (state.runFrom) state.runFrom.index = Math.max(0, state.runFrom.index - cut);
+  }
   schedulePersist();
 }
 
@@ -65,5 +79,12 @@ export function schedulePersist(): void {
 }
 
 export function flushPersist(): void {
+  if (state.replaying) return;
   if (persistTimer) { clearTimeout(persistTimer); flush(); }
+}
+
+/** Save now, even without a pending change (after a playback). */
+export function persistNow(): void {
+  if (persistTimer) clearTimeout(persistTimer);
+  flush();
 }

@@ -4,12 +4,14 @@ import { send } from "../core/vscode";
 import { append, bumpThinking, noteForCall } from "../chat/conversation";
 import { describeTool } from "../chat/toolLabels";
 import { attachStepNote } from "../chat/stepNotes";
-import { addReview, closeAllReviews, closeReview } from "./review";
+import { addReview, closeAllReviews, closeReview, discardReviews } from "./review";
 import type { ApprovalKind, SupabaseApproval } from "../../shared/protocol";
 
 const open = new Map<string, HTMLElement>();
 /** Approved cards waiting for the result of running them. */
 const ran = new Map<string, HTMLElement>();
+/** Apply a choice made earlier (a chat played back after it worked off screen). */
+const appliers = new Map<string, (approved: boolean, scope?: "project", feedback?: string) => void>();
 
 /** A preview box with a small Copy button (copies exactly the text shown). */
 export function copyBox(text: string, cls = "args-preview"): string {
@@ -28,18 +30,21 @@ function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts
   const actions = $(".approval-actions", c);
   const yes = el("button", "btn primary small", esc(allowLabel));
   const no = el("button", "btn danger small", "Deny");
-  const finish = (approved: boolean, scope?: "project", feedback?: string) => {
+  const finish = (approved: boolean, scope?: "project", feedback?: string, silent = false) => {
     if (!open.has(callId)) return;
     open.delete(callId);
+    appliers.delete(callId);
     closeReview(callId);
     const st = $(".approval-state", c) as HTMLElement;
     st.textContent = approved ? "APPROVED" : feedback ? "SENT BACK" : "DENIED";
     st.style.color = approved ? "var(--green)" : feedback ? "var(--amber)" : "var(--red)";
     actions.innerHTML = `<span class="answer-sent"${approved ? "" : feedback ? ' style="color:var(--amber)"' : ' style="color:#f3b3ba"'}>${approved ? "Approved." : feedback ? "Not run. Kairo got the reviewer's findings and will propose a fixed version." : "Denied — Kairo will continue without it."}</span>`;
     if (approved) ran.set(callId, c);
+    if (silent) return;
     send({ type: "approve", callId, approved, ...(scope ? { scope } : {}), ...(feedback ? { feedback } : {}) });
     bumpThinking(feedback ? "Fixing" : "Continuing");
   };
+  appliers.set(callId, (approved, scope, feedback) => finish(approved, scope, feedback, true));
   yes.addEventListener("click", () => finish(true));
   no.addEventListener("click", () => finish(false));
   actions.append(yes, no);
@@ -130,6 +135,17 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
 export function addImageApprovalCard(callId: string, filename: string, provider: string, reason: string, question: string) {
   wire(callId, card("Image re-inspection", ICON.eye, `Send ${filename} to ${provider} again for a closer look?`, `Question: ${question}\nWhy: ${reason}`), "Send image");
 }
+
+/** Show a choice that was already sent (playback). False when the card is not one of these. */
+export function applyApproval(callId: string, approved: boolean, scope?: string, feedback?: string): boolean {
+  const apply = appliers.get(callId);
+  if (!apply) return false;
+  apply(approved, scope === "project" ? "project" : undefined, feedback);
+  return true;
+}
+
+/** Another chat was opened: forget the old chat's cards without marking them stopped. */
+export function discardApprovals() { open.clear(); ran.clear(); appliers.clear(); discardReviews(); }
 
 export function closeOpenApprovals() {
   closeAllReviews();

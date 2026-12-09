@@ -488,3 +488,25 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
 .question-ask.split { margin-top: 5px; padding: 6px 8px; border-left: 2px solid var(--purple); border-radius: 0 6px 6px 0; background: rgba(152,136,255,.08); color: #eef1f8; font-weight: 600; }
 .choice-text p { margin: 0; }
 .workrow .rowerror { display: block; color: #e79aa2; font-size: 7px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 0.16.29 — several chats: the Chats list, the queue and the "other chat" line above the composer */
+.chat-group { margin: 10px 2px 5px; color: #6f7c91; font-size: 7.5px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+.chat-group:first-of-type { margin-top: 2px; }
+.chat-live { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 6.5px; letter-spacing: .07em; font-weight: 850; padding: 2px 5px; border-radius: 4px; text-transform: uppercase; }
+.chat-live.running { background: rgba(152,136,255,.14); color: #c2b8ff; }
+.chat-live.running i, .others-banner .spin { display: inline-block; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid rgba(194,184,255,.35); border-top-color: #c2b8ff; animation: micSpin .8s linear infinite; }
+.chat-live.needs { background: rgba(233,189,117,.14); color: #e9bd75; }
+.history-item.live { border-color: rgba(152,136,255,.22); }
+.queue-box, .others-banner { margin: 0 0 6px; border: 1px solid var(--line); border-radius: 8px; background: rgba(17,24,37,.7); font-size: 8px; }
+.queue-box { padding: 5px 6px; display: grid; gap: 4px; max-height: 140px; overflow: auto; }
+.queue-head { color: #6f7c91; font-size: 7px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+.queue-item { display: flex; align-items: center; gap: 5px; }
+.queue-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.queue-text strong { color: #d5dced; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-text small { color: #7f8ca2; font-size: 7px; }
+.queue-btn { flex: none; padding: 2px 6px; border: 1px solid var(--line2); border-radius: 5px; background: transparent; color: #aeb9cc; font: inherit; font-size: 7.5px; cursor: pointer; }
+.queue-btn:hover { color: #f0edff; border-color: rgba(152,136,255,.4); }
+.others-banner { display: flex; align-items: center; gap: 6px; padding: 4px 6px; color: #aeb9cc; }
+.others-banner .others-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; gap: 5px; }
+.others-banner .needs { color: #e9bd75; font-weight: 800; font-size: 7px; letter-spacing: .07em; text-transform: uppercase; }
+.queue-box[hidden], .others-banner[hidden] { display: none; }

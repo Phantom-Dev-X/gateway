@@ -14,7 +14,8 @@ import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gatew
 export { GatewayChatError, IncompleteStreamError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
-import { executeTool, forgetSeen, isMutating, prepareToolCall, TOOLS } from "../tools";
+import { executeTool, isMutating, prepareToolCall, TOOLS } from "../tools";
+import { dropSeenScope, newSeenScope, runWithContext, type RunContext } from "../tools/runContext";
 import { buildSystemPrompt, collectEnvironment } from "./prompts";
 import { loadProjectRules } from "./projectRules";
 import { autoContinueNote, looksLikeAnnouncement } from "./announce";
@@ -22,7 +23,7 @@ import { stripGatewayTag } from "../gateway/reasoning";
 import { actionTarget, buildHandover } from "./handover";
 import { compactOlderResults, currentRequestStart, findHiddenText } from "./compaction";
 import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
-import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseToolset, supabaseLoaderText, SupabaseToolset } from "./supabaseTools";
+import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseMap, loadSupabaseToolset, supabaseLoaderText, supabaseMapSection, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
 import { isSensitive, parseReview, reviewerModel, reviewMessages, reviewSubject, ReviewSubject } from "./review";
@@ -222,6 +223,10 @@ export interface AgentLoopDeps {
   setSupabaseAutoAllow?: (on: boolean) => void | Promise<void>;
   /** Save a Supabase change's backup in the workspace (for Settings → Supabase → Changes → Undo). Returns a note for the model. */
   saveSupabaseChange?: (change: SupabaseChange) => Promise<string | void>;
+  /** The chat this loop belongs to (several chats can run at once; tools look it up per call). */
+  chatId?: string;
+  /** Terminal commands the user allowed "for this session" — shared by every chat of the window. */
+  sessionAllowedCommands?: Set<string>;
 }
 
 /** Ask for this much output room; the gateway lowers it to what each model allows. */
@@ -294,7 +299,13 @@ export class AgentLoop {
   /** Mode of the last user request, so a switch (e.g. Plan → Build) can be pointed out to the model. */
   private lastRequestMode: GatewayMode | null = null;
   /** Terminal commands the user allowed for the rest of this session ("Allow this session"). */
-  private sessionAllowedCommands = new Set<string>();
+  private sessionAllowedCommands: Set<string>;
+  /** Files as this chat last saw them (see tools/runContext.ts). */
+  private readonly seen = newSeenScope();
+  private readonly runCtx: RunContext;
+  /** Start of the earliest request of the current planning round: changes after it may not be in the plan. */
+  private planBasis = 0;
+  private requestStartedAt = 0;
   private pendingTerminalCommand: string | null = null;
   /** Model group of the request in progress (the second opinion uses a different one). */
   private turnModel: GatewayModel | undefined;
@@ -375,7 +386,21 @@ export class AgentLoop {
     this.getSupabase = deps.getSupabase ?? (() => null);
     this.setSupabaseAutoAllow = deps.setSupabaseAutoAllow;
     this.saveSupabaseChange = deps.saveSupabaseChange;
+    this.sessionAllowedCommands = deps.sessionAllowedCommands ?? new Set<string>();
+    this.runCtx = { chatId: deps.chatId ?? "", seen: this.seen };
   }
+
+  /** The chat is gone: stop and forget what it read. */
+  dispose() { this.stop(); dropSeenScope(this.seen); }
+
+  /** An approval, a question or a plan proposal waits for the user's answer right now. */
+  get waitingForUser(): boolean { return !!(this.pendingApproval || this.pendingQuestion || this.pendingPlan); }
+
+  /** When the plan waiting for approval started being worked out (0 = unknown / no plan). */
+  /** The plan is being reworked against the current files: changes before now are taken into account. */
+  restartPlanBasis() { this.planBasis = 0; }
+
+  get planBasisAt(): number { return this.finalizedPlan || this.hasDraftPlan || this.stageCheckpoint ? this.planBasis : 0; }
 
   /** Messages in the model conversation (after normalizeHistory this matches the saved chat). */
   get historyLength(): number { return this.history.length; }
@@ -393,7 +418,7 @@ export class AgentLoop {
   dropOldest(count: number) {
     if (this.busy) throw new Error("Cannot archive while the agent is working.");
     this.history = this.history.slice(count);
-    forgetSeen(); // archived reads are out of context: whole-file overwrites need a fresh read
+    this.seen.clear(); // archived reads are out of context: whole-file overwrites need a fresh read
   }
 
   private getAutoApproveShellCommands(): boolean { return this.getPermissions().autoTerminal; }
@@ -429,7 +454,8 @@ export class AgentLoop {
   restoreConversation(messages: ChatMessage[], imageRefs: [string, string][]) {
     if (this.busy || this.planRunning) throw new Error("Stop the current operation before switching chats.");
     this.history = JSON.parse(JSON.stringify(messages || []));
-    forgetSeen(); // a different (or rewound) conversation has not necessarily read the current files
+    this.seen.clear(); // a different (or rewound) conversation has not necessarily read the current files
+    this.planBasis = 0;
     this.imageRefs = new Map(Array.isArray(imageRefs) ? imageRefs : []);
     this.executedToolCallIdsByTurn.clear();
     // Pending questions and finalized/partially run plans are never silently resumed.
@@ -440,7 +466,8 @@ export class AgentLoop {
   clear() {
     this.stop();
     this.history = [];
-    forgetSeen();
+    this.seen.clear();
+    this.planBasis = 0;
     this.finalizedPlan = null;
     this.stageCheckpoint = null;
     this.resumeNotBefore = 0;
@@ -526,6 +553,9 @@ export class AgentLoop {
     const pending = typeof this.gateway.stageWorkers === "function" ? this.gateway.stageWorkers() : null;
     pending?.then((workers) => { if (workers) this.post({ type: "stageWorkers", workers }); }).catch(() => { /* optional */ });
   }
+
+  /** executePlan would start now (not busy, a plan waits, not rate-limited). */
+  get canExecutePlan(): boolean { return !this.busy && !this.planRunning && !!this.finalizedPlan && Date.now() >= this.resumeNotBefore; }
 
   /** A draft plan is waiting for Finalize / Keep discussing. */
   get hasDraft(): boolean { return this.hasDraftPlan; }
@@ -645,7 +675,7 @@ export class AgentLoop {
       const pass = !review.error && !review.failed && review.reads > 0 && /^VERDICT:\s*PASS\s*$/m.test(review.output) && !/^VERDICT:\s*FAIL\b/m.test(review.output);
       await this.gateway.planRequest("POST", `/${id}/finalize`, { passed: pass, summary: review.output.slice(0, 3500) || "Final review did not complete." }, signal);
       if (!pass) throw new Error("Final review did not pass or could not inspect files. Review the output; plan remains unfinished.");
-      this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear();
+      this.finalizedPlan = null; this.activePlanId = null; this.allTouched.clear(); this.completedTouched.clear(); this.planBasis = 0;
       this.post({ type: "planCleared" });
       this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "finished", detail: "Final AI review passed; independent review is still required." });
       this.post({ type: "planFinished" });
@@ -772,6 +802,7 @@ export class AgentLoop {
     if (!opts?.quiet && !opts?.resume) this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection })), turnId: opts?.internal ? undefined : turnId });
 
     const mode = opts?.forceMode ?? this.getMode();
+    if (!opts?.quiet && !opts?.internal) this.requestStartedAt = Date.now();
     // Earlier results in the conversation may say "Plan mode is read-only" (or the opposite): when
     // the user has switched modes since the last request, say so plainly so the model follows the
     // current mode instead of the old tool results.
@@ -875,6 +906,13 @@ export class AgentLoop {
     if (sbChoice) {
       try { supabase = await loadSupabaseToolset(this.gateway, sbChoice.project, readOnlyTools); }
       catch (err: any) { this.post({ type: "notice", text: `Supabase tools are unavailable for this request: ${err?.message || err}` }); }
+      // The map of the database (real tables and columns) goes into the instructions: no guessed names.
+      if (supabase && typeof system.content === "string") {
+        try {
+          const map = await loadSupabaseMap(this.gateway, sbChoice.connectionId, sbChoice.project.ref, signal);
+          if (map) system.content += `\n\n${supabaseMapSection(sbChoice.project.name, map)}`;
+        } catch { /* optional: the tools still work (supabase_overview / supabase_describe) */ }
+      }
     }
     const sbLoader = supabase ? supabaseLoaderText(supabase, readOnlyTools) : null;
     /** The tools for the next model call: full descriptions for core and loaded tools, load_tools for the rest. */
@@ -978,6 +1016,7 @@ export class AgentLoop {
             gateway_reasoning: true,
             // Room for long replies (whole plans, file contents); the gateway lowers it per model.
             gateway_output_tokens: LONG_OUTPUT_TOKENS,
+            gateway_mode: mode,
           },
           onDelta,
           signal,
@@ -1460,6 +1499,8 @@ export class AgentLoop {
         this.post({ type: "chatEnd", error, ...(stopped ? { stopped } : {}), ...((error || stopped) && !opts?.quiet && !this.capturingPlan ? { resumable: true } : {}) });
         this.post({ type: "busy", busy: false });
         if (!error && !signal.aborted && offeredDraft && !opts?.quiet) {
+          // Keep the earliest start of this planning round: files changed after it may not be reflected in the plan.
+          if (!this.planBasis) this.planBasis = this.requestStartedAt || Date.now();
           this.hasDraftPlan = true;
           this.lastDraft = offeredDraft;
           this.post({ type: "draftPlan", draft: offeredDraft });
@@ -1529,7 +1570,7 @@ export class AgentLoop {
   }
 
   private async runTool(name: string, rawArgs: string, imageInspectionApproved = false, onOutput?: (chunk: string) => void) {
-    const invoke = () => executeTool(
+    const invoke = () => runWithContext(this.runCtx, () => executeTool(
       name,
       rawArgs,
       (q, opts) => this.waitQuestion(`q_${Date.now()}`, q, opts),
@@ -1537,7 +1578,7 @@ export class AgentLoop {
       this.abort?.signal,
       imageInspectionApproved,
       onOutput
-    );
+    ));
     return this.planRunning && this.stageCheckpoint ? this.stageCheckpoint.run(name, rawArgs, invoke) : invoke();
   }
 

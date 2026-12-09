@@ -88,32 +88,35 @@ test('new chat saves the old conversation and opening it restores model context'
   const sent = []; provider.view = { webview: { postMessage: msg => { sent.push(msg); } } };
   const id = provider.chats.current().id;
   await provider.onMessage({ type: 'persistHistory', id, entries: [{ kind: 'user', text: 'Original question', attachments: [] }] });
-  provider.loop.restoreConversation([{ role: 'user', content: 'Original question' }, { role: 'assistant', content: 'Original answer' }], []);
-  provider.post({ type: 'chatEnd' });
+  provider.cur.loop.restoreConversation([{ role: 'user', content: 'Original question' }, { role: 'assistant', content: 'Original answer' }], []);
+  provider.postFrom(provider.cur, { type: 'chatEnd' });
   provider.newChat();
   const newId = provider.chats.current().id; assert.notEqual(newId, id);
-  assert.deepEqual(provider.loop.conversationSnapshot().messages, []);
+  assert.deepEqual(provider.cur.loop.conversationSnapshot().messages, []);
   await provider.onMessage({ type: 'openChat', id });
   assert.equal(provider.chats.current().id, id);
-  assert.equal(provider.loop.conversationSnapshot().messages[1].content, 'Original answer');
+  assert.equal(provider.cur.loop.conversationSnapshot().messages[1].content, 'Original answer');
   assert.ok(sent.some(m => m.type === 'chatLoaded' && m.id === id && m.entries[0]?.text === 'Original question'));
 });
 
-test('new chat is refused while a task is running', () => {
+test('a new chat opens while a task is running; the running chat keeps working and stays in the list', () => {
   const { provider } = setup();
   const before = provider.chats.current().id;
-  Object.defineProperty(provider.loop, 'isBusy', { get: () => true });
+  const busy = provider.cur;
+  Object.defineProperty(busy.loop, 'isBusy', { get: () => true });
   provider.newChat();
-  assert.equal(provider.chats.current().id, before);
-  assert.match(warnings.at(-1).message, /Stop the current task/);
+  assert.notEqual(provider.chats.current().id, before);
+  assert.equal(warnings.length, 0);
+  assert.ok(provider.chats.get(before), 'the running chat is kept even though it has no messages yet');
+  assert.equal(provider.sessions.get(before), busy, 'its agent is not replaced');
 });
 
 test('pending plan decision blocks new messages until an option is chosen', async () => {
   const { provider, posts } = setup();
-  provider.loop.hasDraftPlan = true;
-  let sends = 0; provider.loop.send = async () => { sends++; };
+  provider.cur.loop.hasDraftPlan = true;
+  let sends = 0; provider.cur.loop.send = async () => { sends++; };
   await provider.onMessage({ type: 'send', text: 'hello', attachments: [], model: 'SONNET' });
-  assert.equal(sends, 0); assert.match(posts.at(-1).error, /choose an option on the plan/);
+  assert.equal(sends, 0); assert.match(posts.filter(p => p.type === 'chatEnd').at(-1).error, /choose an option on the plan/);
   await provider.onMessage({ type: 'discussPlan' });
   await provider.onMessage({ type: 'send', text: 'hello', attachments: [], model: 'SONNET' });
   assert.equal(sends, 1);

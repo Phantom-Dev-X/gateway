@@ -5,8 +5,9 @@ import express from 'express';
 import { startLogin, finishLogin, addToken } from '../supabase/auth.js';
 import { listProjects } from '../supabase/api.js';
 import { listConnections, getConnection, removeConnection } from '../supabase/store.js';
-import { toolDefinitions, describeCall, runTool } from '../supabase/tools.js';
+import { toolDefinitions, describeCall, runTool, checkTarget } from '../supabase/tools.js';
 import { previewUndo, runUndo } from '../supabase/undo.js';
+import { getSchemaMap, formatSchemaMap, invalidateSchemaMap } from '../supabase/schemaMap.js';
 import { signRecord, describeRecord } from '../supabase/track.js';
 import { claudeSettings, saveClaudeSettings, requireClaudeProject, expandFiles, saveChange, listChanges, loadChange, markUndone } from '../supabase/claude.js';
 import { getMode } from '../utils/modeState.js';
@@ -83,12 +84,24 @@ router.post('/call', async (req, res) => {
   try { res.json(withChange(await runTool({ connection, project, tool, args: args || {} }))); } catch (err) { fail(res, err); }
 });
 
+/** The Supabase map: real tables, columns, keys, functions, enums and buckets as compact text. */
+async function mapText(connection, project, force) {
+  checkTarget(connection, project);
+  const data = await getSchemaMap(connection, project, { force });
+  return formatSchemaMap(data);
+}
+router.get('/map', async (req, res) => {
+  try { res.json({ ok: true, text: await mapText(String(req.query.connection || ''), String(req.query.project || ''), req.query.force === '1') }); } catch (err) { fail(res, err); }
+});
+
 // Undo a change from its signed backup: preview: true only reports the steps and any conflicts.
 router.post('/undo', async (req, res) => {
   const { connection, project, record, sig, force, preview } = req.body || {};
   try {
     if (preview) return res.json({ ok: true, ...(await previewUndo({ connection, project, record, sig })) });
-    res.json(withChange(await runUndo({ connection, project, record, sig, force: force === true })));
+    const r = await runUndo({ connection, project, record, sig, force: force === true });
+    invalidateSchemaMap(project);
+    res.json(withChange(r));
   } catch (err) { fail(res, err); }
 });
 
@@ -148,6 +161,10 @@ router.post('/claude/call', async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
+router.get('/claude/map', async (req, res) => {
+  try { const s = requireClaudeProject(); res.json({ ok: true, text: await mapText(s.connectionId, s.project.ref, req.query.force === '1') }); } catch (err) { fail(res, err); }
+});
+
 router.get('/claude/changes', (req, res) => {
   try { const s = requireClaudeProject(); res.json({ ok: true, project: s.project, changes: listChanges(s.project.ref) }); } catch (err) { fail(res, err); }
 });
@@ -167,6 +184,7 @@ router.post('/claude/undo', async (req, res) => {
     }
     buildOnly();
     const r = await runUndo({ ...base, force: req.body?.force === true });
+    invalidateSchemaMap(s.project.ref);
     let entry = null;
     if (r.record) {
       entry = saveChange({ ...signRecord(r.record), lines: describeRecord(r.record) }, s.folder);

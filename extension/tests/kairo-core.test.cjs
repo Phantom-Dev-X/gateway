@@ -448,3 +448,16 @@ test('a declined check is respected: no reminder after the user rejects it', asy
   await done;
   assert.equal(reminders(bodies).at(-1), 0);
 });
+
+test('Kairo terminal: Git Bash path conversion only off for Windows /X switch commands (pnpm from Program Files works)', () => {
+  const sh = load('src/tools/shell.ts', 'kairo-shell-env-bundle');
+  assert.equal(sh.usesWindowsSwitches('pnpm run build'), false);
+  assert.equal(sh.usesWindowsSwitches('npx vite build && pnpm test'), false);
+  assert.equal(sh.usesWindowsSwitches('netstat -ano | findstr /R ":5173"'), true);
+  assert.equal(sh.usesWindowsSwitches('taskkill /F /PID 4242'), true);
+  const env = sh.gitBashEnv({ A: '1', MSYS_NO_PATHCONV: '1' }, 'gitbash', 'pnpm run build');
+  assert.equal(env.MSYS_NO_PATHCONV, undefined);
+  assert.equal(env.CHERE_INVOKING, '1');
+  assert.equal(sh.gitBashEnv({ A: '1' }, 'gitbash', 'taskkill /F /PID 1').MSYS_NO_PATHCONV, '1');
+  assert.deepEqual(sh.gitBashEnv({ A: '1', MSYS_NO_PATHCONV: '1' }, 'bash', 'pnpm run build'), { A: '1', MSYS_NO_PATHCONV: '1' }, 'Linux/macOS untouched');
+});

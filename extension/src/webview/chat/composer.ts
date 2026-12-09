@@ -3,16 +3,17 @@ import { onPlanLock, state } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import type { Attachment } from "../../shared/protocol";
+import { syncSendButton } from "../views/toolbar";
 
 /** Text box, send/stop button, attachments and drag & drop. */
 export function initComposer(onSend: (text: string) => void) {
   const input = $<HTMLTextAreaElement>("#promptInput");
   const grow = () => { input.style.height = "auto"; input.style.height = `${Math.min(160, input.scrollHeight)}px`; };
-  input.addEventListener("input", grow);
+  input.addEventListener("input", () => { grow(); syncSendButton(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
   });
-  $("#sendButton").addEventListener("click", () => (state.busy ? send({ type: "stop" }) : submit()));
+  $("#sendButton").addEventListener("click", () => ($("#sendButton").classList.contains("stop") ? send({ type: "stop" }) : submit()));
   $("#attachBtn").addEventListener("click", () => send({ type: "attachImage" }));
   $("#contextBtn").addEventListener("click", () => send({ type: "attachActiveFile" }));
   initVoice(input, grow);
@@ -20,11 +21,12 @@ export function initComposer(onSend: (text: string) => void) {
   function submit() {
     const text = input.value.trim();
     if (!text && !state.attachments.length) return;
-    if (state.busy) { toast("Kairo is still working — press Stop first"); return; }
-    if (state.awaitingPlan) { showPlan(); return; }
+    // While Kairo works, the host asks where the message goes (this chat, after it — or a new chat).
+    if (state.awaitingPlan && !state.busy) { showPlan(); return; }
     onSend(text || "Please look at the attached file(s).");
     input.value = "";
     grow();
+    syncSendButton();
   }
 
   // While a plan waits for a choice (Finalize / Keep discussing / Approve…), the text box is locked:
@@ -202,4 +204,5 @@ function renderAttachments() {
     chip.querySelector("button")!.addEventListener("click", () => { state.attachments.splice(i, 1); renderAttachments(); });
     row.appendChild(chip);
   });
+  syncSendButton();
 }

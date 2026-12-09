@@ -1,6 +1,7 @@
 // The Supabase tools Kairo (and later Claude Desktop) can use, in groups that are loaded on
 // demand. Each tool says whether a call changes something (Kairo asks before changes) and what the
 // approval card shows. Calls run against one project of one saved connection.
+import { explainSqlError, invalidateSchemaMap } from './schemaMap.js';
 import { mgmt, runSql, storage, projectUrl, SupabaseError } from './api.js';
 import { overviewSql, describeRelationSql, describeFunctionSql, listSql, LIST_KINDS, activitySql, cronInstalledSql } from './catalog.js';
 import { getConnection } from './store.js';
@@ -548,8 +549,19 @@ export async function runTool({ connection, project, tool: name, args = {}, fetc
   if (connection && !getConnection(connection)) throw new SupabaseError('This workspace\'s Supabase sign-in no longer exists. Connect again in Kairo Settings → Supabase.', 400);
   if (!connection) throw new SupabaseError('No Supabase connection chosen for this workspace. Connect one in Kairo Settings → Supabase.', 400);
   if (!validRef(project)) throw new SupabaseError('No Supabase project chosen for this workspace. Pick one in Kairo Settings → Supabase.', 400);
-  describeCall(name, args);
-  const r = await tool.run({ connection, ref: project, fetchImpl }, args);
+  const call = describeCall(name, args);
+  let r;
+  try { r = await tool.run({ connection, ref: project, fetchImpl }, args); }
+  catch (e) {
+    // A name that does not exist: add the real columns / tables / functions so the next try is right.
+    const sql = typeof args.sql === 'string' ? args.sql : '';
+    const hint = e instanceof SupabaseError ? await explainSqlError(connection, project, sql, e.message, { fetchImpl }) : '';
+    if (hint) e.message = `${e.message}\n${hint}`;
+    // A failed change may still have changed the schema in part (e.g. untracked statements).
+    if (call?.change) invalidateSchemaMap(project);
+    throw e;
+  }
+  if (call?.change || r?.record) invalidateSchemaMap(project);
   return typeof r === 'string' ? { output: r } : { output: r.output, ...(r.record ? { record: r.record } : {}) };
 }
 

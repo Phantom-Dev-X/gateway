@@ -81,7 +81,18 @@ function showFeedback(card: HTMLElement, feedback: string) {
   ($(".terminal-command", card) as HTMLElement).after(note);
 }
 
-function decide(callId: string, approved: boolean, scope: "once" | "session" = "once", feedback?: string) {
+/** Show a choice that was already sent (playback). False when there is no such waiting card. */
+export function applyTerminalDecision(callId: string, approved: boolean, scope?: string, feedback?: string): boolean {
+  const entry = cards.get(callId);
+  if (!entry || entry.status !== "pending") return false;
+  decide(callId, approved, scope === "session" ? "session" : "once", feedback, true);
+  return true;
+}
+
+/** Another chat was opened: forget the old chat's cards (nothing is recorded). */
+export function discardTerminals() { cards.clear(); }
+
+function decide(callId: string, approved: boolean, scope: "once" | "session" = "once", feedback?: string, silent = false) {
   const entry = cards.get(callId);
   if (!entry) return;
   if (entry.status !== "pending") return;
@@ -103,8 +114,9 @@ function decide(callId: string, approved: boolean, scope: "once" | "session" = "
     setState(card, "REJECTED", "var(--red)");
     actions.innerHTML = `<span class="answer-sent" style="color:#f3b3ba">Command rejected. Kairo will not run it.</span>`;
     entry.status = "rejected";
-    toast("Command rejected");
+    if (!silent) toast("Command rejected");
   }
+  if (silent) return;
   send({ type: "approve", callId, approved, scope, ...(feedback ? { feedback } : {}) });
   bumpThinking(approved ? "Running" : feedback ? "Adjusting" : "Continuing");
 }

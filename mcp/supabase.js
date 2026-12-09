@@ -9,7 +9,7 @@ const rw = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, 
 export const SUPABASE_TOOLS = [
   {
     name: 'supabase_tools',
-    description: 'Supabase (the project picked for Claude Desktop in the gateway dashboard): list the tool groups (database, schema, storage, edge_functions, settings, debugging) or, with "group", the tools of that group with their exact parameters. Call this first, then run a tool with supabase_read (reads) or supabase_change (anything that changes the project).',
+    description: 'Supabase (the project picked for Claude Desktop in the gateway dashboard): list the tool groups (database, schema, storage, edge_functions, settings, debugging) or, with "group", the tools of that group with their exact parameters. Call this first: without a group it also returns the database map (every table with its real columns, keys and relations, functions, buckets), so use those exact names and never guess column names. Then run a tool with supabase_read (reads) or supabase_change (anything that changes the project).',
     inputSchema: { type: 'object', properties: { group: { type: 'string', description: 'Group name to load, e.g. "database". Omit to list the groups.' } } },
     annotations: { title: 'Supabase: tools', ...ro },
   },
@@ -93,7 +93,12 @@ export async function handleSupabaseTool(name, args = {}, { server, gatewayUrl =
         : 'Supabase is not set up for Claude Desktop yet: the user must open the gateway dashboard (http://localhost:4000) → Connect Clients → Supabase for Claude Desktop, sign in and pick a project.';
       const group = String(args.group || '').trim();
       if (!group) {
-        return text(`${head}\n\nTool groups (load one with supabase_tools {"group": "<name>"}):\n${defs.groups.map((g) => `- ${g.name}: ${g.about} Tools: ${g.tools.join(', ')}`).join('\n')}`);
+        let map = '';
+        if (s?.project) {
+          try { const m = await gw('GET', '/claude/map'); if (m?.text) map = `\n\nDatabase map (the real tables and columns: use these exact names; a column that is not listed does not exist):\n${m.text}`; }
+          catch (e) { map = `\n\n(The database map could not be loaded: ${String(e?.message || e).slice(0, 200)}. Read the tables with supabase_read supabase_overview / supabase_describe before writing SQL.)`; }
+        }
+        return text(`${head}${map}\n\nTool groups (load one with supabase_tools {"group": "<name>"}):\n${defs.groups.map((g) => `- ${g.name}: ${g.about} Tools: ${g.tools.join(', ')}`).join('\n')}`);
       }
       const g = defs.groups.find((x) => x.name === group);
       if (!g) return text(`Unknown group "${group}". Groups: ${defs.groups.map((x) => x.name).join(', ')}.`, true);

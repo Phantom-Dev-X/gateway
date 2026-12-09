@@ -39,14 +39,40 @@ function gitBash() {
   return cached;
 }
 
+/**
+ * Windows programs that take "/X" switches (taskkill /F, findstr /V, robocopy /E…). Git Bash turns an
+ * argument like /F into a path (F:/) for Windows programs, so for these commands path conversion is
+ * switched off. Everything else keeps Git Bash's normal conversion, which tools installed as
+ * Linux-style scripts need (pnpm, yarn, npx from Program Files: "/c/Program Files/…" → "C:\Program Files\…").
+ */
+const WIN_SWITCH_TOOLS = new Set(["taskkill", "tasklist", "findstr", "where", "sc", "reg", "icacls", "netstat", "ipconfig", "schtasks", "wmic", "robocopy", "xcopy", "cmd", "attrib", "certutil", "netsh", "shutdown", "systeminfo", "powercfg", "msiexec", "wevtutil", "bcdedit", "choice", "timeout", "fc", "takeown", "cipher", "forfiles", "setx", "runas", "subst", "mklink", "dir", "copy", "del", "move", "type"]);
+export function usesWindowsSwitches(command) {
+  const segments = String(command || "").split(/&&|\|\||[|;&\n]/);
+  for (const seg of segments) {
+    const words = seg.trim().split(/\s+/).filter(Boolean);
+    let k = 0;
+    while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k])) k++;
+    const prog = (words[k] || "").replace(/^["']|["']$/g, "").replace(/^.*[\\/]/, "").replace(/\.(exe|com)$/i, "").toLowerCase();
+    if (!WIN_SWITCH_TOOLS.has(prog)) continue;
+    if (words.slice(k + 1).some((w) => /^["']?\/[A-Za-z?][A-Za-z0-9?:+-]*["']?$/.test(w))) return true;
+  }
+  return false;
+}
+
+/** Git Bash environment: stay in cwd; path conversion off only for commands with /X switches. */
+export function gitBashEnv(base, command) {
+  const env = { ...base, CHERE_INVOKING: '1' };
+  delete env.MSYS_NO_PATHCONV; delete env.MSYS2_ARG_CONV_EXCL;
+  if (usesWindowsSwitches(command)) env.MSYS_NO_PATHCONV = '1';
+  return env;
+}
+
 /** { file, args, env, kind } for spawning `command`. */
 export function shellFor(command, platform = process.platform) {
   if (platform !== 'win32') return { file: '/bin/bash', args: ['-c', command], env: process.env, kind: 'bash' };
   const bash = gitBash();
   if (bash) {
-    // CHERE_INVOKING: stay in cwd. MSYS_NO_PATHCONV: leave Windows-style switches such as findstr /V or
-    // taskkill /F alone instead of turning them into paths (V:/, F:/).
-    return { file: bash, args: ['-c', command], env: { ...process.env, CHERE_INVOKING: '1', MSYS_NO_PATHCONV: '1' }, kind: 'gitbash' };
+    return { file: bash, args: ['-c', command], env: gitBashEnv(process.env, command), kind: 'gitbash' };
   }
   return { file: 'powershell.exe', args: ['-NoProfile', '-Command', command], env: process.env, kind: 'powershell' };
 }

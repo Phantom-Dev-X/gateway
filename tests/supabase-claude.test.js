@@ -134,6 +134,22 @@ test('supabase_tools lists groups, then one group with exact parameters and the 
   assert.equal((await run('supabase_tools', { group: 'nope' })).isError, true);
 });
 
+test('supabase_tools also returns the database map (real columns), or says plainly when it could not be loaded', async () => {
+  const before = supabaseApi;
+  try {
+    supabaseApi = async () => jsonRes({ message: 'database is restarting' }, 500);
+    const failed = textOf(await run('supabase_tools', {}));
+    assert.match(failed, /The database map could not be loaded: .*Read the tables with supabase_read supabase_overview/);
+    assert.match(failed, /- database: /, 'the tool groups are still listed');
+    const map = { tables: [{ schema: 'public', name: 'sellers', kind: 'table', rows: 3, rls: true, policies: 2, cols: [['id', 'uuid', false, true, true], ['store_logo', 'text', true, false, false]], fks: [] }], functions: [], enums: [], buckets: [] };
+    supabaseApi = async (u) => (u.pathname.endsWith('/database/query') ? jsonRes([{ map: JSON.stringify(map) }], 201) : jsonRes({ message: 'no fake' }, 500));
+    const ok = textOf(await run('supabase_tools', {}));
+    assert.match(ok, /Database map \(the real tables and columns: use these exact names; a column that is not listed does not exist\)/);
+    assert.match(ok, /^sellers \(~3 rows, RLS on, 2 policies\): id uuid PK, store_logo text\?$/m);
+    assert.doesNotMatch(textOf(await run('supabase_tools', { group: 'database' })), /Database map/, 'a group listing stays short');
+  } finally { supabaseApi = before; }
+});
+
 test('changes: refused through supabase_read, refused outside Build mode, declined means nothing runs', async () => {
   supabaseCalls.length = 0;
   const args = { tool: 'supabase_execute', args: { sql: 'delete from orders', summary: 'Delete all orders' } };

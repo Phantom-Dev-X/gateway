@@ -9,6 +9,8 @@ import { attachStepNote } from "../chat/stepNotes";
 
 /** Pending question cards by call id, so Stop can mark them unanswered. */
 const open = new Map<string, HTMLElement>();
+/** Apply an answer given earlier (a chat played back after it worked off screen). */
+const appliers = new Map<string, (answer: string) => void>();
 
 function shell(question: string, note?: string | null) {
   const card = el("div", "interaction-card question");
@@ -61,16 +63,23 @@ export function addQuestionCard(callId: string, question: string, options?: stri
     custom.classList.toggle("hidden", !isCustom && opts.length > 0);
     if (isCustom) input.focus();
   }));
+  const settle = (answer: string, silent: boolean) => {
+    if (!open.has(callId)) return;
+    open.delete(callId);
+    appliers.delete(callId);
+    showAnswer(card, answer);
+    record({ kind: "question", question, options: opts, answer, ...(note ? { note: note.slice(0, 6000) } : {}) });
+    if (silent) return;
+    send({ type: "answer", callId, answer });
+    bumpThinking("Continuing");
+  };
   const submit = () => {
     const picked = $<HTMLInputElement>(`input[name="${group}"]:checked`, choices);
     const answer = (!picked || picked.value === "__custom" ? input.value : picked.value).trim();
     if (!answer) { input.focus(); return; }
-    open.delete(callId);
-    showAnswer(card, answer);
-    record({ kind: "question", question, options: opts, answer, ...(note ? { note: note.slice(0, 6000) } : {}) });
-    send({ type: "answer", callId, answer });
-    bumpThinking("Continuing");
+    settle(answer, false);
   };
+  appliers.set(callId, (answer) => settle(answer, true));
   $("[data-submit]", choices).addEventListener("click", submit);
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
   open.set(callId, card);
@@ -93,8 +102,20 @@ function markUnanswered(card: HTMLElement) {
   $(".question-choices", card).innerHTML = `<span class="answer-sent" style="color:#7f8ca2">The task stopped before this was answered.</span>`;
 }
 
+/** Show an answer that was already sent (playback). */
+export function applyAnswer(callId: string, answer: string): boolean {
+  const apply = appliers.get(callId);
+  if (!apply) return false;
+  apply(answer);
+  return true;
+}
+
+/** Another chat was opened: forget the old chat's cards (nothing is recorded). */
+export function discardQuestions() { open.clear(); appliers.clear(); }
+
 /** The turn ended: unanswered questions are recorded as such and can no longer be sent. */
 export function closeOpenQuestions() {
+  appliers.clear();
   for (const card of open.values()) {
     markUnanswered(card);
     record({ kind: "question", question: card.dataset.question || "" });
