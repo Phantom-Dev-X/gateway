@@ -172,6 +172,18 @@ export function finalCheckPrompt(state: "needed" | "failed"): string {
     : "[Kairo: final check] You changed code but have not run a check since your last edit. Run the project's existing checks now with run_command (see the package.json scripts or equivalent: build, type check, lint, tests; they run without asking), fix anything that fails and run them again until they pass. Do not write new tests without asking the user. If no check applies to this project, or you already ran one under another name, say so in one line and finish.";
 }
 
+/**
+ * The line shown under the final answer when code changed in this request but no check passed
+ * after the last change ("" when verified, or when no code changed). Facts only: what really ran.
+ */
+export function notVerifiedLine(state: "none" | "needed" | "failed" | "passed" | "declined", lastCheck = ""): string {
+  const name = lastCheck ? ` (\`${lastCheck.length > 80 ? lastCheck.slice(0, 77) + "…" : lastCheck}\`)` : "";
+  if (state === "needed") return "⚠ **Not verified:** the code was changed, but no check (build, type check, lint or tests) ran after the last change. Whatever the answer above says, it has not been tested. Run the project's build, or ask Kairo to run its checks.";
+  if (state === "failed") return `⚠ **Not verified:** the last check${name} failed, so these changes are not confirmed to work, whatever the answer above says. Ask Kairo to fix it, or run the check yourself.`;
+  if (state === "declined") return `⚠ **Not verified:** the check${name} was declined or stopped, so these changes have not been tested.`;
+  return "";
+}
+
 export type { PlanProposal } from "../shared/protocol";
 
 /** Validate propose_plan arguments (already alias-normalized by prepareToolCall). */
@@ -966,6 +978,8 @@ export class AgentLoop {
     let selfChecked = false;
     // Final check: code edited since the last check (build / type check / lint / tests) → remind before finishing.
     let checkState: "none" | "needed" | "failed" | "passed" | "declined" = "none";
+    /** The last check command run after a code change (named in the "Not verified" line). */
+    let lastCheck = "";
     let checkReminders = 0;
     let autoContinues = 0;
     const samePath = (a: string, b: string) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -1193,11 +1207,13 @@ export class AgentLoop {
           if (e instanceof IncompleteStreamError && !signal.aborted && interruptions < MAX_INTERRUPTIONS) {
             interruptions++;
             const partial = stripGatewayTag(e.content || assistantText);
+            // The provider rejected the reply for calling tools that do not exist: say which ones exist.
+            const toolHint = e.reason ? streamRetryHint(e.reason, toolsForTurn) : "";
             if (partial.trim()) {
               if (cutStart < 0) cutStart = messages.length;
               cutText += partial;
-              messages.push({ role: "assistant", content: partial }, { role: "user", content: e.hadToolCalls ? INTERRUPTED_TOOL_NOTE : INTERRUPTED_NOTE });
-            } else retryHint = INTERRUPTED_RETRY_HINT;
+              messages.push({ role: "assistant", content: partial }, { role: "user", content: (e.hadToolCalls ? INTERRUPTED_TOOL_NOTE : INTERRUPTED_NOTE) + (toolHint ? ` ${toolHint}` : "") });
+            } else retryHint = toolHint || INTERRUPTED_RETRY_HINT;
             if (!opts?.quiet) this.post({ type: "notice", text: `The model's reply stopped before it finished (its connection dropped). ${partial.trim() ? "Asking the next model to carry on from where it stopped" : "Asking the next model"} (attempt ${interruptions} of ${MAX_INTERRUPTIONS})…`, caption: "Retrying" });
             continue;
           }
@@ -1360,6 +1376,18 @@ export class AgentLoop {
             this.history.push(note);
             this.post({ type: "assistantDone" });
             continue;
+          }
+          // Honest ending: the answer may say "verified" or "ready", but only checks that really ran
+          // count. Code changed and no check passed afterwards → one plain line under the answer
+          // (kept in the chat, so the model also knows next time that it was not verified).
+          const unverified = mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet && !signal.aborted && !this.capturingPlan
+            ? notVerifiedLine(checkState, lastCheck) : "";
+          if (unverified) {
+            this.post({ type: "assistantDelta", text: `${output.trim() ? "\n\n" : ""}${unverified}` });
+            const last = this.history[this.history.length - 1];
+            if (output.trim() && last?.role === "assistant" && last.content === output) last.content = `${output}\n\n${unverified}`;
+            else this.history.push({ role: "assistant", content: unverified });
+            output = output.trim() ? `${output}\n\n${unverified}` : unverified;
           }
           break;
         }
@@ -1610,7 +1638,7 @@ export class AgentLoop {
           }
           if (tc.name === "run_command" && checkState !== "none") {
             const cmd = (() => { try { return String(JSON.parse(tc.arguments || "{}").command ?? ""); } catch { return ""; } })();
-            if (isCheckCommand(cmd)) checkState = userRejected || userSteered ? "declined" : toolOk ? "passed" : "failed";
+            if (isCheckCommand(cmd)) { checkState = userRejected || userSteered ? "declined" : toolOk ? "passed" : "failed"; lastCheck = cmd.trim(); }
           }
           // A card-tool that was blocked before its card appeared (plan mode, untrusted workspace…)
           // still reports as a failed work-log row, so the user sees why nothing happened.

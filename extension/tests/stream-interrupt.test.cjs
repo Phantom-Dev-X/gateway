@@ -106,3 +106,95 @@ test('the gateway call limit shows a plain message with Continue and resets the 
   assert.equal(end.resumable, true);
   assert.ok(completed.includes('T9'), 'the gateway count is reset');
 });
+
+// 0.16.32 (G2): a reply that breaks off midway ("terminated", reset…) is never a dead end.
+test('chatStream: an error in the middle of a reply is an interrupted reply that keeps what arrived', async () => {
+  const originalFetch = globalThis.fetch;
+  const gw = new client.GatewayClient('http://gateway.test');
+  try {
+    globalThis.fetch = async () => sse([chunk('I fixed the tag'), { error: { message: 'terminated' } }]);
+    await assert.rejects(gw.chatStream({ model: 'SONNET', messages: [], stream: true }, () => {}),
+      (e) => e instanceof client.IncompleteStreamError && e.content === 'I fixed the tag' && e.reason === 'terminated');
+    // Nothing arrived yet: still an interrupted reply (the next model answers), not a raw "terminated" error.
+    globalThis.fetch = async () => sse([{ error: { message: 'terminated' } }]);
+    await assert.rejects(gw.chatStream({ model: 'SONNET', messages: [], stream: true }, () => {}),
+      (e) => e instanceof client.IncompleteStreamError && e.content === '' && e.reason === 'terminated');
+    // A provider that rejected made-up tool calls keeps the old path (retried with the list of real tools).
+    globalThis.fetch = async () => sse([{ error: { message: 'all generated tool calls were hallucinated' } }]);
+    await assert.rejects(gw.chatStream({ model: 'SONNET', messages: [], stream: true }, () => {}),
+      (e) => !(e instanceof client.IncompleteStreamError) && /^Gateway stream error: all generated tool calls/.test(e.message));
+    // The connection to the gateway itself drops mid-reply (Node: "terminated").
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(enc.encode(`data: ${JSON.stringify(chunk('Half'))}\n\n`)); },
+      pull() { throw new TypeError('terminated'); },
+    }), { status: 200 });
+    await assert.rejects(gw.chatStream({ model: 'SONNET', messages: [], stream: true }, () => {}),
+      (e) => e instanceof client.IncompleteStreamError && e.content === 'Half' && /terminated/.test(e.reason));
+    // Stop pressed by the user stays a stop.
+    const ctrl = new AbortController();
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(enc.encode(`data: ${JSON.stringify(chunk('Half'))}\n\n`)); },
+      pull() { ctrl.abort(); throw new DOMException('aborted', 'AbortError'); },
+    }), { status: 200 });
+    await assert.rejects(gw.chatStream({ model: 'SONNET', messages: [], stream: true }, () => {}, ctrl.signal),
+      (e) => !(e instanceof client.IncompleteStreamError));
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('agent: "terminated" after the answer started is carried on by the next model, no error shown', async () => {
+  let n = 0;
+  const { agent, events } = makeLoop(async (body, onDelta) => {
+    n++;
+    if (n === 1) { onDelta('The tags now save to '); throw new IncompleteStreamError('The tags now save to ', false, 'terminated'); }
+    return { content: 'business_tags.', tool_calls: [], finish_reason: 'stop' };
+  });
+  await agent.send('Fix the tags', [], 'SONNET', { turnId: 'T3' });
+  assert.equal(n, 2);
+  const end = events.filter((e) => e.type === 'chatEnd').at(-1);
+  assert.ok(!end.error, `no error: ${end.error}`);
+  assert.equal(agent.history.filter((m) => m.role === 'assistant').at(-1).content, 'The tags now save to business_tags.');
+});
+
+// 0.16.32 (G4): an answer never ends looking verified when no check passed after the last code change.
+test('notVerifiedLine: facts only', () => {
+  const { notVerifiedLine } = load('src/agent/loop.ts', 'kairo-interrupt-loop-bundle2');
+  assert.equal(notVerifiedLine('none'), '');
+  assert.equal(notVerifiedLine('passed', 'npm run build'), '');
+  assert.match(notVerifiedLine('needed'), /Not verified[\s\S]*no check/);
+  assert.match(notVerifiedLine('failed', 'pnpm run build'), /Not verified[\s\S]*`pnpm run build`[\s\S]*failed/);
+  assert.match(notVerifiedLine('declined', 'npm test'), /Not verified[\s\S]*`npm test`[\s\S]*declined/);
+});
+
+function makeBuildLoop(chatStream) {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-verify-'));
+  const events = [];
+  const gateway = { url: 'http://localhost:4000', async completeTurn() {}, chatStream };
+  const agent = new AgentLoop({ gateway, post: (m) => events.push(m), getMode: () => 'build', getRootName: () => 'workspace', autoApproveMs: 10,
+    getPermissions: () => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true, autoReview: false }) });
+  return { agent, events };
+}
+
+test('agent: code changed and no check ran → the answer ends with "Not verified" (shown and kept in the chat)', async () => {
+  let n = 0;
+  const { agent, events } = makeBuildLoop(async (body, onDelta) => {
+    n++;
+    if (n === 1) return { content: '', tool_calls: [{ id: 'c1', name: 'write_file', arguments: JSON.stringify({ path: 'src/tags.ts', content: 'export const tags = [];\n' }) }], finish_reason: 'tool_calls' };
+    onDelta('All verified and ready for production.');
+    return { content: 'All verified and ready for production.', tool_calls: [], finish_reason: 'stop' };
+  });
+  await agent.send('Fix the tags', [], 'SONNET', { turnId: 'T4' });
+  assert.ok(fs.existsSync(path.join(root, 'src/tags.ts')), 'the edit ran');
+  assert.equal(n, 4, 'the edit, then the answer after each of the 2 check reminders');
+  const shown = events.filter((e) => e.type === 'assistantDelta').map((e) => e.text).join('');
+  assert.match(shown, /Not verified:\*\* the code was changed, but no check/);
+  const last = agent.history.filter((m) => m.role === 'assistant').at(-1);
+  assert.match(last.content, /^All verified and ready for production\.\n\n⚠ \*\*Not verified/);
+  const end = events.filter((e) => e.type === 'chatEnd').at(-1);
+  assert.ok(!end.error, `no error: ${end.error}`);
+});
+
+test('agent: no line when nothing in the code changed', async () => {
+  const { agent, events } = makeBuildLoop(async (body, onDelta) => { onDelta('Here is how it works.'); return { content: 'Here is how it works.', tool_calls: [], finish_reason: 'stop' }; });
+  await agent.send('Explain the tags', [], 'SONNET', { turnId: 'T5' });
+  assert.ok(!events.some((e) => e.type === 'assistantDelta' && /Not verified/.test(e.text)));
+});

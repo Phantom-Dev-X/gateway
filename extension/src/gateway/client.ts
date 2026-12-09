@@ -43,11 +43,15 @@ export class GatewayChatError extends Error {
  * carry on from there instead of failing.
  */
 export class IncompleteStreamError extends Error {
-  constructor(public readonly content: string, public readonly hadToolCalls: boolean) {
+  /** `reason`: what broke the stream, when known (e.g. "terminated" when the provider closed the connection). */
+  constructor(public readonly content: string, public readonly hadToolCalls: boolean, public readonly reason?: string) {
     super("The model's reply stopped before it finished (the provider's connection dropped). Press Continue to let it carry on.");
     this.name = "IncompleteStreamError";
   }
 }
+
+/** A provider error that means "your reply called tools that do not exist" (not a dropped connection). */
+const TOOL_REJECTION = /hallucinat|tool call|tool_call|function call/i;
 
 export class GatewayClient {
   constructor(private baseUrl: string) {}
@@ -309,7 +313,15 @@ export class GatewayClient {
       } catch {
         return;
       }
-      if (json?.error) throw new Error(`Gateway stream error: ${String(json.error.message || json.error)}`);
+      if (json?.error) {
+        const reason = String(json.error.message || json.error);
+        // The provider rejected its own reply before anything arrived (e.g. it called tools that do
+        // not exist): retried with a hint by the agent. Anything else that breaks a reply off midway
+        // (the connection closed: "terminated", reset, timeout…) is an interrupted reply: what arrived
+        // is kept and the next model carries on, instead of the turn failing with the raw error.
+        if (!content.trim() && !toolAcc.size && TOOL_REJECTION.test(reason)) throw new Error(`Gateway stream error: ${reason}`);
+        throw new IncompleteStreamError(content, toolAcc.size > 0, reason);
+      }
       if (json?.usage && typeof json.usage === "object") usage = readUsage(json.usage);
       const choice = json?.choices?.[0];
       if (!choice) return;
@@ -346,7 +358,16 @@ export class GatewayClient {
     };
 
     for (;;) {
-      const { done, value } = await reader.read();
+      let next: ReadableStreamReadResult<Uint8Array>;
+      try {
+        next = await reader.read();
+      } catch (err: any) {
+        // The connection to the gateway dropped mid-reply (Node reports "terminated"). Stop pressed
+        // by the user stays a stop; otherwise it is an interrupted reply the next model carries on.
+        if (signal?.aborted) throw err;
+        throw new IncompleteStreamError(content, toolAcc.size > 0, String(err?.message || err || "connection lost"));
+      }
+      const { done, value } = next;
       if (done) break;
       buf += decoder.decode(value, { stream: true });
       const parts = buf.split(/\r?\n/);
