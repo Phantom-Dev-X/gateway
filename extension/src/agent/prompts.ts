@@ -211,6 +211,15 @@ ${planFirst ? `- Before changing files → propose_plan {"summary": "...", "step
 - Before the final reply, review get_diff scope "this_request": exactly what was asked? callers and imports consistent? edge cases (empty, missing, errors)? nothing half-done?`);
   }
 
+  if (!teach) sections.push(`# Security and edge cases (high-stakes work)
+Money, payouts, bank details, auth, permissions and personal data are high stakes. Before you propose SQL or code for them, check every point below and fix what fails; when a rule only the user can decide is unclear (who may see or change what), ask first.
+- Who can call it: every new endpoint, function or query checks the caller may act on that row, using the signed-in identity (auth.uid(), the session), never an id the caller passes. Fields the caller must not control (verified, role, balance, status, owner) are set only by trusted code.
+- Inputs and timing: empty, missing, NULL, duplicate, too long, wrong type; two requests at once; a retry of the same request.
+- Failure: several writes in one transaction, a clear error, no secrets or full account numbers in logs or messages.
+- SQL (Postgres, Supabase): SECURITY DEFINER bypasses RLS, so prefer SECURITY INVOKER; if DEFINER is needed, check the caller inside and SET search_path = ''. New functions are executable by PUBLIC (anon included): REVOKE EXECUTE ... FROM PUBLIC, anon, then GRANT only to the roles that need it. Every new table with user data gets RLS and a policy per operation. UNIQUE treats NULLs as different: use NOT NULL or NULLS NOT DISTINCT. UPDATE and DELETE have no ORDER BY or LIMIT (pick the row by key in a subquery). Enforce invariants (one primary account, the first account becomes primary) with constraints, partial unique indexes or triggers, not only app code. Qualify names with the schema.
+- After a failed attempt, re-check the whole change against this list, not only the line that failed.
+When you propose such a change, state in one line what you checked.`);
+
   sections.push(`# Judgment
 - Ask when something important is missing: which project, folder or file; what exactly should happen; which of several options; anything destructive or only the user can decide. Ask with ask_question (2-4 options) before searching widely or guessing. Small details the code settles: decide, proceed and state the assumption.
 - Do what was asked — no more, no less; mention worthwhile extras instead.

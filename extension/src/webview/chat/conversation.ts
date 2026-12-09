@@ -1,11 +1,12 @@
 import { $, el, esc, timeLabel } from "../core/dom";
 import type { UiHistEntry } from "../../shared/protocol";
 import { ICON } from "../core/icons";
-import { renderMarkdown, linkText } from "../core/markdown";
+import { renderMarkdown, renderInline } from "../core/markdown";
 import { flushPersist, record, schedulePersist, state } from "../core/state";
 import { modelLabel } from "../../shared/models";
 import { describeTool } from "./toolLabels";
-import { parseNoteItems, NOTE_CODE_PREVIEW_LINES } from "./noteItems";
+import { parseNoteItems, dedupeNoteItems, NOTE_CODE_PREVIEW_LINES } from "./noteItems";
+import { attachStepNote } from "./stepNotes";
 import { copyButton, rewindButton } from "./messageActions";
 import { send } from "../core/vscode";
 
@@ -176,7 +177,7 @@ let notes: NotesState | null = null;
 
 function notesCard(onToggle?: (collapsed: boolean) => void): HTMLElement {
   const card = el("section", "approach-card");
-  card.innerHTML = `<button class="approach-head" type="button"><span class="approach-spark">${ICON.spark}</span><span class="approach-title">Kairo’s working notes</span><span class="approach-state">Thinking…</span><span aria-hidden="true">⌄</span></button><div class="approach-body"></div>`;
+  card.innerHTML = `<button class="approach-head" type="button"><span class="approach-spark">${ICON.spark}</span><span class="approach-title">Kairo’s working notes</span><span class="thinking-mark approach-live" aria-hidden="true"><i></i><i></i><i></i></span><span class="approach-state">Thinking…</span><span aria-hidden="true">⌄</span></button><div class="approach-body"></div>`;
   $(".approach-head", card).addEventListener("click", () => { const collapsed = card.classList.toggle("collapsed"); onToggle?.(collapsed); });
   $(".approach-body", card).addEventListener("click", (e) => {
     const fold = (e.target as HTMLElement).closest<HTMLElement>("[data-note-fold]");
@@ -216,7 +217,7 @@ function updateNoteCode(box: HTMLElement) {
 function renderNoteLines(card: HTMLElement, segments: string[], done: boolean) {
   const body = $(".approach-body", card);
   const want: { cls: "approach-sep" | "approach-line" | "approach-code"; text: string; lang?: string; done: boolean }[] = [];
-  const filled = segments.map(parseNoteItems).filter((items) => items.length);
+  const filled = dedupeNoteItems(segments.map(parseNoteItems)).filter((items) => items.length);
   filled.forEach((items, si) => {
     if (si) want.push({ cls: "approach-sep", text: "", done: true });
     const lastSeg = si === filled.length - 1;
@@ -245,7 +246,7 @@ function renderNoteLines(card: HTMLElement, segments: string[], done: boolean) {
       }
     } else if (cls === "approach-line") {
       // Only the changed line is rewritten; the element stays, so nothing re-animates.
-      if (node.dataset.text !== w.text) { node.dataset.text = w.text; node.innerHTML = linkText(w.text); }
+      if (node.dataset.text !== w.text) { node.dataset.text = w.text; node.innerHTML = renderInline(w.text); }
       node.classList.toggle("done", w.done);
     }
   });
@@ -261,6 +262,32 @@ function setCollapsed(card: HTMLElement, collapsed: boolean) {
   card.classList.toggle("collapsed", collapsed);
 }
 
+/** Notes of the segment that just ended, waiting for the step they lead to. */
+let stepNote: string | null = null;
+/** Notes shown on each work-log row, by call id (approval cards of the same call show them too). */
+const rowNotes = new Map<string, string>();
+
+/** The notes for a new step (once: the next step gets none unless new notes are written). */
+export function takeStepNote(): string | null {
+  const n = stepNote;
+  stepNote = null;
+  return n;
+}
+/** Notes for a card that belongs to a work-log row (Supabase/file approvals), else the waiting notes. */
+export function noteForCall(callId: string): string | null {
+  return rowNotes.get(callId) ?? takeStepNote();
+}
+/** Notes of the newest row that is still working (e.g. the ask_question step behind a question card). */
+export function activeStepNote(): string | null {
+  if (worklog) {
+    const rows = [...worklog.rows.entries()];
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i][1].classList.contains("active")) { const n = rowNotes.get(rows[i][0]); if (n) return n; break; }
+    }
+  }
+  return takeStepNote();
+}
+
 export function notesDelta(text: string) {
   if (!notes && !text.trim()) return; // never open a card for whitespace
   hideThinking();
@@ -271,6 +298,7 @@ export function notesDelta(text: string) {
   }
   if (notes.started == null) {
     // A new reasoning segment of the same turn: reuse the card and bring it to the bottom.
+    stepNote = null;
     notes.started = Date.now();
     notes.segments.push("");
     notes.card.classList.remove("done");
@@ -295,7 +323,9 @@ export function notesDone() {
   if (notes.raf != null) { cancelAnimationFrame(notes.raf); notes.raf = null; }
   notes.seconds += (Date.now() - notes.started) / 1000;
   notes.started = null;
-  if (!notes.segments[notes.segments.length - 1]?.trim()) notes.segments.pop();
+  // The notes of this segment belong to the next step (its small notes button).
+  stepNote = notes.segments[notes.segments.length - 1]?.trim() || null;
+  if (!stepNote) notes.segments.pop();
   const text = joinSegments(notes.segments);
   if (!text) { notes.card.remove(); notes = null; return; }
   const seconds = Math.max(1, Math.round(notes.seconds));
@@ -305,12 +335,15 @@ export function notesDone() {
   ($(".approach-state", notes.card) as HTMLElement).textContent = `Thought for ${seconds}s`;
   if (!notes.entry) { notes.entry = { kind: "thinking", text, seconds }; record(notes.entry); }
   else { notes.entry.text = text; notes.entry.seconds = seconds; schedulePersist(); }
+  // Still working (a tool call or the answer is on its way): keep the animation going.
+  bumpThinking("Working");
 }
 
 /** The turn is over: the next reasoning starts a new card. */
 export function notesEndTurn() {
   notesDone();
   notes = null;
+  stepNote = null;
 }
 
 /**
@@ -346,10 +379,11 @@ function worklogBox(title: string): HTMLElement {
   return box;
 }
 
-function workRow(label: string, detail: string, stateText: string, cls: string) {
+function workRow(label: string, detail: string, stateText: string, cls: string, note?: string | null) {
   const row = el("div", `workrow ${cls}`);
   // The state floats right, so it must come first to sit on the label's line.
-  row.innerHTML = `<span class="rowstate">${esc(stateText)}</span>${esc(label)}${detail ? `<span class="rowdetail">${esc(detail)}</span>` : ""}`;
+  row.innerHTML = `<span class="rowstate">${esc(stateText)}</span><span class="rowlabel">${esc(label)}</span>${detail ? `<span class="rowdetail">${esc(detail)}</span>` : ""}`;
+  attachStepNote($(".rowlabel", row) as HTMLElement, note, (panel) => row.appendChild(panel));
   return row;
 }
 
@@ -362,11 +396,23 @@ export function toolStart(callId: string, name: string, args: string) {
     append(box);
   }
   const d = describeTool(name, args);
-  const row = workRow(d.label, d.detail, "working", "active");
+  const note = takeStepNote();
+  const row = workRow(d.label, d.detail, "working", "active", note);
+  if (note) rowNotes.set(callId, note);
   $(".workbody", worklog.box).appendChild(row);
   worklog.rows.set(callId, row);
   worklog.count++;
   scrollDown();
+}
+
+/** A failed step says why, visibly (one line; the full text on hover). */
+function showRowError(row: HTMLElement, summary: string) {
+  const text = String(summary || "").replace(/\s+/g, " ").trim();
+  if (!text) return;
+  const line = el("span", "rowerror");
+  line.textContent = text.slice(0, 400);
+  const panel = row.querySelector(".step-note-panel");
+  if (panel) row.insertBefore(line, panel); else row.appendChild(line);
 }
 
 export function toolEnd(callId: string, name: string, ok: boolean, summary: string, args = "") {
@@ -375,10 +421,11 @@ export function toolEnd(callId: string, name: string, ok: boolean, summary: stri
     row.classList.remove("active");
     row.classList.add(ok ? "done" : "failed");
     ($(".rowstate", row) as HTMLElement).textContent = ok ? "done" : "failed";
-    if (!ok) row.title = summary;
+    if (!ok) { row.title = summary; showRowError(row, summary); }
     if (!ok && worklog) worklog.failed++;
   }
-  record({ kind: "tool", name, ok, summary: summary.slice(0, 300), args: args.slice(0, 600) });
+  const note = rowNotes.get(callId);
+  record({ kind: "tool", name, ok, summary: summary.slice(0, 300), args: args.slice(0, 600), ...(note ? { note: note.slice(0, 6000) } : {}) });
   bumpThinking("Working");
 }
 
@@ -393,7 +440,7 @@ export function closeWorklog(collapse = true) {
   if (collapse || count > 3) { box.classList.add("collapsed"); box.classList.remove("expanded"); }
 }
 
-export function addToolStatic(name: string, ok: boolean, args: string) {
+export function addToolStatic(name: string, ok: boolean, args: string, note?: string, summary?: string) {
   // Consecutive saved tool entries are shown in one collapsed work log.
   const last = conv().lastElementChild as HTMLElement | null;
   let box = last && last.classList.contains("worklog") && last.dataset.static === "1" ? last : null;
@@ -405,7 +452,9 @@ export function addToolStatic(name: string, ok: boolean, args: string) {
     append(box);
   }
   const d = describeTool(name, args);
-  $(".workbody", box).appendChild(workRow(d.label, d.detail, ok ? "done" : "failed", ok ? "done" : "failed"));
+  const row = workRow(d.label, d.detail, ok ? "done" : "failed", ok ? "done" : "failed", note);
+  if (!ok && summary) { row.title = summary; showRowError(row, summary); }
+  $(".workbody", box).appendChild(row);
   const n = $(".workbody", box).children.length;
   ($(".workstate", box) as HTMLElement).textContent = `${n} step${n === 1 ? "" : "s"}`;
 }
@@ -465,12 +514,15 @@ export function endTurn() {
   notesEndTurn();
   finishAssistant();
   closeWorklog(true);
+  hideThinking(); // notesEndTurn may have put the "Working" indicator back
 }
 
 export function clearConversation() {
   hideThinking();
   live = null;
   notes = null;
+  stepNote = null;
+  rowNotes.clear();
   worklog = null;
   conv().innerHTML = "";
 }

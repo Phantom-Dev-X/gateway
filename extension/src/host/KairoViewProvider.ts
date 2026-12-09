@@ -813,9 +813,10 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: "textSizes", textSizes: config.textSizes() });
         break;
       }
-      case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : msg.scope === "project" ? "project" : "once", typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 2000) : undefined); break;
+      case "approve": this.loop.approve(msg.callId, msg.approved, msg.scope === "session" ? "session" : msg.scope === "project" ? "project" : "once", typeof msg.feedback === "string" ? msg.feedback.trim().slice(0, 6000) : undefined); break;
       case "answer": this.loop.answer(msg.callId, String(msg.answer ?? "")); break;
       case "planDecision": this.loop.decidePlan(msg.callId, msg.approved, msg.feedback); break;
+      case "review": if (typeof msg.callId === "string") void this.loop.review(msg.callId); break;
       case "attachActiveFile": this.attachActiveFile(); break;
       case "attachDropped": await this.attachPath(msg.path); break;
       case "voice": await this.voice(msg.action); break;

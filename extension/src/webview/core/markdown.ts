@@ -59,3 +59,22 @@ export function renderMarkdown(src: string): string {
     return `<p>${esc(src)}</p>`;
   }
 }
+
+/**
+ * One line of Kairo's working notes (or a short label) → HTML: **bold**, *italic*, `code` and links
+ * like in answers, headings ("## Title") as bold text, list markers removed (each line is already a
+ * bullet), file references tappable. Raw HTML stays text.
+ */
+export function renderInline(src: string): string {
+  let text = String(src ?? "");
+  const heading = /^\s{0,3}#{1,6}\s+(.*)$/.exec(text);
+  if (heading) text = heading[1].replace(/\s+#+\s*$/, "");
+  text = text.replace(/^\s*[-*+]\s+(?=\S)/, "");
+  try {
+    const html = marked.parseInline(text, { async: false }) as string;
+    const out = linkFileRefs(html);
+    return heading ? `<strong>${out}</strong>` : out;
+  } catch {
+    return linkText(text);
+  }
+}

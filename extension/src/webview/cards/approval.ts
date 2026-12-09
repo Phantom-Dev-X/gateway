@@ -1,46 +1,101 @@
 import { $, el, esc } from "../core/dom";
 import { ICON } from "../core/icons";
 import { send } from "../core/vscode";
-import { append, bumpThinking } from "../chat/conversation";
+import { append, bumpThinking, noteForCall } from "../chat/conversation";
 import { describeTool } from "../chat/toolLabels";
+import { attachStepNote } from "../chat/stepNotes";
+import { addReview, closeAllReviews, closeReview } from "./review";
 import type { ApprovalKind, SupabaseApproval } from "../../shared/protocol";
 
 const open = new Map<string, HTMLElement>();
+/** Approved cards waiting for the result of running them. */
+const ran = new Map<string, HTMLElement>();
+
+/** A preview box with a small Copy button (copies exactly the text shown). */
+export function copyBox(text: string, cls = "args-preview"): string {
+  return `<div class="copy-wrap"><button type="button" class="mini-copy" data-copy>Copy</button><div class="${cls}" data-copy-src>${esc(text)}</div></div>`;
+}
 
 function card(title: string, icon: string, desc: string, detail?: string) {
   const c = el("div", "interaction-card approval");
-  c.innerHTML = `<div class="interaction-head">${icon}<span>${esc(title)}</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">${esc(desc)}</p>${detail ? `<div class="args-preview">${esc(detail)}</div>` : ""}<div class="approval-actions"></div></div>`;
+  c.innerHTML = `<div class="interaction-head">${icon}<span>${esc(title)}</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">${esc(desc)}</p>${detail ? copyBox(detail) : ""}<div class="approval-actions"></div></div>`;
   return c;
 }
 
-function wire(callId: string, c: HTMLElement, allowLabel: string, extra?: { label: string; scope: "project"; title: string }) {
+interface WireOpts { extra?: { label: string; scope: "project"; title: string }; review?: boolean; autoReview?: boolean }
+
+function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts = {}) {
   const actions = $(".approval-actions", c);
   const yes = el("button", "btn primary small", esc(allowLabel));
   const no = el("button", "btn danger small", "Deny");
-  const finish = (approved: boolean, scope?: "project") => {
+  const finish = (approved: boolean, scope?: "project", feedback?: string) => {
+    if (!open.has(callId)) return;
     open.delete(callId);
+    closeReview(callId);
     const st = $(".approval-state", c) as HTMLElement;
-    st.textContent = approved ? "APPROVED" : "DENIED";
-    st.style.color = approved ? "var(--green)" : "var(--red)";
-    actions.innerHTML = `<span class="answer-sent"${approved ? "" : ' style="color:#f3b3ba"'}>${approved ? "Approved." : "Denied — Kairo will continue without it."}</span>`;
-    send({ type: "approve", callId, approved, ...(scope ? { scope } : {}) });
-    bumpThinking("Continuing");
+    st.textContent = approved ? "APPROVED" : feedback ? "SENT BACK" : "DENIED";
+    st.style.color = approved ? "var(--green)" : feedback ? "var(--amber)" : "var(--red)";
+    actions.innerHTML = `<span class="answer-sent"${approved ? "" : feedback ? ' style="color:var(--amber)"' : ' style="color:#f3b3ba"'}>${approved ? "Approved." : feedback ? "Not run. Kairo got the reviewer's findings and will propose a fixed version." : "Denied — Kairo will continue without it."}</span>`;
+    if (approved) ran.set(callId, c);
+    send({ type: "approve", callId, approved, ...(scope ? { scope } : {}), ...(feedback ? { feedback } : {}) });
+    bumpThinking(feedback ? "Fixing" : "Continuing");
   };
   yes.addEventListener("click", () => finish(true));
   no.addEventListener("click", () => finish(false));
   actions.append(yes, no);
-  if (extra) {
-    const always = el("button", "btn small", esc(extra.label));
-    always.title = extra.title;
-    always.addEventListener("click", () => finish(true, extra.scope));
+  if (opts.extra) {
+    const always = el("button", "btn small", esc(opts.extra.label));
+    always.title = opts.extra.title;
+    always.addEventListener("click", () => finish(true, opts.extra!.scope));
     actions.append(always);
   }
+  if (opts.review) addReview(callId, c, (feedback) => finish(false, undefined, feedback), opts.autoReview);
+  attachStepNote($(".interaction-head", c) as HTMLElement, noteForCall(callId), (panel) => $(".interaction-body", c).prepend(panel));
   open.set(callId, c);
   append(c, true);
 }
 
+/** After an approved card ran: "Done" or what went wrong (e.g. the SQL failed, so nothing was saved). */
+export function approvalResult(callId: string, ok: boolean, text: string) {
+  const c = ran.get(callId);
+  if (!c) return;
+  ran.delete(callId);
+  const st = $(".approval-state", c) as HTMLElement;
+  st.textContent = ok ? "DONE" : "FAILED";
+  st.style.color = ok ? "var(--green)" : "var(--red)";
+  const line = el("div", `approval-result ${ok ? "ok" : "bad"}`);
+  const supa = c.classList.contains("supabase-approval");
+  line.textContent = ok ? "✓ Done." : `✗ It failed${supa ? ", so nothing from it was saved" : ""}: ${text}${supa ? " Kairo will look at the error and may try a fixed version (it asks you again)." : ""}`;
+  $(".approval-actions", c).after(line);
+}
+
+/** What a file edit will change, for the card (the first edit of the file; later edits of it don't ask again). */
+function editPreview(name: string, args: string): string {
+  let a: any = {};
+  try { a = JSON.parse(args || "{}"); } catch { return ""; }
+  const cap = (t: unknown) => { const s = String(t ?? ""); return s.length > 20000 ? `${s.slice(0, 20000)}\n… (${s.length - 20000} more characters)` : s; };
+  if (name === "write_file" && typeof a.content === "string") return `${a.path || ""}\n\nNew content:\n${cap(a.content)}`;
+  if (name === "edit_file") {
+    const where = a.start_line ? ` (lines ${a.start_line}${a.end_line ? `–${a.end_line}` : ""})` : "";
+    const parts = [`${a.path || ""}${where}`];
+    if (typeof a.target === "string" && a.target) parts.push(`Replace:\n${cap(a.target)}`);
+    if (typeof a.replacement === "string") parts.push(`With:\n${cap(a.replacement) || "(nothing: the text is removed)"}`);
+    return parts.join("\n\n");
+  }
+  return "";
+}
+
+function retryBanner(c: HTMLElement, retry: NonNullable<SupabaseApproval["retry"]>) {
+  const box = el("div", "approval-retry");
+  const lines = retry.changes.map((l) => `${l.op === "+" ? "+ " : "− "}${l.text}`).join("\n") + (retry.more ? `\n… ${retry.more} more changed line${retry.more === 1 ? "" : "s"}` : "");
+  box.innerHTML = `<div><b>Try ${retry.attempt}:</b> the ${retry.attempt === 2 ? "first" : "previous"} try failed with: <span class="retry-error"></span> Nothing from it was saved.</div>`
+    + (retry.changes.length ? `<details class="retry-changes"><summary>What changed since the failed try</summary>${copyBox(lines, "args-preview retry-diff")}</details>` : `<div class="retry-same">This try is the same as the failed one.</div>`);
+  ($(".retry-error", box) as HTMLElement).textContent = retry.error.replace(/[.\s]*$/, ".");
+  $(".interaction-desc", c).after(box);
+}
+
 /** Reads (when auto-approve reads is off), screenshot fetches and file edits. */
-export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string, path?: string, supabase?: SupabaseApproval) {
+export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string, path?: string, supabase?: SupabaseApproval, autoReview = false) {
   if (kind === "supabase" && supabase) {
     const c = card(supabase.title || "Supabase change", ICON.database, `Kairo wants to change your Supabase project “${supabase.project}”. Nothing runs until you allow it.`, supabase.detail || undefined);
     c.classList.add("supabase-approval");
@@ -54,7 +109,8 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
       ? "↺ Kairo backs this up first: you can undo it later in Settings → Supabase → Changes."
       : "Kairo can't undo this kind of change.";
     $(".interaction-desc", c).after(undo);
-    wire(callId, c, "Allow", supabase.risks.length ? undefined : { label: "Always allow for this project", scope: "project", title: "Changes to this project run without asking from now on (risky ones still ask while “Always confirm destructive actions” is on). Turn it off in Settings → Supabase." });
+    if (supabase.retry) retryBanner(c, supabase.retry);
+    wire(callId, c, "Allow", { extra: supabase.risks.length ? undefined : { label: "Always allow for this project", scope: "project", title: "Changes to this project run without asking from now on (risky ones still ask while “Always confirm destructive actions” is on). Turn it off in Settings → Supabase." }, review: true, autoReview });
     return;
   }
   if (kind === "file" || kind === "planFile") {
@@ -62,7 +118,7 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
     const desc = kind === "planFile"
       ? `This file is not in the approved plan. Kairo wants to ${verb} it too.`
       : `Kairo wants to ${verb} this file. Allowing it covers more edits to this file in this request.`;
-    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, path || describeTool(name, args).detail || undefined), "Allow");
+    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, editPreview(name, args) || path || describeTool(name, args).detail || undefined), "Allow", { review: true, autoReview });
     return;
   }
   const d = describeTool(name, args);
@@ -76,6 +132,8 @@ export function addImageApprovalCard(callId: string, filename: string, provider:
 }
 
 export function closeOpenApprovals() {
+  closeAllReviews();
+  ran.clear();
   for (const c of open.values()) {
     const st = $(".approval-state", c) as HTMLElement;
     st.textContent = "STOPPED";

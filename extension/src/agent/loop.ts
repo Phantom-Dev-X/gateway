@@ -24,6 +24,9 @@ import { compactOlderResults, currentRequestStart, findHiddenText } from "./comp
 import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseToolset, supabaseLoaderText, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
+import { diffLines } from "diff";
+import { isSensitive, parseReview, reviewerModel, reviewMessages, reviewSubject, ReviewSubject } from "./review";
+import { modelLabel } from "../shared/models";
 export { buildSystemPrompt } from "./prompts";
 import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraft, PlanProposal, Permissions, ApprovalKind, StagePlan, ToWebview, DEFAULT_PERMISSIONS, SupabaseApproval, SupabaseChange } from "../shared/protocol";
 
@@ -287,6 +290,60 @@ export class AgentLoop {
   /** Terminal commands the user allowed for the rest of this session ("Allow this session"). */
   private sessionAllowedCommands = new Set<string>();
   private pendingTerminalCommand: string | null = null;
+  /** Model group of the request in progress (the second opinion uses a different one). */
+  private turnModel: GatewayModel | undefined;
+  /** Pending cards that can get a second opinion: what they would do, and the notes for that step. */
+  private reviewInfo = new Map<string, { subject: ReviewSubject; notes: string; earlierFailure?: string }>();
+  private reviewsRunning = new Set<string>();
+  /** Cards that showed Allow / Deny (not terminal cards): after they run, the card shows the result. */
+  private approvalCards = new Set<string>();
+  /** The last Supabase change of this request that failed: the next card says it is a new try and what changed. */
+  private lastFailedChange: { attempt: number; detail: string; error: string } | null = null;
+
+  /**
+   * What the user wants, for the reviewer: the latest user messages and the answers to Kairo's
+   * questions in the request in progress.
+   */
+  private reviewGoal(): string {
+    const users: string[] = [];
+    const answers: string[] = [];
+    const questionOf = new Map<string, string>();
+    for (const m of this.history as any[]) {
+      if (m.role === "user" && typeof m.content === "string" && !m.content.startsWith("[Kairo")) { users.push(m.content); answers.length = 0; }
+      for (const tc of m.tool_calls || []) if (tc.function?.name === "ask_question") { try { questionOf.set(tc.id, String(JSON.parse(tc.function.arguments || "{}").question || "")); } catch { /* ignore */ } }
+      if (m.role === "tool" && questionOf.has(m.tool_call_id)) answers.push(`Kairo asked: ${questionOf.get(m.tool_call_id)!.slice(0, 600)}\nUser answered: ${String(m.content).slice(0, 600)}`);
+    }
+    return [...users.slice(-2).map((u) => u.slice(-3000)), ...answers.slice(-3)].join("\n\n");
+  }
+
+  /** Remember what a card would do so it can get a second opinion; true when it should get one automatically. */
+  private prepareReview(callId: string, name: string, rawArgs: string, supabase?: SupabaseApproval, risks: string[] = []): boolean {
+    const subject = reviewSubject(name, rawArgs, supabase);
+    const notes = (this.lastRunLog?.notes || "").slice(-3000);
+    this.reviewInfo.set(callId, { subject, notes, ...(supabase?.retry ? { earlierFailure: supabase.retry.error } : {}) });
+    return this.getPermissions().autoReview !== false && isSensitive(subject, [...risks, ...(supabase?.risks || [])]);
+  }
+
+  /** "Second opinion": another model reviews a pending change; the verdict appears on its card. */
+  async review(callId: string): Promise<void> {
+    const info = this.reviewInfo.get(callId);
+    if (!info) { this.post({ type: "reviewResult", callId, status: "error", error: "This step is no longer waiting, so there is nothing to review." }); return; }
+    if (this.reviewsRunning.has(callId)) return;
+    if (typeof this.gateway.complete !== "function") { this.post({ type: "reviewResult", callId, status: "error", error: "The gateway connection does not support reviews." }); return; }
+    this.reviewsRunning.add(callId);
+    const group = reviewerModel(this.turnModel);
+    this.post({ type: "reviewResult", callId, status: "running", model: modelLabel(group) });
+    try {
+      const r = await this.gateway.complete(group, reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure }), { signal: AbortSignal.timeout(180_000), maxTokens: 4000 });
+      const parsed = parseReview(r.text);
+      this.post({ type: "reviewResult", callId, status: "done", model: r.model ? `${modelLabel(group)} · ${r.model}` : modelLabel(group), ...parsed });
+    } catch (err: any) {
+      const text = String(err?.message || err);
+      this.post({ type: "reviewResult", callId, status: "error", model: modelLabel(group), error: /timeout|aborted/i.test(text) ? "The reviewer took too long (3 minutes). Try again." : text.slice(0, 400) });
+    } finally {
+      this.reviewsRunning.delete(callId);
+    }
+  }
 
   private async showPageImages(callId: string, args: string, output: string, signal?: AbortSignal) {
     const refs = pageImageRefs(output);
@@ -678,6 +735,7 @@ export class AgentLoop {
       this.approvalFeedback = !approved && feedback ? feedback : undefined;
       // "Allow this session" on a terminal card: the same (non-risky) command runs without asking again.
       if (approved && scope === "session" && this.pendingTerminalCommand) this.sessionAllowedCommands.add(this.pendingTerminalCommand);
+      this.reviewInfo.delete(callId);
       this.pendingApproval.resolve(approved);
       this.pendingApproval = null;
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "working", detail: approved ? "Approval received; continuing." : "Request rejected; checking outcome." });
@@ -694,6 +752,9 @@ export class AgentLoop {
     if (this.busy && !opts?.internal) return { output: "", error: "Agent is busy", failed: true, touched: [], reads: 0 };
     const turnId = opts?.turnId || randomUUID();
     this.busy = true;
+    this.turnModel = model;
+    if (!opts?.internal) { this.reviewInfo.clear(); this.approvalCards.clear(); }
+    this.lastFailedChange = null;
     this.abort = this.planAbort || new AbortController();
     const signal = this.abort.signal;
     this.post({ type: "busy", busy: true });
@@ -773,8 +834,11 @@ export class AgentLoop {
       if (planFirst && acceptedPlanFiles!.some(p => samePath(p, target))) return null;
       if ([...allowedFiles].some(p => samePath(p, target))) return null;
       const rel = (() => { try { return toWorkspaceRelative(target); } catch { return target; } })();
+      this.approvalFeedback = undefined;
       const approved = await this.waitApproval(callId, name, rawArgs, undefined, planFirst ? "planFile" : "file", rel);
+      const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
       if (signal.aborted) return "The user stopped the agent before deciding on this file.";
+      if (!approved && feedback) return `Not applied: the user sent this edit of ${rel} back:\n${feedback}\nFix the edit accordingly and make it again (the user approves the corrected version).`;
       if (!approved) return planFirst
         ? `The user did not allow editing ${rel} (it is not in the approved plan). Continue the plan without changing it; if the task cannot be finished without it, say why in your reply.`
         : `The user did not allow editing ${rel}. Continue without changing it; if the task cannot be finished without it, say why in your reply.`;
@@ -1313,6 +1377,13 @@ export class AgentLoop {
             ok: toolOk,
             summary: toolOutput.slice(0, 300),
           });
+          // An approved card shows what happened (e.g. the SQL failed, so nothing was saved).
+          if (this.approvalCards.has(tc.id) && !userRejected) {
+            this.approvalCards.delete(tc.id);
+            // For the user: without the tool name and the hints meant for the model.
+            const first = toolOutput.replace(/\s+/g, " ").trim().replace(/^[a-z_]+ failed: /, "").replace(/ \(Supabase runs the SQL as one transaction[^)]*\)/, "");
+            this.post({ type: "approvalResult", callId: tc.id, ok: toolOk, text: toolOk ? first.slice(0, 200) || "Done." : first.slice(0, 600) });
+          }
           // Show the page screenshots fetch_url took (stored in the gateway) under the work log.
           if (toolOk && tc.name === "fetch_url") await this.showPageImages(tc.id, tc.arguments, toolOutput, signal);
 
@@ -1479,8 +1550,14 @@ export class AgentLoop {
       const risks = Array.isArray(plan.risks) ? plan.risks.map(String) : [];
       const mustAsk = !choice.autoAllow || (risks.length > 0 && this.getPermissions().confirmDestructive);
       if (mustAsk) {
-        const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail: String(plan.detail || ""), risks, project: choice.project.name, undoable: plan.undoable === true });
+        const detail = String(plan.detail || "");
+        const failed = this.lastFailedChange;
+        const retry = failed ? { attempt: failed.attempt + 1, error: failed.error, ...changedLines(failed.detail, detail) } : undefined;
+        this.approvalFeedback = undefined;
+        const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail, risks, project: choice.project.name, undoable: plan.undoable === true, ...(retry ? { retry } : {}) });
+        const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
         if (signal.aborted) return { ok: false, rejected: true, output: "The user stopped the agent before deciding on this Supabase change. Nothing was changed." };
+        if (!approved && feedback) return { ok: false, rejected: true, output: `Not run, nothing was changed. The user sent this change back:\n${feedback}\nFix the change accordingly and call ${name} again with the corrected version (the user approves it again).` };
         if (!approved) return { ok: false, rejected: true, output: "The user did not allow this Supabase change. Nothing was changed. Ask what they would like instead, or continue without it." };
       }
     }
@@ -1492,10 +1569,13 @@ export class AgentLoop {
         try { const note = await this.saveSupabaseChange(r.change); if (note) output += `\n${note}`; }
         catch (err: any) { output += `\n(Kairo could not save the backup file, so this change can't be undone from Kairo: ${err?.message || err})`; }
       }
+      if (plan.change) this.lastFailedChange = null;
       return { ok: true, output };
     } catch (err: any) {
       const sql = ["supabase_execute", "supabase_migration", "supabase_policy", "supabase_extension"].includes(name);
-      return { ok: false, output: `${name} failed: ${err?.message || err}${sql ? " (Supabase runs the SQL as one transaction, so nothing from it was saved unless it ran its own COMMIT; fix the SQL and try again)" : ""}` };
+      const message = String(err?.message || err);
+      if (plan.change) this.lastFailedChange = { attempt: (this.lastFailedChange?.attempt ?? 0) + 1, detail: String(plan.detail || ""), error: message.slice(0, 500) };
+      return { ok: false, output: `${name} failed: ${message}${sql ? " (Supabase runs the SQL as one transaction, so nothing from it was saved unless it ran its own COMMIT; fix the SQL and try again)" : ""}` };
     }
   }
 
@@ -1504,7 +1584,13 @@ export class AgentLoop {
       this.pendingApproval = { callId, resolve };
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
       // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
-      if (name !== "run_command") this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}), ...(supabase ? { supabase } : {}) });
+      if (name !== "run_command") {
+        const reviewable = kind === "supabase" || kind === "file" || kind === "planFile";
+        const auto = reviewable && this.prepareReview(callId, name, args, supabase);
+        this.approvalCards.add(callId);
+        this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}), ...(supabase ? { supabase } : {}), ...(auto ? { review: "auto" as const } : {}) });
+        if (auto) void this.review(callId);
+      }
     });
   }
 
@@ -1526,7 +1612,9 @@ export class AgentLoop {
     const sessionOk = gate.action === "ask" && !gate.risk && this.sessionAllowedCommands.has(command);
     const ask = gate.action === "ask" && !sessionOk;
     const cwd = (() => { try { return toWorkspaceRelative(resolveWorkspacePath(".")) || "."; } catch { return "."; } })();
-    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined });
+    const autoReview = ask && this.prepareReview(callId, "run_command", rawArgs, undefined, gate.action === "ask" && gate.risk ? [gate.risk] : []);
+    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined, ...(autoReview ? { review: "auto" as const } : {}) });
+    if (autoReview) void this.review(callId);
     if (ask) {
       this.pendingTerminalCommand = command;
       this.approvalFeedback = undefined;
@@ -1566,6 +1654,21 @@ export class AgentLoop {
       this.post({ type: "questionRequest", callId, question, options });
     });
   }
+}
+
+/** Lines removed/added between two versions of a change (for "what changed since the failed try"). */
+export function changedLines(before: string, after: string, max = 40): { changes: { op: "+" | "-"; text: string }[]; more?: number } {
+  const changes: { op: "+" | "-"; text: string }[] = [];
+  let total = 0;
+  for (const part of diffLines(before || "", after || "")) {
+    if (!part.added && !part.removed) continue;
+    for (const line of part.value.replace(/\n$/, "").split("\n")) {
+      if (!line.trim()) continue;
+      total++;
+      if (changes.length < max) changes.push({ op: part.added ? "+" : "-", text: line.slice(0, 300) });
+    }
+  }
+  return total > changes.length ? { changes, more: total - changes.length } : { changes };
 }
 
 function safeRules(): string {

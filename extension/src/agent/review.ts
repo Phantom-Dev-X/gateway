@@ -1,0 +1,121 @@
+/**
+ * Second opinion: before the user approves a change (SQL, a terminal command, a file edit), another
+ * model reviews it against what the user asked for and lists real problems and missed edge cases.
+ * Sensitive changes (security, money, auth, deletes, risky commands) are reviewed automatically
+ * when the "Second opinion" setting is on; any card can ask for one with a button.
+ */
+import type { GatewayModel } from "../shared/models";
+import type { ReviewIssue, ReviewVerdict } from "../shared/protocol";
+
+export interface ReviewSubject {
+  kind: "sql" | "command" | "file" | "other";
+  /** One line for the card, e.g. "Create seller_bank_accounts table" or "src/app.ts". */
+  title: string;
+  /** What exactly will happen: the SQL, the command, the edit (old → new) or the arguments. */
+  body: string;
+  tool: string;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n… (${s.length - n} more characters)` : s);
+
+/** What a pending action is, in a form a reviewer can judge. */
+export function reviewSubject(name: string, rawArgs: string, supabase?: { title?: string; detail?: string }): ReviewSubject {
+  let args: any = {};
+  try { args = JSON.parse(rawArgs || "{}") || {}; } catch { /* shown raw below */ }
+  if (supabase) return { kind: "sql", tool: name, title: String(supabase.title || name), body: String(supabase.detail || rawArgs || "") };
+  if (name === "run_command") return { kind: "command", tool: name, title: "Terminal command", body: String(args.command ?? rawArgs ?? "") };
+  if (name === "edit_file") {
+    return { kind: "file", tool: name, title: String(args.path || "file"), body: `Edit ${args.path}\n--- current text (replaced)\n${String(args.target ?? "")}\n+++ new text\n${String(args.replacement ?? "")}` };
+  }
+  if (name === "write_file") return { kind: "file", tool: name, title: String(args.path || "file"), body: `Create or overwrite ${args.path} with:\n${String(args.content ?? "")}` };
+  return { kind: "other", tool: name, title: name, body: rawArgs || "" };
+}
+
+const SQL_SENSITIVE = /\bsecurity\s+definer\b|\bgrant\b|\brevoke\b|\b(create|alter|drop)\s+policy\b|\brow\s+level\s+security\b|\bauth\.|\bdrop\s+(table|schema|column|function|view|type)\b|\btruncate\b|\bdelete\s+from\b|\bcreate\s+(or\s+replace\s+)?function\b|\bcreate\s+trigger\b|\balter\s+table\b/i;
+const MONEY_OR_PRIVATE = /\b(bank|account_number|iban|bvn|nin|payment|payout|wallet|balance|withdraw|deposit|card_number|cvv|salary|refund|invoice|billing|checkout|subscription|password|secret|api[_-]?key|private[_-]?key|token|otp|ssn)\w*/i;
+const SENSITIVE_PATH = /(^|[\\/._-])(auth|login|session|payment|payments|billing|checkout|wallet|bank|payout|security|middleware|permission|rls|policy|policies|migrations?)([\\/._-]|$)|(^|[\\/])\.env(\.|$)|supabase[\\/]/i;
+const RISKY_COMMAND = /\b(deploy|publish|migrate|drop|truncate)\b|\bdb\s+(push|reset)\b|\brm\s+-\w*r|\bgit\s+(push|reset|clean|filter-branch)\b|(^|\s)(--force|-f)(\s|$)|\bchmod\s+-R\b|\bdd\s+if=/i;
+
+/** True when a change should get a second opinion without being asked (setting "Second opinion" on). */
+export function isSensitive(subject: ReviewSubject, risks: string[] = []): boolean {
+  if (risks.length) return true;
+  if (subject.kind === "sql") return SQL_SENSITIVE.test(subject.body) || MONEY_OR_PRIVATE.test(subject.body);
+  if (subject.kind === "command") return RISKY_COMMAND.test(subject.body);
+  if (subject.kind === "file") return SENSITIVE_PATH.test(subject.title) || /\bsecurity\s+definer\b|\bservice_role\b/i.test(subject.body) || (MONEY_OR_PRIVATE.test(subject.title) && subject.body.length > 0);
+  return false;
+}
+
+/** The reviewer is a different, strong group: OPUS (Optus), or SONNET when OPUS is doing the work. */
+export function reviewerModel(current: GatewayModel | undefined): GatewayModel {
+  return current === "OPUS" ? "SONNET" : "OPUS";
+}
+
+const CHECKS: Record<ReviewSubject["kind"], string> = {
+  sql: [
+    "- Postgres/Supabase correctness: valid syntax (e.g. UPDATE has no ORDER BY/LIMIT), objects that may already exist, order of statements, transactions.",
+    "- SECURITY DEFINER functions bypass RLS: they must check the caller (auth.uid()) themselves or be SECURITY INVOKER; they must SET search_path = ''. A function that trusts a caller-supplied user/owner id is a hole.",
+    "- New functions are executable by PUBLIC (and so the anon key) by default: REVOKE EXECUTE ... FROM PUBLIC, anon when only signed-in users or the server may call them.",
+    "- Every new table has RLS enabled with policies for each operation it needs, and the policies compare auth.uid() with the column that really holds the user's id (check the referenced table).",
+    "- Columns users must never set themselves (verified flags, roles, balances, prices, status) are protected (trigger, column privileges or server-only functions).",
+    "- UNIQUE constraints with nullable columns allow duplicates (NULLs are distinct) and break ON CONFLICT: use NOT NULL or NULLS NOT DISTINCT.",
+    "- Defaults, NOT NULL and CHECK constraints for required/limited values; foreign keys and ON DELETE behaviour; indexes for lookups.",
+    "- Triggers: recursion, ordering, and behaviour on INSERT vs UPDATE; race conditions (e.g. two primary rows at once).",
+    "- Everything the plan or the user asked for is actually implemented (e.g. 'first account becomes primary'); nothing destructive or irreversible without need.",
+  ].join("\n"),
+  command: "- Is it the right command for the goal, in the right folder? Could it delete or overwrite data, change git history, publish/deploy, install something unexpected or hang waiting for input? Is there a safer equivalent?",
+  file: [
+    "- Bugs: wrong logic, off-by-one, null/undefined, unhandled errors and promise rejections, wrong types, broken imports.",
+    "- Edge cases: empty/missing input, duplicates, concurrency, loading/error states in UI, very large input.",
+    "- Security: secrets in code, missing auth checks, injection, trusting client input, leaking private data.",
+    "- Does the edit fit the rest of the file and its callers (names, signatures), and does it do everything the user asked?",
+  ].join("\n"),
+  other: "- Is this action correct, safe and needed for the goal?",
+};
+
+/** Messages for the reviewer model. */
+export function reviewMessages(subject: ReviewSubject, ctx: { goal: string; notes?: string; earlierFailure?: string }) {
+  const system = [
+    "You are a meticulous senior engineer giving a SECOND OPINION on one change another AI assistant is about to make. The user will read your verdict before approving it.",
+    "Judge whether the change achieves the user's goal correctly and safely, and look hard for missed edge cases. Check in particular:",
+    CHECKS[subject.kind],
+    "Report only real problems that matter, each with a concrete fix (exact SQL/code where possible). No style nitpicks, no praise, no restating the change.",
+    "Reply with ONLY this JSON, nothing else: {\"verdict\":\"ok\"|\"issues\",\"summary\":\"one plain sentence a non-expert understands\",\"issues\":[{\"severity\":\"high\"|\"medium\"|\"low\",\"problem\":\"plain words\",\"fix\":\"what to change\"}]}",
+    "Use \"ok\" with an empty issues list when you find nothing that needs changing.",
+  ].join("\n");
+  const user = [
+    `What the user asked for:\n${clip(ctx.goal.trim() || "(not given)", 4000)}`,
+    ctx.notes?.trim() ? `The assistant's notes for this step:\n${clip(ctx.notes.trim(), 3000)}` : "",
+    ctx.earlierFailure ? `The previous attempt failed with: ${clip(ctx.earlierFailure, 800)}` : "",
+    `The change (${subject.kind === "sql" ? "SQL for the Supabase project" : subject.kind === "command" ? "terminal command" : subject.kind === "file" ? "file change" : subject.tool}): ${subject.title}\n${clip(subject.body, 24000)}`,
+  ].filter(Boolean).join("\n\n");
+  return [{ role: "system", content: system }, { role: "user", content: user }];
+}
+
+/** The reviewer's JSON answer (tolerates code fences and text around it). */
+export function parseReview(text: string): { verdict: ReviewVerdict; summary: string; issues: ReviewIssue[] } {
+  const raw = String(text || "").trim();
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      const j = JSON.parse(raw.slice(start, end + 1));
+      const issues: ReviewIssue[] = (Array.isArray(j.issues) ? j.issues : [])
+        .map((i: any) => ({
+          severity: (["high", "medium", "low"].includes(String(i?.severity).toLowerCase()) ? String(i.severity).toLowerCase() : "medium") as ReviewIssue["severity"],
+          problem: String(i?.problem ?? i?.issue ?? "").trim(),
+          fix: String(i?.fix ?? i?.suggestion ?? "").trim(),
+        }))
+        .filter((i: ReviewIssue) => i.problem)
+        .slice(0, 12);
+      const verdict: ReviewVerdict = issues.length ? "issues" : j.verdict === "issues" ? "issues" : "ok";
+      return { verdict, summary: String(j.summary ?? "").trim().slice(0, 600) || (issues.length ? `${issues.length} problem${issues.length === 1 ? "" : "s"} found.` : "No problems found."), issues };
+    } catch { /* fall through */ }
+  }
+  return { verdict: "unclear", summary: raw ? clip(raw, 1500) : "The reviewer gave no answer.", issues: [] };
+}
+
+/** What the assistant is told when the user sends the reviewer's findings back. */
+export function reviewFeedback(issues: ReviewIssue[], summary = ""): string {
+  const list = issues.map((i, n) => `${n + 1}. [${i.severity}] ${i.problem}${i.fix ? ` Fix: ${i.fix}` : ""}`).join("\n");
+  return `A second reviewer checked this change and found problems. Fix ALL of them, re-check the whole change for other edge cases, then propose it again:\n${list || summary}`;
+}

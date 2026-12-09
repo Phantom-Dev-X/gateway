@@ -422,3 +422,69 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
 .sb-undo-warn{color:#f5b84b;margin-top:5px}
 .sb-undo-note{color:#8b93a7;margin-top:5px}
 .supabase-approval .args-preview{white-space:pre-wrap;max-height:220px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+
+/* ---- 0.16.27: copy buttons, step notes, second opinion, retries, questions ---- */
+.copy-wrap { position: relative; }
+.mini-copy { position: absolute; top: 4px; right: 5px; z-index: 1; border: 1px solid var(--line2); border-radius: 5px; padding: 1px 6px; background: rgba(13,18,28,.92); color: #8f9cb2; font-size: 6.5px; cursor: pointer; opacity: .75; }
+.mini-copy:hover, .mini-copy:focus-visible { opacity: 1; color: #dce4f1; }
+.mini-copy.inline { position: static; padding: 0 5px; margin-right: 6px; }
+.terminal-output-tools { display: inline-flex; align-items: center; }
+.terminal-command.copy-wrap { padding-right: 44px; }
+.copy-wrap .args-preview { padding-right: 40px; }
+.approach-live { display: inline-flex; height: 8px; }
+.approach-live i { width: 3px; height: 3px; }
+.approach-card.done .approach-live { display: none; }
+.approach-line code, .step-note-line code, .question-text code, .review-box code, .choice-text code { font: 8px ui-monospace, SFMono-Regular, Consolas, monospace; padding: 0 3px; border-radius: 3px; background: rgba(152,136,255,.1); color: #d6ceff; }
+.approach-line strong { color: #e6ebf5; }
+/* the small notes button on a step: faint until hovered */
+.step-note-btn { display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; margin: 0 0 0 4px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: #66748b; opacity: .45; cursor: pointer; vertical-align: -2px; }
+.step-note-btn svg { width: 10px !important; height: 10px !important; color: currentColor !important; }
+.step-note-btn:hover, .step-note-btn:focus-visible, .step-note-btn.open { opacity: 1; color: #b9adff; background: rgba(152,136,255,.1); }
+.interaction-head .step-note-btn { margin-left: 2px; }
+.step-note-panel { margin: 4px 0 6px; padding: 5px 8px; border-left: 2px solid rgba(152,136,255,.35); border-radius: 0 6px 6px 0; background: rgba(152,136,255,.05); color: #aeb9cc; font-size: 7.5px; line-height: 1.5; font-weight: 400; white-space: normal; }
+.step-note-panel[hidden] { display: none; }
+.step-note-head { font-size: 6.5px; letter-spacing: .08em; text-transform: uppercase; color: #7f8ca2; margin-bottom: 3px; }
+.step-note-line { margin: 1px 0; }
+.step-note-line:before { content: "· "; color: #6c7a90; }
+.workrow .step-note-panel { margin-top: 4px; }
+/* second opinion */
+.review-btn { border-color: rgba(117,214,232,.3); color: #a6ecf7; }
+.review-box { margin: 7px 0; padding: 6px 8px; border: 1px solid var(--line2); border-radius: 7px; background: #0b1019; font-size: 8px; line-height: 1.5; color: #c3cad8; }
+.review-box[hidden] { display: none; }
+.review-box.ok { border-color: rgba(109,217,165,.35); }
+.review-box.issues { border-color: rgba(238,135,145,.45); }
+.review-box.unclear, .review-box.error { border-color: rgba(240,191,115,.4); }
+.review-head { display: flex; align-items: center; gap: 6px; font-weight: 800; color: #dce4f1; }
+.review-box.ok .review-head { color: var(--green); }
+.review-box.issues .review-head { color: #f3b3ba; }
+.review-box.unclear .review-head, .review-box.error .review-head { color: var(--amber); }
+.review-model { margin-left: auto; font-weight: 400; font-size: 6.5px; color: #7f8ca2; }
+.review-summary { margin-top: 3px; }
+.review-issues { margin: 4px 0 0; padding-left: 15px; }
+.review-issues li { margin: 3px 0; }
+.review-sev { font-size: 6.5px; font-weight: 800; padding: 0 4px; border-radius: 4px; background: #1b2233; color: #a99dff; }
+.review-issues .sev-high .review-sev { color: #f3b3ba; background: rgba(238,135,145,.13); }
+.review-issues .sev-medium .review-sev { color: var(--amber); background: rgba(240,191,115,.1); }
+.review-fix { color: #9fd9b9; margin-top: 1px; }
+.review-send { margin-top: 6px; }
+/* a second try after a failed change, and the result of an approved change */
+.approval-retry { margin: 0 0 6px; padding: 5px 8px; border-left: 2px solid var(--amber); border-radius: 0 6px 6px 0; background: rgba(240,191,115,.07); color: #f0d6a8; font-size: 8px; line-height: 1.55; }
+.approval-retry .retry-error { color: #f3b3ba; overflow-wrap: anywhere; }
+.retry-changes summary { cursor: pointer; color: #c9b58f; margin-top: 3px; font-size: 7.5px; }
+.retry-same { color: #c9b58f; margin-top: 3px; font-size: 7.5px; }
+.approval-result { margin-top: 6px; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }
+.approval-result.ok { color: var(--green); }
+.approval-result.bad { color: #f3b3ba; }
+/* questions: formatted text, long context capped, the question itself highlighted */
+.question-text { color: #d6deeb; font-size: 8px; line-height: 1.6; overflow-wrap: anywhere; }
+.question-text p { margin: 0 0 5px; }
+.question-text p:last-child { margin-bottom: 0; }
+.question-text h1, .question-text h2, .question-text h3, .question-text h4 { margin: 6px 0 3px; font-size: 8.5px; color: #eef1f8; }
+.question-text ul, .question-text ol { margin: 0 0 5px; padding-left: 15px; }
+.question-text .code-block code { font-size: 7.5px; }
+.question-context { max-height: 150px; overflow: auto; padding-right: 3px; color: #b8c3d5; }
+.question-context.full { max-height: none; }
+.question-more { border: 0; background: transparent; color: var(--cyan); font-size: 7px; padding: 2px 0; cursor: pointer; }
+.question-ask.split { margin-top: 5px; padding: 6px 8px; border-left: 2px solid var(--purple); border-radius: 0 6px 6px 0; background: rgba(152,136,255,.08); color: #eef1f8; font-weight: 600; }
+.choice-text p { margin: 0; }
+.workrow .rowerror { display: block; color: #e79aa2; font-size: 7px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -75,6 +75,8 @@ export interface Permissions {
   confirmDestructive: boolean;
   /** Build mode: the project's checks (build, type check, lint, tests) run without a card. On by default. */
   autoChecks?: boolean;
+  /** Sensitive changes (security, money, auth, deletes, risky commands) get a second opinion from another model automatically. On by default. */
+  autoReview?: boolean;
 }
 
 export type PermissionKey = keyof Permissions;
@@ -89,7 +91,7 @@ export function clampTextSize(v: unknown, fallback = 100): number {
   return Number.isFinite(n) ? Math.min(TEXT_SIZE_MAX, Math.max(TEXT_SIZE_MIN, n)) : fallback;
 }
 
-export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, planFirst: false, autoChecks: true };
+export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, planFirst: false, autoChecks: true, autoReview: true };
 
 /* ------------------------------------------------------------------ */
 /* Plans                                                               */
@@ -142,11 +144,12 @@ export type UiHistEntry =
   | { kind: "thinking"; text: string; seconds?: number }
   | { kind: "error"; text: string; resumable?: boolean; stopped?: boolean }
   | { kind: "note"; text: string }
-  | { kind: "tool"; name: string; ok: boolean; summary: string; args: string }
+  /** note: Kairo's working notes written just before this step (the small notes button). */
+  | { kind: "tool"; name: string; ok: boolean; summary: string; args: string; note?: string }
   /** Page screenshots from fetch_url; only the image IDs are saved (the gateway keeps the files). */
   | { kind: "images"; title: string; ids: string[]; captions: string[] }
-  | { kind: "question"; question: string; options?: string[]; answer?: string }
-  | { kind: "terminal"; command: string; output: string; exitCode?: number | null; status: TerminalStatus; reason?: string; feedback?: string }
+  | { kind: "question"; question: string; options?: string[]; answer?: string; note?: string }
+  | { kind: "terminal"; command: string; output: string; exitCode?: number | null; status: TerminalStatus; reason?: string; feedback?: string; note?: string }
   | { kind: "plan"; summary: string; steps: string[]; files: string[]; verification?: string; status: PlanCardStatus; feedback?: string }
   | { kind: "draft"; draft: PlanDraft; finalized?: boolean };
 
@@ -221,7 +224,17 @@ export interface LastUsage { prompt: number; completion: number; total: number; 
 export type ApprovalKind = "read" | "edit" | "fetch" | "file" | "planFile" | "supabase";
 
 /** What a Supabase change will do, shown on its approval card. */
-export interface SupabaseApproval { title: string; detail: string; risks: string[]; project: string; /** Kairo backs it up first, so it can be undone. */ undoable?: boolean }
+export interface SupabaseApproval {
+  title: string; detail: string; risks: string[]; project: string;
+  /** Kairo backs it up first, so it can be undone. */
+  undoable?: boolean;
+  /** Set when an earlier try of a change failed in this request: which try this is, why the last one failed, what changed. */
+  retry?: { attempt: number; error: string; changes: { op: "+" | "-"; text: string }[]; more?: number };
+}
+
+/** Second opinion from another model on a pending change. */
+export type ReviewVerdict = "ok" | "issues" | "unclear";
+export interface ReviewIssue { severity: "high" | "medium" | "low"; problem: string; fix: string }
 
 /** A change's signed backup from the gateway, saved in the workspace (.kairo/db-backups). */
 export interface SupabaseChange { record: any; sig: string; lines?: string[] }
@@ -292,11 +305,16 @@ export type ToWebview =
   | { type: "thinkingDone" }
   | { type: "toolStart"; callId: string; name: string; args: string }
   | { type: "toolEnd"; callId: string; name: string; ok: boolean; summary: string }
-  | { type: "approvalRequest"; callId: string; kind: ApprovalKind; name: string; args: string; diff?: string; path?: string; supabase?: SupabaseApproval }
+  /** review "auto": a second opinion was started for this card (sensitive change). */
+  | { type: "approvalRequest"; callId: string; kind: ApprovalKind; name: string; args: string; diff?: string; path?: string; supabase?: SupabaseApproval; review?: "auto" }
+  /** What happened after an approved card ran (e.g. the SQL failed, so nothing was saved). */
+  | { type: "approvalResult"; callId: string; ok: boolean; text: string }
+  /** Second opinion on a card: running, then the verdict (or an error). */
+  | { type: "reviewResult"; callId: string; status: "running" | "done" | "error"; model?: string; verdict?: ReviewVerdict; summary?: string; issues?: ReviewIssue[]; error?: string }
   | { type: "imageApprovalRequest"; callId: string; filename: string; provider: string; reason: string; question: string }
   | { type: "questionRequest"; callId: string; question: string; options?: string[] }
   /** Terminal card: status "pending" waits for Run once / Reject; "auto" runs straight away. */
-  | { type: "terminalRequest"; callId: string; command: string; cwd: string; status: "pending" | "auto"; reason?: string }
+  | { type: "terminalRequest"; callId: string; command: string; cwd: string; status: "pending" | "auto"; reason?: string; review?: "auto" }
   | { type: "terminalOutput"; callId: string; chunk: string }
   | { type: "terminalEnd"; callId: string; exitCode: number | null; ok: boolean }
   | { type: "planProposal"; callId: string; summary: string; steps: string[]; files: string[]; verification?: string; kind: "read" | "edit"; status: "read" | "auto" | "pending" }
@@ -343,6 +361,8 @@ export type FromWebview =
   | { type: "setTextSize"; key: keyof TextSizes; value: number }
   | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session" | "project"; feedback?: string }
   | { type: "answer"; callId: string; answer: string }
+  /** "Second opinion" on an approval or terminal card. */
+  | { type: "review"; callId: string }
   | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }
   | { type: "attachActiveFile" }
   | { type: "attachDropped"; path: string }

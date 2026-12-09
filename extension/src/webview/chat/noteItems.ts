@@ -44,3 +44,19 @@ function trimCode(lines: string[]): string {
 
 /** Code longer than this is shown folded to this many lines, with "Show all N lines". */
 export const NOTE_CODE_PREVIEW_LINES = 6;
+
+/**
+ * Drop a line that repeats an earlier line of the same notes word for word (models sometimes restate
+ * "Now let me check …" after a step). Code blocks are always kept.
+ */
+export function dedupeNoteItems(segments: NoteItem[][]): NoteItem[][] {
+  const seen = new Set<string>();
+  return segments.map((items) => items.filter((it) => {
+    if (it.kind !== "line") return true;
+    const key = it.text.toLowerCase().replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+    if (key.length < 12) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }));
+}

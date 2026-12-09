@@ -20,7 +20,8 @@ import { onMapProgress, onMapState, openWorkspaceMap } from "./chat/workspaceMap
 import { replay } from "./chat/replay";
 import { addQuestionCard, closeOpenQuestions } from "./cards/question";
 import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals } from "./cards/terminal";
-import { addApprovalCard, addImageApprovalCard, closeOpenApprovals } from "./cards/approval";
+import { addApprovalCard, addImageApprovalCard, approvalResult, closeOpenApprovals } from "./cards/approval";
+import { reviewResult } from "./cards/review";
 import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions, renderTextSizes, renderSupabase } from "./views/settings";
@@ -94,8 +95,10 @@ function init() {
     if (ref?.dataset.file) { send({ type: "openFile", path: ref.dataset.file, line: ref.dataset.line ? Number(ref.dataset.line) : undefined, endLine: ref.dataset.end ? Number(ref.dataset.end) : undefined }); return; }
     const copy = t.closest<HTMLElement>("[data-copy]");
     if (copy) {
-      const code = copy.closest(".code-block")?.querySelector("code")?.textContent || "";
-      void navigator.clipboard.writeText(code).then(() => { copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200); });
+      const box = copy.closest(".code-block, .copy-wrap");
+      const code = (box?.querySelector("[data-copy-src]") || box?.querySelector("code"))?.textContent || "";
+      const label = copy.dataset.label || (copy.dataset.label = copy.textContent || "Copy");
+      void navigator.clipboard.writeText(code).then(() => { copy.textContent = "Copied"; setTimeout(() => (copy.textContent = label), 1200); }, () => { copy.textContent = "Copy failed"; setTimeout(() => (copy.textContent = label), 1500); });
     }
   });
   window.addEventListener("beforeunload", flushPersist);
@@ -196,12 +199,14 @@ function onHost(msg: ToWebview) {
       if (["edit_file", "write_file", "save_image"].includes(msg.name) && msg.ok) renderFiles();
       break;
     }
-    case "approvalRequest": chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args, msg.path, msg.supabase); break;
+    case "approvalRequest": chat.notesDone(); chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args, msg.path, msg.supabase, msg.review === "auto"); break;
+    case "approvalResult": approvalResult(msg.callId, msg.ok, msg.text); break;
+    case "reviewResult": reviewResult(msg); break;
     case "imageApprovalRequest": chat.hideThinking(); addImageApprovalCard(msg.callId, msg.filename, msg.provider, msg.reason, msg.question); break;
     case "questionRequest": chat.notesDone(); chat.finishAssistant(); chat.hideThinking(); addQuestionCard(msg.callId, msg.question, msg.options); break;
     case "terminalRequest":
       chat.notesDone(); chat.finishAssistant(); chat.hideThinking();
-      addTerminalCard(msg.callId, msg.command, msg.cwd, msg.status, msg.reason);
+      addTerminalCard(msg.callId, msg.command, msg.cwd, msg.status, msg.reason, msg.review === "auto");
       if (isExecuting()) execLog(`$ ${msg.command}`);
       break;
     case "terminalOutput": terminalOutput(msg.callId, msg.chunk); break;

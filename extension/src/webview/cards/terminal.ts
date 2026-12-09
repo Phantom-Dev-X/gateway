@@ -3,15 +3,17 @@ import { ICON } from "../core/icons";
 import { record } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
-import { append, bumpThinking, scrollDown } from "../chat/conversation";
+import { append, bumpThinking, scrollDown, takeStepNote } from "../chat/conversation";
+import { attachStepNote } from "../chat/stepNotes";
+import { addReview, closeReview, restoreReviewButton } from "./review";
 import type { TerminalStatus } from "../../shared/protocol";
 
 const MAX_KEEP = 4000;
-const cards = new Map<string, { card: HTMLElement; command: string; output: string; status: TerminalStatus; reason?: string; feedback?: string }>();
+const cards = new Map<string, { card: HTMLElement; command: string; output: string; status: TerminalStatus; reason?: string; feedback?: string; note?: string }>();
 
 function shell(command: string, cwd: string, reason?: string) {
   const card = el("div", "interaction-card terminal");
-  card.innerHTML = `<div class="interaction-head">${ICON.terminal}<span>Terminal command</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">Kairo wants to run this command. Review it and the working directory before allowing it.</p><div class="terminal-command"><span class="prompt">$</span> <span data-cmd></span></div><div class="terminal-meta"><span data-cwd></span><span>One-time action</span></div>${reason ? `<div class="risk-banner"></div>` : ""}<div class="approval-actions"></div><div class="terminal-output"><div class="terminal-output-head"><span>TERMINAL OUTPUT</span><span data-exit>RUNNING</span></div><pre data-out></pre></div></div>`;
+  card.innerHTML = `<div class="interaction-head">${ICON.terminal}<span>Terminal command</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">Kairo wants to run this command. Review it and the working directory before allowing it.</p><div class="terminal-command copy-wrap"><button type="button" class="mini-copy" data-copy>Copy</button><span class="prompt">$</span> <span data-cmd data-copy-src></span></div><div class="terminal-meta"><span data-cwd></span><span>One-time action</span></div>${reason ? `<div class="risk-banner"></div>` : ""}<div class="approval-actions"></div><div class="terminal-output copy-wrap"><div class="terminal-output-head"><span>TERMINAL OUTPUT</span><span class="terminal-output-tools"><button type="button" class="mini-copy inline" data-copy>Copy</button><span data-exit>RUNNING</span></span></div><pre data-out data-copy-src></pre></div></div>`;
   ($("[data-cmd]", card) as HTMLElement).textContent = command;
   ($("[data-cwd]", card) as HTMLElement).textContent = `Workspace: ${cwd || "."}`;
   if (reason) ($(".risk-banner", card) as HTMLElement).textContent = `⚠ ${reason}. Kairo always asks before risky commands.`;
@@ -25,9 +27,11 @@ function setState(card: HTMLElement, text: string, color: string) {
 }
 
 /** A terminal request: Run once / Allow this session / Reject, or "auto-approved" straight to output. */
-export function addTerminalCard(callId: string, command: string, cwd: string, status: "pending" | "auto", reason?: string) {
+export function addTerminalCard(callId: string, command: string, cwd: string, status: "pending" | "auto", reason?: string, autoReview = false) {
   const card = shell(command, cwd, reason);
-  cards.set(callId, { card, command, output: "", status, reason });
+  const note = takeStepNote() || undefined;
+  attachStepNote($(".interaction-head", card) as HTMLElement, note, (panel) => $(".interaction-body", card).prepend(panel));
+  cards.set(callId, { card, command, output: "", status, reason, note });
   const actions = $(".approval-actions", card);
   if (status === "auto") {
     card.classList.add("auto");
@@ -62,8 +66,10 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
       });
       deny.addEventListener("click", () => decide(callId, false));
       actions.append(run, ...(reason ? [] : [session]), tell, deny);
+      restoreReviewButton(callId);
     };
     choices();
+    addReview(callId, card, (feedback) => decide(callId, false, "once", feedback), autoReview);
   }
   append(card, true);
 }
@@ -71,13 +77,15 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
 /** "You told Kairo: …" under a command that was not run. */
 function showFeedback(card: HTMLElement, feedback: string) {
   const note = el("div", "terminal-feedback");
-  note.textContent = `You told Kairo: ${feedback}`;
+  note.textContent = feedback.startsWith("A second reviewer") ? "Not run: you sent the second opinion's findings to Kairo." : `You told Kairo: ${feedback}`;
   ($(".terminal-command", card) as HTMLElement).after(note);
 }
 
 function decide(callId: string, approved: boolean, scope: "once" | "session" = "once", feedback?: string) {
   const entry = cards.get(callId);
   if (!entry) return;
+  if (entry.status !== "pending") return;
+  closeReview(callId);
   const { card } = entry;
   const actions = $(".approval-actions", card);
   if (approved) {
@@ -120,18 +128,20 @@ export function terminalEnd(callId: string, exitCode: number | null, ok: boolean
   const rejected = entry.status === "rejected" || (entry.status === "pending" && exitCode === null && !entry.output);
   if (rejected) {
     if (entry.status === "pending") { setState(entry.card, "NOT RUN", "#7f8ca2"); $(".approval-actions", entry.card).innerHTML = `<span class="answer-sent" style="color:#7f8ca2">Not run.</span>`; }
-    record({ kind: "terminal", command: entry.command, output: "", exitCode: null, status: "rejected", reason: entry.reason, ...(entry.feedback ? { feedback: entry.feedback } : {}) });
+    closeReview(callId);
+    record({ kind: "terminal", command: entry.command, output: "", exitCode: null, status: "rejected", reason: entry.reason, ...(entry.feedback ? { feedback: entry.feedback.slice(0, 2000) } : {}), ...(entry.note ? { note: entry.note.slice(0, 6000) } : {}) });
     return;
   }
   exit.textContent = exitCode === null ? "STOPPED" : `EXIT ${exitCode}`;
   exit.style.color = ok ? "var(--green)" : "var(--red)";
   if (!entry.output) ($("[data-out]", entry.card) as HTMLElement).textContent = "(no output)";
-  record({ kind: "terminal", command: entry.command, output: entry.output.slice(-MAX_KEEP), exitCode, status: ok ? "done" : "failed", reason: entry.reason });
+  record({ kind: "terminal", command: entry.command, output: entry.output.slice(-MAX_KEEP), exitCode, status: ok ? "done" : "failed", reason: entry.reason, ...(entry.note ? { note: entry.note.slice(0, 6000) } : {}) });
 }
 
 /** Saved terminal card from history. */
-export function addTerminalStatic(command: string, output: string, exitCode: number | null | undefined, status: TerminalStatus, reason?: string, feedback?: string) {
+export function addTerminalStatic(command: string, output: string, exitCode: number | null | undefined, status: TerminalStatus, reason?: string, feedback?: string, note?: string) {
   const card = shell(command, "", reason);
+  attachStepNote($(".interaction-head", card) as HTMLElement, note, (panel) => $(".interaction-body", card).prepend(panel));
   ($(".terminal-meta", card) as HTMLElement).remove();
   ($(".interaction-desc", card) as HTMLElement).remove();
   $(".approval-actions", card).remove();

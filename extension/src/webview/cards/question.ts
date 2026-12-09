@@ -2,15 +2,33 @@ import { $, $$, el, esc } from "../core/dom";
 import { ICON } from "../core/icons";
 import { record } from "../core/state";
 import { send } from "../core/vscode";
-import { append, bumpThinking } from "../chat/conversation";
+import { activeStepNote, append, bumpThinking } from "../chat/conversation";
+import { renderInline, renderMarkdown } from "../core/markdown";
+import { splitQuestion } from "../chat/questionText";
+import { attachStepNote } from "../chat/stepNotes";
 
 /** Pending question cards by call id, so Stop can mark them unanswered. */
 const open = new Map<string, HTMLElement>();
 
-function shell(question: string) {
+function shell(question: string, note?: string | null) {
   const card = el("div", "interaction-card question");
-  card.innerHTML = `<div class="interaction-head">${ICON.question}<span>Question from Kairo</span><span class="approval-state">NEEDS YOUR INPUT</span></div><div class="interaction-body"><div class="question-record"><span class="record-label">KAIRO ASKED</span><p class="interaction-desc"></p></div><div class="question-choices"></div><div class="answer-record hidden"><span class="record-label">YOUR ANSWER</span><strong></strong><small>Saved in this conversation · Kairo can refer back to your choice</small></div></div>`;
-  ($(".question-record p", card) as HTMLElement).textContent = question;
+  card.innerHTML = `<div class="interaction-head">${ICON.question}<span>Question from Kairo</span><span class="approval-state">NEEDS YOUR INPUT</span></div><div class="interaction-body"><div class="question-record"><span class="record-label">KAIRO ASKED</span><div class="question-text"></div></div><div class="question-choices"></div><div class="answer-record hidden"><span class="record-label">YOUR ANSWER</span><strong></strong><small>Saved in this conversation · Kairo can refer back to your choice</small></div></div>`;
+  card.dataset.question = question;
+  const box = $(".question-text", card) as HTMLElement;
+  const { context, ask } = splitQuestion(question);
+  if (context) {
+    // Long context in a short scrollable box; the question itself stays visible below it.
+    const ctx = el("div", "question-context md");
+    ctx.innerHTML = renderMarkdown(context);
+    const more = el("button", "question-more", "Show all") as HTMLButtonElement;
+    more.type = "button";
+    more.addEventListener("click", () => { const full = ctx.classList.toggle("full"); more.textContent = full ? "Show less" : "Show all"; });
+    box.append(ctx, more);
+  }
+  const q = el("div", `question-ask md${context ? " split" : ""}`);
+  q.innerHTML = renderMarkdown(ask);
+  box.appendChild(q);
+  attachStepNote($(".interaction-head", card) as HTMLElement, note, (panel) => $(".interaction-body", card).prepend(panel));
   return card;
 }
 
@@ -26,12 +44,13 @@ function showAnswer(card: HTMLElement, answer: string) {
 
 /** Live question: options as radio buttons plus a custom answer; work continues after sending. */
 export function addQuestionCard(callId: string, question: string, options?: string[]) {
-  const card = shell(question);
+  const note = activeStepNote();
+  const card = shell(question, note);
   const choices = $(".question-choices", card);
   const group = `q_${callId.replace(/\W/g, "")}`;
   const opts = (options || []).filter((o) => String(o).trim()).slice(0, 8);
   choices.innerHTML =
-    opts.map((o, i) => `<label class="choice-row"><input type="radio" name="${group}" value="${esc(o)}"${i === 0 ? " checked" : ""}> ${esc(o)}</label>`).join("") +
+    opts.map((o, i) => `<label class="choice-row"><input type="radio" name="${group}" value="${esc(o)}"${i === 0 ? " checked" : ""}> <span class="choice-text">${renderInline(o)}</span></label>`).join("") +
     (opts.length ? `<label class="choice-row"><input type="radio" name="${group}" value="__custom"> Something else…</label>` : "") +
     `<div class="custom-answer${opts.length ? " hidden" : ""}"><input type="text" placeholder="Type your answer…" aria-label="Your answer"></div>` +
     `<button class="btn primary small" data-submit>Send answer</button>`;
@@ -48,7 +67,7 @@ export function addQuestionCard(callId: string, question: string, options?: stri
     if (!answer) { input.focus(); return; }
     open.delete(callId);
     showAnswer(card, answer);
-    record({ kind: "question", question, options: opts, answer });
+    record({ kind: "question", question, options: opts, answer, ...(note ? { note: note.slice(0, 6000) } : {}) });
     send({ type: "answer", callId, answer });
     bumpThinking("Continuing");
   };
@@ -60,8 +79,8 @@ export function addQuestionCard(callId: string, question: string, options?: stri
 }
 
 /** Saved question (from history): the question and the answer stay visible. */
-export function addQuestionStatic(question: string, answer?: string) {
-  const card = shell(question);
+export function addQuestionStatic(question: string, answer?: string, note?: string) {
+  const card = shell(question, note);
   if (answer) showAnswer(card, answer);
   else markUnanswered(card);
   append(card);
@@ -78,7 +97,7 @@ function markUnanswered(card: HTMLElement) {
 export function closeOpenQuestions() {
   for (const card of open.values()) {
     markUnanswered(card);
-    record({ kind: "question", question: ($(".question-record p", card) as HTMLElement).textContent || "" });
+    record({ kind: "question", question: card.dataset.question || "" });
   }
   open.clear();
 }

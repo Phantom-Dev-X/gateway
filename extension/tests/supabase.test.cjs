@@ -27,7 +27,7 @@ test.before(async () => { gatewayTools = await import(path.resolve(__dirname, '.
 const PROJECT = { ref: 'abcdefghijklmnop', name: 'Shop' };
 
 /** A loop with a fake gateway whose Supabase answers come from the real gateway tool module. */
-function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', project: PROJECT, autoAllow: false }, decide = () => ({ approved: true }), permissions = {}, call, saveChange } = {}) {
+function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', project: PROJECT, autoAllow: false }, decide = () => ({ approved: true }), permissions = {}, call, saveChange, complete, onEvent } = {}) {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-sb-'));
   sbTools._resetSupabaseToolCache();
   const events = []; const bodies = []; const sbCalls = []; const autoAllowSet = [];
@@ -36,6 +36,7 @@ function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', pro
   const gateway = {
     url: 'http://localhost:4000',
     async completeTurn() {},
+    ...(complete ? { complete } : {}),
     async supabase(method, p, body) {
       sbCalls.push({ method, path: p, body: body && structuredClone(body) });
       if (p === '/tools') return { ok: true, ...gatewayTools.toolDefinitions() };
@@ -54,7 +55,8 @@ function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', pro
     gateway,
     post: (m) => {
       events.push(m);
-      if (m.type === 'approvalRequest') { const d = decide(m); setImmediate(() => agent.approve(m.callId, d.approved, d.scope)); }
+      if (onEvent) setImmediate(() => onEvent(m, agent));
+      if (m.type === 'approvalRequest') { const d = decide(m); if (d) setImmediate(() => agent.approve(m.callId, d.approved, d.scope, d.feedback)); }
     },
     getMode: () => mode,
     getRootName: () => 'workspace',
@@ -259,4 +261,152 @@ test('changes list: newest first per project, undo and undo-of-undo states, bad 
   assert.equal((await store.load('chg_mka1_0a1b2c')).sig, 'a'.repeat(64));
   assert.equal(await store.load('../../etc/passwd'), null);
   assert.equal(await store.save({ record: { id: '../evil' }, sig: 'x' }), null);
+});
+
+// ---- 0.16.27: second try after a failure, results on approved cards, second opinion ----
+const sqlFromCall = (body) => String(body.args && body.args.sql || '');
+
+test('a change that failed: the card says so, and the next try says "Try 2", the error and what changed', async () => {
+  const bad = "update public.seller_bank_accounts set is_primary = true where seller_id = auth.uid() order by created_at limit 1";
+  const good = "update public.seller_bank_accounts set is_primary = true where id = (select id from public.seller_bank_accounts where seller_id = auth.uid() order by created_at limit 1)";
+  let calls = 0;
+  const { agent, events, bodies } = makeLoop([
+    [['load_tools', { names: ['supabase:database'] }]],
+    [['supabase_execute', { sql: bad, summary: 'Make the oldest account primary' }]],
+    [['supabase_execute', { sql: good, summary: 'Make the oldest account primary' }]],
+  ], { permissions: { autoReview: false }, call: (body) => { calls++; if (/order by created_at limit 1$/.test(sqlFromCall(body))) throw new Error('syntax error at or near "order"'); return { ok: true, output: 'UPDATE 1' }; } });
+  const r = await agent.send('make the oldest bank account primary', [], 'SONNET', { turnId: 'T9' });
+  assert.equal(r.error, undefined);
+  assert.equal(calls, 2);
+  const cards = events.filter((e) => e.type === 'approvalRequest');
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].supabase.retry, undefined, 'the first try is not a retry');
+  const retry = cards[1].supabase.retry;
+  assert.ok(retry, 'the second card is marked as a new try');
+  assert.equal(retry.attempt, 2);
+  assert.match(retry.error, /syntax error at or near "order"/);
+  assert.ok(retry.changes.some((c) => c.op === '-' && /order by created_at limit 1$/.test(c.text)), 'shows the removed line');
+  assert.ok(retry.changes.some((c) => c.op === '+' && /where id = \(select id/.test(c.text)), 'shows the added line');
+  const results = events.filter((e) => e.type === 'approvalResult');
+  assert.equal(results.length, 2, 'each approved card gets its result');
+  assert.equal(results[0].callId, cards[0].callId);
+  assert.equal(results[0].ok, false);
+  assert.match(results[0].text, /syntax error/);
+  assert.equal(results[1].ok, true);
+  // The model is told too (nothing saved, fix and retry).
+  assert.match(toolResult(bodies[2], /failed/), /nothing from it was saved/);
+});
+
+test('a later change after a success is not marked as a retry', async () => {
+  let n = 0;
+  const { agent, events } = makeLoop([
+    [['load_tools', { names: ['supabase:database'] }]],
+    [['supabase_execute', { sql: "insert into public.orders(total) values (1)", summary: 'one' }]],
+    [['supabase_execute', { sql: "insert into public.orders(total) values (2)", summary: 'two' }]],
+    [['supabase_execute', { sql: "insert into public.orders(total) values (3)", summary: 'three' }]],
+  ], { permissions: { autoReview: false }, call: () => { n++; if (n === 1) throw new Error('boom'); return { ok: true, output: 'ok' }; } });
+  await agent.send('add orders', [], 'SONNET', { turnId: 'T10' });
+  const cards = events.filter((e) => e.type === 'approvalRequest');
+  assert.equal(cards.length, 3);
+  assert.equal(cards[1].supabase.retry.attempt, 2);
+  assert.equal(cards[2].supabase.retry, undefined, 'the try after a success starts fresh');
+});
+
+test('second opinion: sensitive SQL is reviewed by another model automatically; "send fixes" returns the findings to Kairo and nothing runs', async () => {
+  const sql = "create or replace function public.get_seller_bank_accounts(p_seller_id uuid) returns setof public.seller_bank_accounts language sql security definer as $$ select * from public.seller_bank_accounts where seller_id = p_seller_id $$;";
+  const asked = [];
+  const verdict = { verdict: 'issues', summary: 'Anyone can read any seller\'s bank accounts.', issues: [{ severity: 'high', problem: 'SECURITY DEFINER trusts p_seller_id', fix: 'Use SECURITY INVOKER or check auth.uid()' }, { severity: 'medium', problem: 'PUBLIC can execute it', fix: 'REVOKE EXECUTE ... FROM PUBLIC, anon' }] };
+  const { agent, events, bodies, sbCalls } = makeLoop([
+    [['load_tools', { names: ['supabase:database'] }]],
+    [['supabase_execute', { sql, summary: 'Add get_seller_bank_accounts' }]],
+  ], {
+    decide: () => null,
+    complete: async (model, messages, opts) => { asked.push({ model, messages, opts }); return { text: '```json\n' + JSON.stringify(verdict) + '\n```', model: 'reviewer-x' }; },
+    onEvent: (m, agent) => {
+      if (m.type === 'reviewResult' && m.status === 'done') {
+        const review = load('src/agent/review.ts', 'kairo-review-bundle-loop');
+        agent.approve(m.callId, false, 'once', review.reviewFeedback(m.issues, m.summary));
+      }
+    },
+  });
+  const r = await agent.send('add functions to read and change seller bank accounts', [], 'OPUS', { turnId: 'T11' });
+  assert.equal(r.error, undefined);
+  const card = events.find((e) => e.type === 'approvalRequest');
+  assert.equal(card.review, 'auto', 'sensitive change: reviewed without asking');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].model, 'SONNET', 'another model than the one doing the work');
+  const prompt = asked[0].messages.map((x) => x.content).join('\n');
+  assert.match(prompt, /seller bank accounts/, 'the reviewer knows the goal');
+  assert.match(prompt, /security definer/i, 'and sees the change');
+  assert.match(prompt, /PUBLIC/, 'and gets the SQL checklist');
+  const done = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
+  assert.equal(done.verdict, 'issues');
+  assert.equal(done.issues.length, 2);
+  assert.match(done.model, /reviewer-x/);
+  assert.ok(events.findIndex((e) => e.type === 'reviewResult' && e.status === 'running') < events.indexOf(done));
+  assert.ok(!sbCalls.some((c) => c.path === '/call'), 'nothing ran');
+  const back = toolResult(bodies[2], /sent this change back/);
+  assert.ok(back, 'the model gets the findings');
+  assert.match(back, /SECURITY DEFINER trusts p_seller_id/);
+  assert.match(back, /REVOKE EXECUTE/);
+  assert.equal(events.filter((e) => e.type === 'approvalResult').length, 0, 'a declined card has no run result');
+});
+
+test('second opinion: off for ordinary changes, on demand from the button, errors are shown, finished cards refuse', async () => {
+  let reviewed = 0; let callId;
+  const { agent, events } = makeLoop([
+    [['load_tools', { names: ['supabase:database'] }]],
+    [['supabase_execute', { sql: "insert into public.orders(total) values (10)", summary: 'Add a test order' }]],
+  ], {
+    decide: () => null,
+    complete: async () => { reviewed++; if (reviewed === 1) throw new Error('all models failed'); return { text: '{"verdict":"ok","summary":"Fine.","issues":[]}' }; },
+    onEvent: async (m, agent) => {
+      if (m.type === 'approvalRequest') { callId = m.callId; await agent.review(m.callId); await agent.review(m.callId); agent.approve(m.callId, true); }
+    },
+  });
+  await agent.send('add a test order', [], 'SONNET', { turnId: 'T12' });
+  const card = events.find((e) => e.type === 'approvalRequest');
+  assert.equal(card.review, undefined, 'an ordinary insert is not reviewed automatically');
+  const results = events.filter((e) => e.type === 'reviewResult' && e.status !== 'running');
+  assert.equal(results[0].status, 'error');
+  assert.match(results[0].error, /all models failed/);
+  assert.equal(results[1].status, 'done');
+  assert.equal(results[1].verdict, 'ok');
+  assert.ok(events.filter((e) => e.type === 'reviewResult' && e.status === 'running').every((e) => /Optus/.test(e.model)), 'SONNET work is reviewed by Optus');
+  await agent.review(callId);
+  assert.match(events.filter((e) => e.type === 'reviewResult').pop().error, /no longer waiting/);
+});
+
+test('second opinion setting off: nothing is reviewed automatically', async () => {
+  const { agent, events } = makeLoop([
+    [['load_tools', { names: ['supabase:database'] }]],
+    [['supabase_execute', { sql: "drop table public.old_orders", summary: 'Drop old orders' }]],
+  ], { permissions: { autoReview: false }, complete: async () => { throw new Error('should not be called'); } });
+  await agent.send('drop old orders', [], 'SONNET', { turnId: 'T13' });
+  assert.equal(events.find((e) => e.type === 'approvalRequest').review, undefined);
+  assert.equal(events.filter((e) => e.type === 'reviewResult').length, 0);
+});
+
+test('second opinion on a risky terminal command and on a payment file edit; findings go back as the user\'s instruction', async () => {
+  const review = load('src/agent/review.ts', 'kairo-review-bundle-loop2');
+  const verdict = { verdict: 'issues', summary: 'Risky.', issues: [{ severity: 'high', problem: 'force push rewrites history', fix: 'push without --force' }] };
+  const { agent, events, bodies } = makeLoop([
+    [['run_command', { command: 'git push --force origin main' }]],
+    [['write_file', { path: 'src/payments/charge.ts', content: 'export const charge = (amount) => amount;\n' }]],
+  ], {
+    permissions: { autoEdits: false },
+    decide: () => null,
+    complete: async () => ({ text: JSON.stringify(verdict) }),
+    onEvent: (m, agent) => { if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false, 'once', review.reviewFeedback(m.issues)); },
+  });
+  await agent.send('push my work and add a charge helper', [], 'SONNET', { turnId: 'T14' });
+  const term = events.find((e) => e.type === 'terminalRequest');
+  assert.equal(term.status, 'pending');
+  assert.equal(term.review, 'auto');
+  const file = events.find((e) => e.type === 'approvalRequest');
+  assert.equal(file.kind, 'file');
+  assert.equal(file.review, 'auto', 'payment code is reviewed automatically');
+  assert.match(toolResult(bodies[1], /force push rewrites history/), /push without --force/);
+  assert.match(toolResult(bodies[2], /sent this edit of src\/payments\/charge\.ts back/), /force push rewrites history/);
+  assert.ok(!fs.existsSync(path.join(root, 'src/payments/charge.ts')), 'the file was not written');
 });

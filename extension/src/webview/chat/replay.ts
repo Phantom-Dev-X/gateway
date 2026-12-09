@@ -33,12 +33,12 @@ export function replay(entries: UiHistEntry[], title = "EARLIER") {
         break;
       }
       case "thinking": turnNotes = addNotesStatic(e.text, e.seconds, turnNotes); break;
-      case "tool": addToolStatic(e.name, e.ok, e.args); break;
+      case "tool": addToolStatic(e.name, e.ok, e.args, e.note, e.summary); break;
       case "images": addPageImagesStatic(e.title || "", Array.isArray(e.ids) ? e.ids : [], Array.isArray(e.captions) ? e.captions : []); break;
       case "note": addNote(e.text, false); break;
       case "error": addError(e.text, false, !!e.resumable, { stopped: e.stopped, active: i === lastResumable && i > lastStart }); break;
-      case "question": addQuestionStatic(e.question, e.answer); break;
-      case "terminal": addTerminalStatic(e.command, e.output, e.exitCode, e.status, e.reason, e.feedback); break;
+      case "question": addQuestionStatic(e.question, e.answer, e.note); break;
+      case "terminal": addTerminalStatic(e.command, e.output, e.exitCode, e.status, e.reason, e.feedback, e.note); break;
       case "plan": addPlanStatic(e, e.status, e.feedback); break;
       case "draft": addDraftStatic(e.draft, e.finalized); break;
     }
