@@ -524,3 +524,15 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
 .review-about { margin-top: 6px; color: #8d97a8; font-size: 7.5px; line-height: 1.45; }
 .review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .review-actions .review-hint { color: #9aa7bb; font-size: 7.5px; }
+/* 0.16.31: auto-approve countdown, Kairo-requested second opinion, reviewer thinking. */
+.countdown-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 6px 0; padding: 5px 8px; border: 1px solid rgba(117,214,232,.3); border-radius: 7px; background: rgba(117,214,232,.06); color: #a6ecf7; font-size: 8px; line-height: 1.45; }
+.countdown-row[hidden] { display: none; }
+.countdown-row .countdown-text { flex: 1; min-width: 120px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.countdown-row .countdown-buttons { display: inline-flex; gap: 5px; }
+.countdown-row.held { border-color: rgba(240,191,115,.35); background: rgba(240,191,115,.06); color: #f0d6a8; font-weight: 600; }
+.review-asked { margin-top: 4px; padding: 3px 6px; border-left: 2px solid rgba(117,214,232,.45); border-radius: 0 5px 5px 0; background: rgba(117,214,232,.06); color: #b9e6ef; font-size: 7.5px; }
+.review-thinking { margin-top: 6px; }
+.review-thinking summary { display: inline-block; cursor: pointer; list-style: none; padding: 2px 8px; border: 1px solid var(--line2); border-radius: 5px; color: #b9adff; font-size: 7.5px; font-weight: 700; }
+.review-thinking summary::-webkit-details-marker { display: none; }
+.review-thinking summary:hover { color: #e1dcff; border-color: rgba(152,136,255,.5); }
+.review-thinking-text { margin: 5px 0 0; max-height: 260px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: #070a11; color: #9aa6b9; font: 7.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

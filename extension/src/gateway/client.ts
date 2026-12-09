@@ -375,11 +375,15 @@ export class GatewayClient {
    * One short non-streaming completion for background jobs (e.g. the workspace map overview).
    * Returns the text without the gateway's routing label and without <think> blocks.
    */
-  async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage }> {
+  /**
+   * One reply without streaming. `reasoning`: ask the provider to return its thinking too; it comes
+   * back as `thinking` (with any <think> text), never inside `text`.
+   */
+  async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number; reasoning?: boolean } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage; thinking?: string }> {
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ model, messages, stream: false, max_tokens: opts.maxTokens ?? 1500, gateway_preserve_prompt: true }),
+      body: JSON.stringify({ model, messages, stream: false, max_tokens: opts.maxTokens ?? 1500, gateway_preserve_prompt: true, ...(opts.reasoning ? { gateway_reasoning: true } : {}) }),
       signal: opts.signal,
     });
     if (!res.ok) throw new GatewayChatError(`Gateway error ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`, res.status === 429);
@@ -388,10 +392,16 @@ export class GatewayClient {
     const content = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.map((p: any) => p?.text || "").join("") : "";
     const tag = /^\s*\*\[([^\]]*)\]\*\s*/.exec(content);
     const route = tag ? parseGatewayRoute(tag[0]) : undefined;
-    const text = content.slice(tag ? tag[0].length : 0).replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    const body = content.slice(tag ? tag[0].length : 0);
+    const text = body.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    const message = data?.choices?.[0]?.message || {};
+    const native = [message.reasoning_content, message.reasoning].find((r: unknown) => typeof r === "string" && r.trim()) as string | undefined;
+    const inline = [...body.matchAll(/<think>([\s\S]*?)<\/think>/g)].map((m) => m[1].trim()).filter(Boolean);
+    const thinking = [native?.trim(), ...inline].filter(Boolean).join("\n\n");
     const u = data?.usage;
     return {
       text,
+      ...(thinking ? { thinking } : {}),
       model: res.headers.get("x-gateway-model") || route?.label,
       usage: readUsage(u),
     };

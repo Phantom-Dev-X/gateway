@@ -27,7 +27,7 @@ import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseMap, loadSupabaseToolset, supabaseLoaderText, supabaseMapSection, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
-import { isSensitive, parseReview, repairMessages, reviewerModel, reviewMessages, reviewSubject, ReviewSubject } from "./review";
+import { isSensitive, parseReview, repairMessages, reviewerModel, reviewMessages, reviewSubject, ReviewSubject, reviewThinking, secondOpinionOf } from "./review";
 import { modelLabel } from "../shared/models";
 import { DiagnosticsApi, EditProblemTracker } from "../tools/problems";
 import { vscodeDiagnosticsApi } from "../tools/editorTools";
@@ -228,8 +228,26 @@ export interface AgentLoopDeps {
   chatId?: string;
   /** Terminal commands the user allowed "for this session" — shared by every chat of the window. */
   sessionAllowedCommands?: Set<string>;
+  /** Tests only: the auto-approve countdown in ms (default AUTO_APPROVE_SECONDS). */
+  autoApproveMs?: number;
 }
 
+/**
+ * Auto-approve waits this long before it approves anything (commands, file edits, Supabase changes,
+ * undo, plans), so the user can stop it. It waits for a second opinion first, and a second opinion
+ * that is not "looks right" stops it.
+ */
+export const AUTO_APPROVE_SECONDS = 5;
+/** How it goes ahead without asking: what the card says while it counts down or waits. */
+const HOLD_TEXT = {
+  user: "Auto-approve stopped for this one. You decide below.",
+  waiting: `Auto-approve is on: this goes ahead ${AUTO_APPROVE_SECONDS} seconds after the second opinion says it looks right.`,
+  checking: "Auto-approve is paused while the second opinion checks this.",
+  asked: "You asked for a second opinion, so auto-approve stopped. You decide below.",
+  problems: "Auto-approve stopped: the second opinion found problems. You decide below.",
+  unclear: "Auto-approve stopped: the second opinion gave no clear answer. You decide below.",
+  failed: "Auto-approve stopped: the second opinion failed. You decide below.",
+};
 /** Ask for this much output room; the gateway lowers it to what each model allows. */
 export const LONG_OUTPUT_TOKENS = 16000;
 /** A visible answer cut off at the output limit is continued (and joined) up to this many times. */
@@ -330,7 +348,13 @@ export class AgentLoop {
   /** Model group of the request in progress (the second opinion uses a different one). */
   private turnModel: GatewayModel | undefined;
   /** Pending cards that can get a second opinion: what they would do, and the notes for that step. */
-  private reviewInfo = new Map<string, { subject: ReviewSubject; notes: string; earlierFailure?: string }>();
+  private reviewInfo = new Map<string, { subject: ReviewSubject; notes: string; earlierFailure?: string; focus?: string; asked?: boolean }>();
+  /**
+   * Cards that go ahead by themselves after AUTO_APPROVE_SECONDS: `go` approves the card;
+   * `afterReview` = start the countdown once the second opinion says it looks right.
+   */
+  private countdowns = new Map<string, { timer?: ReturnType<typeof setTimeout>; go: () => void; afterReview: boolean }>();
+  private autoApproveMs = AUTO_APPROVE_SECONDS * 1000;
   private reviewsRunning = new Set<string>();
   /** Cards that showed Allow / Deny (not terminal cards): after they run, the card shows the result. */
   private approvalCards = new Set<string>();
@@ -353,37 +377,101 @@ export class AgentLoop {
     return [...users.slice(-2).map((u) => u.slice(-3000)), ...answers.slice(-3)].join("\n\n");
   }
 
-  /** Remember what a card would do so it can get a second opinion; true when it should get one automatically. */
-  private prepareReview(callId: string, name: string, rawArgs: string, supabase?: SupabaseApproval, risks: string[] = []): boolean {
-    if (!supabase) return false; // second opinions are for Supabase changes only
+  /**
+   * Remember what a card would do so it can get a second opinion (the button); true when it should
+   * get one now: Kairo asked for it (terminal commands and file edits), or a sensitive Supabase change.
+   * The "Second opinion" setting off means none starts by itself.
+   */
+  private prepareReview(callId: string, name: string, rawArgs: string, supabase?: SupabaseApproval, asked?: { asked: boolean; focus?: string }): boolean {
     const subject = reviewSubject(name, rawArgs, supabase);
     const notes = (this.lastRunLog?.notes || "").slice(-3000);
-    this.reviewInfo.set(callId, { subject, notes, ...(supabase?.retry ? { earlierFailure: supabase.retry.error } : {}) });
-    return this.getPermissions().autoReview !== false && isSensitive(subject, [...risks, ...(supabase?.risks || [])]);
+    this.reviewInfo.set(callId, { subject, notes, ...(supabase?.retry ? { earlierFailure: supabase.retry.error } : {}), ...(asked?.asked ? { asked: true, ...(asked.focus ? { focus: asked.focus } : {}) } : {}) });
+    if (this.getPermissions().autoReview === false) return false;
+    if (asked?.asked) return true;
+    return !!supabase && isSensitive(subject, supabase.risks || []);
   }
 
-  /** "Second opinion": another model reviews a pending change; the verdict appears on its card. */
-  async review(callId: string): Promise<void> {
+  /** Start (or restart) the auto-approve countdown of a waiting card. */
+  private startCountdown(callId: string) {
+    const c = this.countdowns.get(callId);
+    if (!c) return;
+    if (c.timer) clearTimeout(c.timer);
+    c.afterReview = false;
+    c.timer = setTimeout(() => {
+      const cur = this.countdowns.get(callId);
+      if (!cur) return;
+      this.countdowns.delete(callId);
+      this.post({ type: "autoApproved", callId });
+      cur.go();
+    }, this.autoApproveMs);
+    this.post({ type: "approvalCountdown", callId, until: Date.now() + this.autoApproveMs });
+  }
+
+  /** Stop a countdown for good (the card then waits for the user) and say why on the card. */
+  private holdCountdown(callId: string, why: string) {
+    const c = this.countdowns.get(callId);
+    if (!c) return;
+    if (c.timer) clearTimeout(c.timer);
+    this.countdowns.delete(callId);
+    this.post({ type: "approvalCountdown", callId, held: why });
+  }
+
+  /** The card was decided or the request stopped: no countdown may approve it any more. */
+  private dropCountdown(callId?: string) {
+    for (const [id, c] of this.countdowns) {
+      if (callId && id !== callId) continue;
+      if (c.timer) clearTimeout(c.timer);
+      this.countdowns.delete(id);
+    }
+  }
+
+  /** "Wait, I'll decide" on a card that was counting down. */
+  holdApproval(callId: string) { this.holdCountdown(callId, HOLD_TEXT.user); }
+
+  /**
+   * "Second opinion": another model reviews a pending change; the verdict appears on its card.
+   * `auto`: started by Kairo (it asked, or a sensitive Supabase change), not by the button. A card
+   * counting down to auto-approve waits for it; only "looks right" from an automatic review lets
+   * the countdown go on.
+   */
+  async review(callId: string, auto = false): Promise<void> {
     const info = this.reviewInfo.get(callId);
     if (!info) { this.post({ type: "reviewResult", callId, status: "error", error: "This step is no longer waiting, so there is nothing to review." }); return; }
     if (this.reviewsRunning.has(callId)) return;
     if (typeof this.gateway.complete !== "function") { this.post({ type: "reviewResult", callId, status: "error", error: "The gateway connection does not support reviews." }); return; }
     this.reviewsRunning.add(callId);
+    const countdown = this.countdowns.get(callId);
+    if (countdown) {
+      if (countdown.timer) { clearTimeout(countdown.timer); countdown.timer = undefined; }
+      // The button pressed during a countdown: the user decides after reading the verdict.
+      if (!auto) countdown.afterReview = false;
+      this.post({ type: "approvalCountdown", callId, held: countdown.afterReview ? HOLD_TEXT.waiting : HOLD_TEXT.checking });
+    }
+    const afterReview = (verdict: "ok" | "issues" | "unclear" | "error") => {
+      const c = this.countdowns.get(callId);
+      if (!c) return;
+      if (c.afterReview && verdict === "ok") this.startCountdown(callId);
+      else this.holdCountdown(callId, verdict === "issues" ? HOLD_TEXT.problems : verdict === "unclear" ? HOLD_TEXT.unclear : verdict === "error" ? HOLD_TEXT.failed : HOLD_TEXT.asked);
+    };
     const group = reviewerModel(this.turnModel);
-    this.post({ type: "reviewResult", callId, status: "running", model: modelLabel(group) });
+    const asked = info.asked ? (info.focus ? `Kairo asked for this check: ${info.focus}` : "Kairo asked for this check.") : undefined;
+    this.post({ type: "reviewResult", callId, status: "running", model: modelLabel(group), ...(asked ? { asked } : {}) });
     try {
       const signal = AbortSignal.timeout(180_000);
-      const r = await this.gateway.complete(group, reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure }), { signal, maxTokens: 8000 });
+      const r = await this.gateway.complete(group, reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure, focus: info.focus }), { signal, maxTokens: 12000, reasoning: true });
       let parsed = parseReview(r.text);
-      // The reviewer wrote its notes instead of the verdict: one short request turns them into it.
-      if (parsed.verdict === "unclear" && r.text.trim()) {
-        try { const fixed = parseReview((await this.gateway.complete(group, repairMessages(r.text), { signal, maxTokens: 2000 })).text); if (fixed.verdict !== "unclear") parsed = fixed; }
+      const thinking = reviewThinking(r.thinking || "", r.text);
+      // The reviewer ran out or wrote only notes: one short request turns its thinking into the verdict.
+      if (parsed.verdict === "unclear" && thinking.trim()) {
+        try { const fixed = parseReview((await this.gateway.complete(group, repairMessages(thinking), { signal, maxTokens: 2000 })).text); if (fixed.verdict !== "unclear") parsed = fixed; }
         catch { /* keep "unclear" */ }
       }
-      this.post({ type: "reviewResult", callId, status: "done", model: r.model ? `${modelLabel(group)} · ${r.model}` : modelLabel(group), ...parsed });
+      this.post({ type: "reviewResult", callId, status: "done", model: r.model ? `${modelLabel(group)} · ${r.model}` : modelLabel(group), ...parsed, ...(thinking ? { thinking } : {}), ...(asked ? { asked } : {}) });
+      afterReview(parsed.verdict);
     } catch (err: any) {
       const text = String(err?.message || err);
       this.post({ type: "reviewResult", callId, status: "error", model: modelLabel(group), error: /timeout|aborted/i.test(text) ? "The reviewer took too long (3 minutes). Try again." : text.slice(0, 400) });
+      afterReview("error");
     } finally {
       this.reviewsRunning.delete(callId);
     }
@@ -414,6 +502,7 @@ export class AgentLoop {
     this.setSupabaseAutoAllow = deps.setSupabaseAutoAllow;
     this.saveSupabaseChange = deps.saveSupabaseChange;
     this.sessionAllowedCommands = deps.sessionAllowedCommands ?? new Set<string>();
+    if (typeof deps.autoApproveMs === "number" && deps.autoApproveMs >= 0) this.autoApproveMs = deps.autoApproveMs;
     this.runCtx = { chatId: deps.chatId ?? "", seen: this.seen };
   }
 
@@ -750,6 +839,7 @@ export class AgentLoop {
   }
 
   stop() {
+    this.dropCountdown();
     if (this.planAbort) this.planAbort.abort();
     if (this.abort) {
       this.abort.abort();
@@ -773,6 +863,7 @@ export class AgentLoop {
   /** Called when the webview approves a proposed plan, or rejects it (optionally asking for changes). */
   decidePlan(callId: string, approved: boolean, feedback?: string) {
     if (this.pendingPlan && this.pendingPlan.callId === callId) {
+      this.dropCountdown(callId);
       this.pendingPlan.resolve({ approved, feedback: feedback?.trim() ? feedback.trim().slice(0, 4000) : undefined });
       this.pendingPlan = null;
       this.post({ type: "busy", busy: true });
@@ -792,6 +883,7 @@ export class AgentLoop {
   /** Called when webview approves/rejects a tool. */
   approve(callId: string, approved: boolean, scope: "once" | "session" | "project" = "once", feedback?: string) {
     if (this.pendingApproval && this.pendingApproval.callId === callId) {
+      this.dropCountdown(callId);
       // "Allow and stop asking for this project" on a Supabase card.
       if (approved && scope === "project") void this.setSupabaseAutoAllow?.(true);
       // "Tell Kairo instead" on a terminal card: not run, and the user's words go to the model.
@@ -892,14 +984,21 @@ export class AgentLoop {
      */
     const fileGate = async (callId: string, name: string, rawArgs: string): Promise<string | null> => {
       if (planFirst && !acceptedPlanFiles) return planGate(rawArgs);
-      if (!planFirst && (!askPerFile || this.getPermissions().autoEdits)) return null;
       let target = "";
       try { target = resolveWorkspacePath(JSON.parse(rawArgs).path); } catch { return null; /* the tool reports the bad path itself */ }
-      if (planFirst && acceptedPlanFiles!.some(p => samePath(p, target))) return null;
-      if ([...allowedFiles].some(p => samePath(p, target))) return null;
+      // Kairo can ask for a second opinion on any edit ("second_opinion": true).
+      const secondOpinion = secondOpinionOf(rawArgs);
+      const inPlan = planFirst && acceptedPlanFiles!.some(p => samePath(p, target));
+      // Goes ahead without asking: listed in the accepted plan, or this file was allowed earlier in the request.
+      const quiet = inPlan || [...allowedFiles].some(p => samePath(p, target));
+      // "Auto-approve edits" (not for files outside an accepted plan): a countdown instead of asking.
+      const bySetting = !quiet && !planFirst && this.getPermissions().autoEdits;
+      // Kairo's request only matters while the "Second opinion" setting is on.
+      if (quiet && !(secondOpinion.asked && this.getPermissions().autoReview !== false)) return null;
+      const countdown = quiet || bySetting;
       const rel = (() => { try { return toWorkspaceRelative(target); } catch { return target; } })();
       this.approvalFeedback = undefined;
-      const approved = await this.waitApproval(callId, name, rawArgs, undefined, planFirst ? "planFile" : "file", rel);
+      const approved = await this.waitApproval(callId, name, rawArgs, undefined, planFirst && !inPlan ? "planFile" : "file", rel, undefined, { countdown, secondOpinion });
       const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
       if (signal.aborted) return "The user stopped the agent before deciding on this file.";
       if (!approved && feedback) return `Not applied: the user sent this edit of ${rel} back:\n${feedback}\nFix the edit accordingly and make it again (the user approves the corrected version).`;
@@ -1455,7 +1554,7 @@ export class AgentLoop {
               if (isCheckCommand(c)) { if (res.ok) passedChecks.set(c, fileChanges); else passedChecks.delete(c); }
               else fileChanges++; // any other command may have changed files (install, codegen, formatter…)
             }
-          } else if (tc.name === "undo_changes" && !this.getPermissions().autoEdits && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "edit"))) {
+          } else if (tc.name === "undo_changes" && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "edit", undefined, undefined, { countdown: this.getPermissions().autoEdits }))) {
             toolOk = false; userRejected = true; toolOutput = "The user declined undoing these changes. Nothing was reverted.";
           } else if (READ_TOOLS.has(tc.name) && gateTool(tc.name, {}, this.getPermissions()).action === "ask" && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "read"))) {
             toolOk = false; userRejected = true; toolOutput = "The user declined this read. Ask what they would like instead, or continue without it.";
@@ -1652,15 +1751,20 @@ export class AgentLoop {
     if (bad.length) return { ok: false, output: `These plan paths are invalid or outside the workspace: ${bad.join(", ")}. Use workspace-relative paths.` };
     const kind: "read" | "edit" = plan.files.length ? "edit" : "read";
     const auto = kind === "read" || this.getAutoApprovePlans();
-    this.post({ type: "planProposal", callId, ...plan, kind, status: kind === "read" ? "read" : auto ? "auto" : "pending" });
-    const decision = auto ? { approved: true } as { approved: boolean; feedback?: string } : await new Promise<{ approved: boolean; feedback?: string }>((resolve) => { this.pendingPlan = { callId, resolve }; });
+    // Auto-approved plans that change files wait AUTO_APPROVE_SECONDS on the card first, so they can be stopped.
+    this.post({ type: "planProposal", callId, ...plan, kind, status: kind === "read" ? "read" : "pending" });
+    let byTimer = false;
+    const decision = kind === "read" ? { approved: true } as { approved: boolean; feedback?: string } : await new Promise<{ approved: boolean; feedback?: string }>((resolve) => {
+      this.pendingPlan = { callId, resolve };
+      if (auto) { this.countdowns.set(callId, { go: () => { byTimer = true; this.decidePlan(callId, true); }, afterReview: false }); this.startCountdown(callId); }
+    });
     if (signal.aborted) return { ok: false, output: "The user stopped the agent before deciding on the plan.", rejected: true };
     const fileList = plan.files.join(", ");
     if (decision.approved) {
       if (kind === "read") return { ok: true, output: "Plan shown to the user. It only reads, so no approval is needed — carry it out now." };
       return {
         ok: true, acceptedFiles: resolved,
-        output: `${auto ? "Plan auto-approved (the user's setting)." : "The user APPROVED the plan."} Carry it out now, step by step. Files: ${fileList}. If another file turns out to need a change, edit it: the user is asked with one click.` +
+        output: `${byTimer ? "Plan auto-approved (the user's setting)." : "The user APPROVED the plan."} Carry it out now, step by step. Files: ${fileList}. If another file turns out to need a change, edit it: the user is asked with one click.` +
           (decision.feedback ? ` User note: ${decision.feedback}` : ""),
       };
     }
@@ -1703,12 +1807,13 @@ export class AgentLoop {
       if (!vscode.workspace.isTrusted) return { ok: false, output: "Workspace is not trusted; Supabase change blocked." };
       const risks = Array.isArray(plan.risks) ? plan.risks.map(String) : [];
       const mustAsk = !choice.autoAllow || (risks.length > 0 && this.getPermissions().confirmDestructive);
-      if (mustAsk) {
+      // "Always allow for this project": the card still shows and counts down, so it can be stopped.
+      {
         const detail = String(plan.detail || "");
         const failed = this.lastFailedChange;
         const retry = failed ? { attempt: failed.attempt + 1, error: failed.error, ...changedLines(failed.detail, detail) } : undefined;
         this.approvalFeedback = undefined;
-        const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail, risks, project: choice.project.name, undoable: plan.undoable === true, ...(retry ? { retry } : {}) });
+        const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail, risks, project: choice.project.name, undoable: plan.undoable === true, ...(retry ? { retry } : {}) }, { countdown: !mustAsk });
         const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
         if (signal.aborted) return { ok: false, rejected: true, output: "The user stopped the agent before deciding on this Supabase change. Nothing was changed." };
         if (!approved && feedback) return { ok: false, rejected: true, output: `Not run, nothing was changed. The user sent this change back:\n${feedback}\nFix the change accordingly and call ${name} again with the corrected version (the user approves it again).` };
@@ -1733,18 +1838,27 @@ export class AgentLoop {
     }
   }
 
-  private waitApproval(callId: string, name: string, args: string, diff?: string, kind: ApprovalKind = "fetch", path?: string, supabase?: SupabaseApproval): Promise<boolean> {
+  /**
+   * Wait for Allow / Deny on a card. `flow.countdown`: auto-approve is on (or it would have gone ahead
+   * without asking), so it goes ahead by itself after AUTO_APPROVE_SECONDS unless the user stops it;
+   * with a second opinion running, the countdown starts only when it says the change looks right.
+   * `flow.secondOpinion`: Kairo asked for a second opinion (terminal commands and file edits).
+   */
+  private waitApproval(callId: string, name: string, args: string, diff?: string, kind: ApprovalKind = "fetch", path?: string, supabase?: SupabaseApproval, flow: { countdown?: boolean; secondOpinion?: { asked: boolean; focus?: string } } = {}): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       this.pendingApproval = { callId, resolve };
-      if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
+      if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: flow.countdown ? "Auto-approving in a few seconds." : "Waiting for action approval." });
+      // Supabase, terminal and file cards can get a second opinion (the button, or started here).
+      const reviewable = kind === "supabase" || kind === "file" || kind === "planFile" || name === "run_command";
+      const autoReview = reviewable && this.prepareReview(callId, name, args, supabase, flow.secondOpinion);
+      if (flow.countdown) this.countdowns.set(callId, { go: () => this.approve(callId, true), afterReview: autoReview });
       // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
       if (name !== "run_command") {
-        const reviewable = kind === "supabase";
-        const auto = reviewable && this.prepareReview(callId, name, args, supabase);
         this.approvalCards.add(callId);
-        this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}), ...(supabase ? { supabase } : {}), ...(auto ? { review: "auto" as const } : {}) });
-        if (auto) void this.review(callId);
+        this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}), ...(supabase ? { supabase } : {}), ...(autoReview ? { review: "auto" as const } : {}) });
       }
+      if (autoReview) void this.review(callId, true);
+      else if (flow.countdown) this.startCountdown(callId);
     });
   }
 
@@ -1766,12 +1880,18 @@ export class AgentLoop {
     const sessionOk = gate.action === "ask" && !gate.risk && this.sessionAllowedCommands.has(command);
     const ask = gate.action === "ask" && !sessionOk;
     const cwd = (() => { try { return toWorkspaceRelative(resolveWorkspacePath(".")) || "."; } catch { return "."; } })();
-    // No second opinion for terminal commands (Supabase changes only).
-    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined });
-    if (ask) {
+    // Kairo can ask for a second opinion on any command ("second_opinion": true).
+    const secondOpinion = secondOpinionOf(rawArgs);
+    const perms = this.getPermissions();
+    // Runs only because "auto-approve terminal" is on: it counts down first so the user can stop it.
+    const bySetting = gate.action === "run" && perms.autoTerminal && gateTool("run_command", { command }, { ...perms, autoTerminal: false }).action === "ask";
+    // Checks and "Allow this session" commands run straight away, unless Kairo asked for a second opinion.
+    const countdown = !ask && (bySetting || (secondOpinion.asked && perms.autoReview !== false));
+    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : countdown ? "countdown" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined });
+    if (ask || countdown) {
       this.pendingTerminalCommand = command;
       this.approvalFeedback = undefined;
-      const decision = await this.waitApproval(callId, "run_command", rawArgs);
+      const decision = await this.waitApproval(callId, "run_command", rawArgs, undefined, "fetch", undefined, undefined, { countdown, secondOpinion });
       this.pendingTerminalCommand = null;
       const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
       if (!decision && feedback && !signal.aborted) {

@@ -63,6 +63,7 @@ function makeLoop(script, { mode = 'build', choice = { connectionId: 'sb_1', pro
     getPermissions: () => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true, planFirst: false, ...permissions }),
     getSupabase: () => current,
     setSupabaseAutoAllow: (on) => { autoAllowSet.push(on); current = { ...current, autoAllow: on }; },
+    autoApproveMs: 10,
     ...(saveChange ? { saveSupabaseChange: (c) => saveChange(c, root) } : {}),
   });
   return { agent, events, bodies, sbCalls, autoAllowSet };
@@ -78,7 +79,7 @@ test('groups are listed by name until loaded; reads run without asking; changes 
     [['supabase_query', { sql: 'select * from public.orders limit 5' }]],
     [['supabase_execute', { sql: "insert into public.orders(total) values (10) returning id", summary: 'Add a test order' }]],
     [['supabase_execute', { sql: "insert into public.orders(total) values (20)", summary: 'Add another' }]],
-  ], { decide: (m) => { seen.push(m); return { approved: true, scope: 'project' }; } });
+  ], { decide: (m) => { seen.push(m); return seen.length === 1 ? { approved: true, scope: 'project' } : null; } });
   const r = await agent.send('add test orders', [], 'SONNET', { turnId: 'T1' });
   assert.equal(r.error, undefined);
   // 1st call: only supabase_map in full (needed before any database work), groups offered in load_tools with the project named.
@@ -93,8 +94,10 @@ test('groups are listed by name until loaded; reads run without asking; changes 
   assert.ok(!toolNames(bodies[1]).includes('supabase_storage'));
   assert.ok(!loaderOf(bodies[1]).function.parameters.properties.names.items.enum.includes('supabase:database'));
   assert.match(toolResult(bodies[1], /^Loaded/), /supabase:database \(supabase_map, supabase_overview, /);
-  // The read ran without a card; the first change asked; "always allow" made the second run without one.
-  assert.equal(seen.length, 1);
+  // The read ran without a card; the first change asked; "always allow" made the second go ahead after a countdown.
+  assert.equal(seen.length, 2);
+  assert.ok(!events.some((e) => e.type === 'autoApproved' && e.callId === seen[0].callId), 'the first was allowed by hand');
+  assert.ok(events.some((e) => e.type === 'autoApproved' && e.callId === seen[1].callId), 'the second went ahead by itself');
   assert.equal(seen[0].kind, 'supabase');
   assert.equal(seen[0].supabase.title, 'Add a test order');
   assert.equal(seen[0].supabase.project, 'Shop');
@@ -118,12 +121,14 @@ test('risky changes still ask with auto-allow on (destructive confirmation), and
   assert.match(toolResult(bodies[1], /did not allow/), /Nothing was changed/);
 });
 
-test('auto-allow on: a safe change runs without a card', async () => {
+test('auto-allow on: a safe change shows its card and runs after the countdown without a click', async () => {
   const seen = [];
-  const { agent, sbCalls } = makeLoop([[['supabase_execute', { sql: 'update public.orders set total = 1 where id = 3', summary: 'Fix order 3' }]]],
-    { choice: { connectionId: 'sb_1', project: PROJECT, autoAllow: true }, decide: (m) => { seen.push(m); return { approved: true }; } });
+  const { agent, events, sbCalls } = makeLoop([[['supabase_execute', { sql: 'update public.orders set total = 1 where id = 3', summary: 'Fix order 3' }]]],
+    { choice: { connectionId: 'sb_1', project: PROJECT, autoAllow: true }, decide: (m) => { seen.push(m); return null; } });
   await agent.send('fix', [], 'SONNET', { turnId: 'T1' });
-  assert.equal(seen.length, 0);
+  assert.equal(seen.length, 1, 'the card is shown');
+  assert.ok(events.some((e) => e.type === 'approvalCountdown' && e.callId === seen[0].callId && e.until));
+  assert.ok(events.some((e) => e.type === 'autoApproved' && e.callId === seen[0].callId));
   assert.equal(sbCalls.filter((c) => c.path === '/call').length, 1);
 });
 
@@ -387,26 +392,119 @@ test('second opinion setting off: nothing is reviewed automatically', async () =
   assert.equal(events.filter((e) => e.type === 'reviewResult').length, 0);
 });
 
-test('0.16.30: no second opinion on terminal commands or file edits (Supabase changes only)', async () => {
+test('0.16.31: no review starts by itself unless Kairo asks; the Second opinion button works on terminal and file cards', async () => {
   let reviews = 0;
   const { agent, events } = makeLoop([
     [['run_command', { command: 'git push --force origin main' }]],
     [['write_file', { path: 'src/payments/charge.ts', content: 'export const charge = (amount) => amount;\n' }]],
   ], {
     permissions: { autoEdits: false },
-    decide: () => ({ approved: false }),
+    decide: () => null,
     complete: async () => { reviews++; return { text: '{"verdict":"ok","issues":[]}' }; },
-    onEvent: (m, agent) => { if (m.type === 'terminalRequest' && m.status === 'pending') agent.approve(m.callId, false); },
+    onEvent: (m, agent) => {
+      // The user taps "Second opinion", reads the verdict, then denies.
+      if ((m.type === 'terminalRequest' && m.status === 'pending') || m.type === 'approvalRequest') void agent.review(m.callId);
+      if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false);
+    },
   });
   await agent.send('push my work and add a charge helper', [], 'SONNET', { turnId: 'T14' });
   const term = events.find((e) => e.type === 'terminalRequest');
-  assert.equal(term.review, undefined, 'no automatic review for a risky command');
   const file = events.find((e) => e.type === 'approvalRequest');
-  assert.equal(file.kind, 'file');
-  assert.equal(file.review, undefined, 'no automatic review for payment code');
-  assert.equal(reviews, 0, 'the reviewer was never called');
-  await agent.review(term.callId);
-  assert.ok(events.some((e) => e.type === 'reviewResult' && e.callId === term.callId && e.status === 'error'), 'asking anyway is refused');
+  assert.equal(term.review, undefined, 'Kairo did not ask: nothing started by itself');
+  assert.equal(file.kind, 'file'); assert.equal(file.review, undefined);
+  assert.equal(reviews, 2, 'both reviews came from the button');
+  for (const id of [term.callId, file.callId]) {
+    const done = events.find((e) => e.type === 'reviewResult' && e.callId === id && e.status === 'done');
+    assert.equal(done.verdict, 'ok'); assert.equal(done.asked, undefined);
+  }
+});
+
+test('0.16.31: "second_opinion": true starts the review itself; the reviewer thinks first; only the findings go back to Kairo', async () => {
+  const calls = [];
+  const { agent, events, bodies } = makeLoop([
+    [['run_command', { command: 'npm run migrate', second_opinion: true, second_opinion_focus: 'does it drop the old column?' }]],
+  ], {
+    decide: () => null,
+    complete: async (_g, messages, opts) => {
+      calls.push({ messages, opts });
+      return { thinking: 'NATIVE-THOUGHTS about the column', text: '<think>INLINE-THOUGHTS</think>{"verdict":"issues","summary":"It drops a column.","issues":[{"severity":"high","problem":"Drops images.url","fix":"Copy it first"}]}' };
+    },
+    onEvent: (m, agent) => {
+      if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false, 'once', `A second reviewer checked this change and found problems. Fix ALL of them:\n1. [high] ${m.issues[0].problem} Fix: ${m.issues[0].fix}`);
+    },
+  });
+  await agent.send('move the images', [], 'SONNET', { turnId: 'T16' });
+  const term = events.find((e) => e.type === 'terminalRequest');
+  assert.equal(term.status, 'pending');
+  const running = events.find((e) => e.type === 'reviewResult' && e.status === 'running');
+  assert.match(running.asked, /Kairo asked for this check: does it drop the old column\?/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.reasoning, true); assert.equal(calls[0].opts.maxTokens, 12000);
+  assert.match(calls[0].messages[1].content, /look closely at: does it drop the old column\?/);
+  const done = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
+  assert.equal(done.verdict, 'issues');
+  assert.match(done.thinking, /NATIVE-THOUGHTS/); assert.match(done.thinking, /INLINE-THOUGHTS/);
+  const result = bodies[1].messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n');
+  assert.match(result, /Drops images\.url/);
+  assert.doesNotMatch(result, /THOUGHTS/, 'the thinking never reaches Kairo');
+});
+
+test('0.16.31: auto-approve waits for the second opinion: "looks right" then the countdown; problems stop it', async () => {
+  let n = 0;
+  const { agent, events } = makeLoop([
+    [['run_command', { command: 'echo one', second_opinion: true }]],
+    [['run_command', { command: 'echo two', second_opinion: true }]],
+  ], {
+    permissions: { autoTerminal: true },
+    decide: () => null,
+    complete: async () => (++n === 1
+      ? { text: '{"verdict":"ok","summary":"Fine.","issues":[]}' }
+      : { text: '{"verdict":"issues","summary":"Wrong.","issues":[{"severity":"medium","problem":"p","fix":"f"}]}' }),
+    onEvent: (m, agent) => { if (m.type === 'approvalCountdown' && /found problems/.test(m.held || '')) agent.approve(m.callId, false); },
+  });
+  await agent.send('run both', [], 'SONNET', { turnId: 'T17' });
+  const [one, two] = events.filter((e) => e.type === 'terminalRequest');
+  assert.equal(one.status, 'countdown'); assert.equal(two.status, 'countdown');
+  const forOne = events.filter((e) => e.callId === one.callId).map((e) => e.type === 'approvalCountdown' ? (e.until ? 'countdown' : 'held') : e.type === 'reviewResult' ? `review-${e.status}` : e.type);
+  assert.ok(forOne.indexOf('review-done') < forOne.indexOf('countdown'), `countdown after the review: ${forOne}`);
+  assert.ok(forOne.includes('autoApproved'));
+  assert.ok(events.some((e) => e.type === 'approvalCountdown' && e.callId === one.callId && /after the second opinion says it looks right/.test(e.held || '')));
+  assert.ok(!events.some((e) => e.type === 'autoApproved' && e.callId === two.callId), 'problems: not approved by itself');
+  assert.ok(!events.some((e) => e.type === 'approvalCountdown' && e.callId === two.callId && e.until), 'and no countdown started');
+});
+
+test('0.16.31: auto-approve edits count down once per file; "Wait, I\'ll decide" stops it until you choose', async () => {
+  const { agent, events } = makeLoop([
+    [['write_file', { path: 'src/a.js', content: 'one' }]],
+    [['write_file', { path: 'src/a.js', content: 'two' }]],
+    [['write_file', { path: 'src/b.js', content: 'b' }]],
+  ], {
+    permissions: { autoEdits: true },
+    decide: () => null,
+    onEvent: (m, agent) => {
+      if (m.type === 'approvalRequest' && /b\.js/.test(m.path || '')) agent.holdApproval(m.callId);
+      if (m.type === 'approvalCountdown' && /stopped for this one/.test(m.held || '')) agent.approve(m.callId, true);
+    },
+  });
+  await agent.send('write files', [], 'SONNET', { turnId: 'T18' });
+  const cards = events.filter((e) => e.type === 'approvalRequest');
+  assert.deepEqual(cards.map((c) => c.path), ['src/a.js', 'src/b.js'], 'the second edit of a.js did not count down again');
+  assert.ok(events.some((e) => e.type === 'autoApproved' && e.callId === cards[0].callId));
+  assert.ok(!events.some((e) => e.type === 'autoApproved' && e.callId === cards[1].callId), 'held: only the user approved it');
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'a.js'), 'utf8'), 'two');
+  assert.equal(fs.readFileSync(path.join(root, 'src', 'b.js'), 'utf8'), 'b');
+});
+
+test('0.16.31: Stop during a countdown: nothing is approved afterwards', async () => {
+  const { agent, events } = makeLoop([[['write_file', { path: 'src/stop.js', content: 'x' }]]], {
+    permissions: { autoEdits: true },
+    decide: () => null,
+    onEvent: (m, agent) => { if (m.type === 'approvalCountdown' && m.until) agent.stop(); },
+  });
+  await agent.send('write', [], 'SONNET', { turnId: 'T19' });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(!events.some((e) => e.type === 'autoApproved'));
+  assert.ok(!fs.existsSync(path.join(root, 'src', 'stop.js')));
 });
 
 test('0.16.30: a reviewer that writes notes instead of the verdict gets one short follow-up that turns them into it', async () => {

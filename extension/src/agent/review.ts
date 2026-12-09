@@ -1,9 +1,13 @@
 /**
- * Second opinion: before the user approves a Supabase change (SQL, schema, storage, settings),
- * another model reviews it against what the user asked for and lists real problems and missed edge
- * cases. Sensitive changes (security, money, auth, deletes) are reviewed automatically when the
- * "Second opinion" setting is on; every Supabase card can ask for one with a button. Terminal
- * commands and file edits have no second opinion (0.16.30: the user asked for Supabase only).
+ * Second opinion: before a change goes ahead, another model reviews it against what the user asked
+ * for and lists real problems and missed edge cases.
+ * - Supabase changes: sensitive ones (security, money, auth, deletes) are reviewed automatically
+ *   when the "Second opinion" setting is on.
+ * - Terminal commands and file edits: Kairo decides, with "second_opinion": true on the tool call
+ *   (it is told to always do so for risky work).
+ * - Every Supabase, terminal and file card also has a "Second opinion" button.
+ * The reviewer thinks first; its thinking is shown behind a button, and only its findings go back
+ * to Kairo ("Send fixes to Kairo").
  */
 import type { GatewayModel } from "../shared/models";
 import type { ReviewIssue, ReviewVerdict } from "../shared/protocol";
@@ -74,19 +78,21 @@ const CHECKS: Record<ReviewSubject["kind"], string> = {
 };
 
 /** Messages for the reviewer model. */
-export function reviewMessages(subject: ReviewSubject, ctx: { goal: string; notes?: string; earlierFailure?: string }) {
+export function reviewMessages(subject: ReviewSubject, ctx: { goal: string; notes?: string; earlierFailure?: string; focus?: string }) {
   const system = [
     "You are a meticulous senior engineer giving a SECOND OPINION on one change another AI assistant is about to make. The user will read your verdict before approving it.",
     "Judge whether the change achieves the user's goal correctly and safely, and look hard for missed edge cases. Check in particular:",
     CHECKS[subject.kind],
     "Report only real problems that matter, each with a concrete fix (exact SQL/code where possible). No style nitpicks, no praise, no restating the change.",
-    "Do NOT write out your reasoning or notes: think silently, then reply with ONLY this JSON, nothing before or after it: {\"verdict\":\"ok\"|\"issues\",\"summary\":\"one plain sentence a non-expert understands\",\"issues\":[{\"severity\":\"high\"|\"medium\"|\"low\",\"problem\":\"plain words\",\"fix\":\"what to change\"}]}",
+    "First THINK it through inside <think>...</think>: what the change does, what could go wrong, and each check above (at most about 500 words). Then, after </think>, reply with ONLY this JSON, nothing after it: {\"verdict\":\"ok\"|\"issues\",\"summary\":\"one plain sentence a non-expert understands\",\"issues\":[{\"severity\":\"high\"|\"medium\"|\"low\",\"problem\":\"plain words\",\"fix\":\"what to change\"}]}",
     "Use \"ok\" with an empty issues list when you find nothing that needs changing.",
+    "Never stop before the JSON: it is the only part the user and the assistant act on.",
   ].join("\n");
   const user = [
     `What the user asked for:\n${clip(ctx.goal.trim() || "(not given)", 4000)}`,
     ctx.notes?.trim() ? `The assistant's notes for this step:\n${clip(ctx.notes.trim(), 3000)}` : "",
     ctx.earlierFailure ? `The previous attempt failed with: ${clip(ctx.earlierFailure, 800)}` : "",
+    ctx.focus?.trim() ? `The assistant asked for this second opinion and wants you to look closely at: ${clip(ctx.focus.trim(), 800)}` : "",
     `The change (${subject.kind === "sql" ? "SQL for the Supabase project" : subject.kind === "command" ? "terminal command" : subject.kind === "file" ? "file change" : subject.tool}): ${subject.title}\n${clip(subject.body, 24000)}`,
   ].filter(Boolean).join("\n\n");
   return [{ role: "system", content: system }, { role: "user", content: user }];
@@ -140,7 +146,41 @@ export function parseReview(text: string): { verdict: ReviewVerdict; summary: st
   return { verdict: "unclear", summary: raw ? UNREADABLE : "The reviewer gave no answer.", issues: [] };
 }
 
-export const UNREADABLE = "The reviewer wrote notes instead of a clear verdict, so there is no result. Nothing was decided for you: Allow, Deny, or ask again.";
+/** Longest reviewer thinking kept for the "Show thinking" button. */
+const THINKING_MAX = 40000;
+
+/**
+ * The reviewer's thinking for the "Show thinking" button: its reasoning (native or <think>) plus any
+ * notes it wrote around the JSON. Never sent to Kairo.
+ */
+export function reviewThinking(thinking: string, text: string): string {
+  const raw = String(text || "");
+  const inline = [...raw.matchAll(/<think>([\s\S]*?)(?:<\/think>|$)/gi)].map((m) => m[1].trim());
+  let rest = raw.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "");
+  // Drop the verdict itself (it is shown as the result) and keep the notes around it.
+  for (let i = rest.lastIndexOf("{"); i >= 0; i = i > 0 ? rest.lastIndexOf("{", i - 1) : -1) {
+    const tail = rest.slice(i);
+    if (/^\{\s*"/.test(tail) && verdictObjects(tail).length) { rest = rest.slice(0, i); break; }
+  }
+  rest = rest.replace(/```(?:json)?\s*$/i, "").trim();
+  const all = [String(thinking || "").trim(), ...inline, rest].filter(Boolean).join("\n\n");
+  return all.length > THINKING_MAX ? `${all.slice(0, THINKING_MAX / 2)}\n\n… (${all.length - THINKING_MAX} characters left out) …\n\n${all.slice(-THINKING_MAX / 2)}` : all;
+}
+
+/**
+ * Kairo's request for a second opinion on a terminal command or file edit: "second_opinion": true
+ * (weak models also send "true" or "yes"), with an optional "second_opinion_focus".
+ */
+export function secondOpinionOf(rawArgs: string): { asked: boolean; focus?: string } {
+  let a: any = {};
+  try { a = JSON.parse(rawArgs || "{}") || {}; } catch { return { asked: false }; }
+  const v = a.second_opinion;
+  const asked = v === true || (typeof v === "string" && /^(true|yes|1)$/i.test(v.trim()));
+  const focus = typeof a.second_opinion_focus === "string" && a.second_opinion_focus.trim() ? a.second_opinion_focus.trim().slice(0, 800) : undefined;
+  return asked ? { asked, ...(focus ? { focus } : {}) } : { asked: false };
+}
+
+export const UNREADABLE = "The reviewer did not finish with a clear verdict, so there is no result. Nothing was decided for you: Allow, Deny, or ask again.";
 
 /** A second, short request that turns a reviewer's notes into the JSON verdict. */
 export function repairMessages(notes: string) {

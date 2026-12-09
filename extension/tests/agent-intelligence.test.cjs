@@ -213,6 +213,10 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
   // Accuracy comes first (the user's rule): this is only a guard against accidental bloat, not a
   // target to compress the prompt to.
   assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 20000);
+  // 0.16.31: Kairo decides on a second opinion; the rule is bold so weak models notice it (Build only).
+  assert.match(prompts.buildSystemPrompt('proj', 'build', '', {}), /# Second opinion\n\*\*Add "second_opinion": true to run_command, edit_file or write_file/);
+  assert.doesNotMatch(prompts.buildSystemPrompt('proj', 'plan', '', {}), /# Second opinion/);
+  assert.doesNotMatch(prompts.buildSystemPrompt('proj', 'teach', '', {}), /# Second opinion/);
 });
 
 test('prompt makes the agent codebase-aware: callers, conventions, checks, evidence, early stop, self-review', () => {
@@ -380,7 +384,7 @@ function planAgent(script, { autoPlans = false, mode = 'build', planFirst = true
       return { content: '', reasoning: 'Goal: x', tool_calls: step.map((c, i) => ({ id: `c${n}_${i}`, name: c[0], arguments: JSON.stringify(c[1]) })), finish_reason: 'tool_calls' };
     }
   };
-  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => mode, getRootName: () => 'proj', getPermissions: () => ({ autoReads: true, autoEdits: autoPlans, autoTerminal: false, confirmDestructive: true, planFirst }) });
+  const agent = new loopMod.AgentLoop({ gateway, post: m => events.push(m), getMode: () => mode, getRootName: () => 'proj', getPermissions: () => ({ autoReads: true, autoEdits: autoPlans, autoTerminal: false, confirmDestructive: true, planFirst }), autoApproveMs: 10 });
   return { agent, bodies, events, toolMsgs: () => agent.conversationSnapshot().messages.filter(m => m.role === 'tool').map(m => m.content) };
 }
 const EDIT = ['edit_file', { path: 'src/app.js', target: 'const port = 3000;', replacement: 'const port = 4000;' }];
@@ -477,12 +481,17 @@ test('plan first OFF (default): Build edits without a plan; with auto-approve ed
   assert.doesNotMatch(bodies[0].messages[0].content, /research → plan → act/);
 });
 
-test('plan first OFF with auto-approve edits ON: Build just edits, no cards', async () => {
+test('plan first OFF with auto-approve edits ON: Build edits after a short countdown, no clicks needed', async () => {
   setup();
   const { agent, events } = planAgent([[EDIT]], { planFirst: false, autoPlans: true });
   const r = await agent.send('Change the port', [], 'SONNET');
   assert.equal(r.error, undefined);
-  assert.ok(!events.some(e => e.type === 'approvalRequest' || e.type === 'planProposal'));
+  const card = events.find(e => e.type === 'approvalRequest');
+  assert.equal(card.kind, 'file');
+  const countdown = events.find(e => e.type === 'approvalCountdown' && e.callId === card.callId);
+  assert.ok(countdown && countdown.until > 0, 'the card counted down');
+  assert.ok(events.some(e => e.type === 'autoApproved' && e.callId === card.callId), 'then went ahead by itself');
+  assert.ok(!events.some(e => e.type === 'planProposal'));
   assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /4000/);
 });
 
@@ -502,12 +511,15 @@ test('requesting changes sends the feedback back; rejecting blocks edits', async
   assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /3000/);
 });
 
-test('with auto-approve on, an editing plan is shown and carried out immediately', async () => {
+test('with auto-approve on, an editing plan is shown, counts down and is carried out without a click', async () => {
   setup();
   const { agent, events, toolMsgs } = planAgent([[PLAN], [EDIT]], { autoPlans: true });
   const r = await agent.send('Change the port', [], 'SONNET');
   assert.equal(r.error, undefined);
-  assert.equal(events.find(e => e.type === 'planProposal').status, 'auto');
+  const plan = events.find(e => e.type === 'planProposal');
+  assert.equal(plan.status, 'pending');
+  assert.ok(events.some(e => e.type === 'approvalCountdown' && e.callId === plan.callId && e.until));
+  assert.ok(events.some(e => e.type === 'autoApproved' && e.callId === plan.callId));
   assert.match(toolMsgs()[0], /auto-approved/);
   assert.match(fs.readFileSync(path.join(root, 'src', 'app.js'), 'utf8'), /4000/);
   assert.match(prompts.buildSystemPrompt('proj', 'build', '', { autoPlans: true, planFirst: true }), /auto-approve on/);

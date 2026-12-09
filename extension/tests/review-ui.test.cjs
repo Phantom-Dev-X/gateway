@@ -86,6 +86,48 @@ test('parsing the verdict: fenced JSON, text around it, odd severities, empty an
   assert.equal(review.parseReview('{broken').verdict, 'unclear');
 });
 
+test('0.16.31: the reviewer thinks first (in <think>) and the JSON still comes last; the focus reaches it', () => {
+  const msgs = review.reviewMessages(review.reviewSubject('run_command', '{"command":"npm run migrate"}'), { goal: 'move images', focus: 'does it drop the old column?' });
+  assert.match(msgs[0].content, /First THINK it through inside <think>/);
+  assert.match(msgs[0].content, /Never stop before the JSON/);
+  assert.match(msgs[1].content, /look closely at: does it drop the old column\?/);
+  assert.doesNotMatch(review.reviewMessages(review.reviewSubject('run_command', '{"command":"ls"}'), { goal: 'x' })[1].content, /look closely/);
+});
+
+test('0.16.31: reviewer thinking for the "Show thinking" button: native + <think> + notes, never the verdict', () => {
+  const t = review.reviewThinking('native reasoning', 'notes before <think>inline thoughts</think> more notes\n```json\n{"verdict":"ok","issues":[]}\n```');
+  assert.match(t, /native reasoning/); assert.match(t, /inline thoughts/); assert.match(t, /notes before/); assert.match(t, /more notes/);
+  assert.doesNotMatch(t, /"verdict"/, 'the verdict is shown as the result, not as thinking');
+  assert.equal(review.reviewThinking('', '{"verdict":"ok"}'), '');
+  assert.match(review.reviewThinking('', '<think>ran out of room while thinking'), /ran out of room/, 'an unfinished <think> is kept');
+  const huge = review.reviewThinking('a'.repeat(30000), 'b'.repeat(30000));
+  assert.ok(huge.length < 41000); assert.match(huge, /characters left out/);
+  assert.match(review.UNREADABLE, /Nothing was decided for you/);
+});
+
+test('0.16.31: Kairo asks for a second opinion with "second_opinion" (true, "true", "yes"); the focus is optional', () => {
+  assert.deepEqual(review.secondOpinionOf('{"command":"x","second_opinion":true}'), { asked: true });
+  assert.deepEqual(review.secondOpinionOf('{"second_opinion":"yes","second_opinion_focus":" RLS on bank rows "}'), { asked: true, focus: 'RLS on bank rows' });
+  assert.deepEqual(review.secondOpinionOf('{"second_opinion":"TRUE"}'), { asked: true });
+  assert.deepEqual(review.secondOpinionOf('{"second_opinion":false,"second_opinion_focus":"x"}'), { asked: false });
+  assert.deepEqual(review.secondOpinionOf('{"command":"x"}'), { asked: false });
+  assert.deepEqual(review.secondOpinionOf('not json'), { asked: false });
+});
+
+test('0.16.31: the second_opinion switch is on run_command, edit_file and write_file, in bold', () => {
+  const defs = load('src/tools/definitions.ts', 'review-ui-defs-bundle');
+  for (const name of ['run_command', 'edit_file', 'write_file']) {
+    const t = defs.TOOL_DEFS.find((d) => d.function.name === name).function;
+    assert.equal(t.parameters.properties.second_opinion.type, 'boolean', name);
+    assert.match(t.parameters.properties.second_opinion.description, /^\*\*true = a different AI checks this/);
+    assert.ok(t.parameters.properties.second_opinion_focus, name);
+    assert.ok(!(t.parameters.required || []).includes('second_opinion'), 'optional');
+    assert.match(t.description, /\*\*Unsure, or risky .*"second_opinion": true\.\*\*/);
+  }
+  assert.ok(!defs.TOOL_DEFS.find((d) => d.function.name === 'read_file').function.parameters.properties.second_opinion);
+  assert.equal(defs.normalizeToolArgs('run_command', { command: 'x', second_opinion: 'true' }).args.second_opinion, true, 'a "true" string becomes true');
+});
+
 test('feedback for Kairo lists every issue with its fix', () => {
   const t = review.reviewFeedback([{ severity: 'high', problem: 'A', fix: 'B' }, { severity: 'low', problem: 'C', fix: '' }]);
   assert.match(t, /1\. \[high\] A Fix: B/); assert.match(t, /2\. \[low\] C$/m); assert.match(t, /Fix ALL of them/);

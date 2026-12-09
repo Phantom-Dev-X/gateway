@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.30",
+  "version": "0.16.31",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -125,7 +125,7 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "description": "File edits go ahead without asking. Off: Kairo asks once per file in each request (Allow / Deny), or, with 'Plan first in Build mode' on, waits for you to approve the plan."
+          "description": "File edits go ahead without asking: each file's first edit in a request shows a 5-second countdown you can stop. Off: Kairo asks once per file in each request (Allow / Deny), or, with 'Plan first in Build mode' on, waits for you to approve the plan."
         },
         "kairo.build.planFirst": {
           "type": "boolean",
@@ -137,7 +137,7 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "description": "Run terminal commands without a Run once / Reject card. WARNING: commands can execute arbitrary code, delete files and access the network. Plan mode stays read-only."
+          "description": "Run terminal commands without a Run once / Reject click: each command shows a 5-second countdown you can stop first. WARNING: commands can execute arbitrary code, delete files and access the network. Plan mode stays read-only."
         },
         "kairo.autoApprove.checks": {
           "type": "boolean",
@@ -149,7 +149,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Second opinion (Supabase changes only): before you approve a sensitive Supabase change (SQL touching security, money, auth or deleting data), another model (Optus, or Sonnet when Optus is working) reviews it for mistakes and missed edge cases. Every Supabase approval card also has a Second opinion button. Terminal commands and file edits are not reviewed."
+          "description": "Second opinion: another model (Optus, or Sonnet when Optus is working) checks a change for mistakes and missed edge cases before it goes ahead. It runs by itself on sensitive Supabase changes (security, money, auth, deleting data) and whenever Kairo asks for one on a terminal command or file edit. Supabase, terminal and file cards also have a Second opinion button. Off: only the button. With auto-approve on, a review that finds problems stops the countdown."
         },
         "kairo.confirmDestructive": {
           "type": "boolean",

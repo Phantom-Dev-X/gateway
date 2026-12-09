@@ -5,6 +5,7 @@ import { append, bumpThinking, noteForCall } from "../chat/conversation";
 import { describeTool } from "../chat/toolLabels";
 import { attachStepNote } from "../chat/stepNotes";
 import { addReview, closeAllReviews, closeReview, discardReviews } from "./review";
+import { closeAllCountdowns, discardCountdowns, endCountdown, registerCountdown } from "./countdown";
 import type { ApprovalKind, SupabaseApproval } from "../../shared/protocol";
 
 const open = new Map<string, HTMLElement>();
@@ -24,7 +25,7 @@ function card(title: string, icon: string, desc: string, detail?: string) {
   return c;
 }
 
-interface WireOpts { extra?: { label: string; scope: "project"; title: string }; review?: boolean; autoReview?: boolean }
+interface WireOpts { extra?: { label: string; scope: "project"; title: string }; review?: boolean; autoReview?: boolean; verb?: string }
 
 function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts = {}) {
   const actions = $(".approval-actions", c);
@@ -35,6 +36,7 @@ function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts
     open.delete(callId);
     appliers.delete(callId);
     closeReview(callId);
+    endCountdown(callId);
     const st = $(".approval-state", c) as HTMLElement;
     st.textContent = approved ? "APPROVED" : feedback ? "SENT BACK" : "DENIED";
     st.style.color = approved ? "var(--green)" : feedback ? "var(--amber)" : "var(--red)";
@@ -55,6 +57,8 @@ function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts
     actions.append(always);
   }
   if (opts.review) addReview(callId, c, (feedback) => finish(false, undefined, feedback), opts.autoReview);
+  // Shown only if the host starts an auto-approve countdown for this card.
+  registerCountdown(callId, c, () => finish(true), opts.verb);
   attachStepNote($(".interaction-head", c) as HTMLElement, noteForCall(callId), (panel) => $(".interaction-body", c).prepend(panel));
   open.set(callId, c);
   append(c, true);
@@ -100,6 +104,19 @@ function retryBanner(c: HTMLElement, retry: NonNullable<SupabaseApproval["retry"
 }
 
 /** Reads (when auto-approve reads is off), screenshot fetches and file edits. */
+/** The auto-approve countdown ran out: show the card as approved (the host already went ahead). */
+export function autoApproveCard(callId: string): boolean {
+  const apply = appliers.get(callId);
+  const c = open.get(callId);
+  if (!apply || !c) return false;
+  apply(true);
+  const st = $(".approval-state", c) as HTMLElement;
+  st.textContent = "AUTO-APPROVED";
+  st.style.color = "var(--cyan)";
+  $(".approval-actions", c).innerHTML = `<span class="answer-sent">Auto-approved after the countdown.</span>`;
+  return true;
+}
+
 export function addApprovalCard(callId: string, kind: ApprovalKind, name: string, args: string, path?: string, supabase?: SupabaseApproval, autoReview = false) {
   if (kind === "supabase" && supabase) {
     const c = card(supabase.title || "Supabase change", ICON.database, `Kairo wants to change your Supabase project “${supabase.project}”. Nothing runs until you allow it.`, supabase.detail || undefined);
@@ -115,7 +132,7 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
       : "Kairo can't undo this kind of change.";
     $(".interaction-desc", c).after(undo);
     if (supabase.retry) retryBanner(c, supabase.retry);
-    wire(callId, c, "Allow", { extra: supabase.risks.length ? undefined : { label: "Always allow for this project", scope: "project", title: "Changes to this project run without asking from now on (risky ones still ask while “Always confirm destructive actions” is on). Turn it off in Settings → Supabase." }, review: true, autoReview });
+    wire(callId, c, "Allow", { extra: supabase.risks.length ? undefined : { label: "Always allow for this project", scope: "project", title: "Changes to this project go ahead by themselves from now on, after a 5-second countdown you can stop (risky ones still ask while “Always confirm destructive actions” is on). Turn it off in Settings → Supabase." }, review: true, autoReview, verb: "runs" });
     return;
   }
   if (kind === "file" || kind === "planFile") {
@@ -123,7 +140,7 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
     const desc = kind === "planFile"
       ? `This file is not in the approved plan. Kairo wants to ${verb} it too.`
       : `Kairo wants to ${verb} this file. Allowing it covers more edits to this file in this request.`;
-    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, editPreview(name, args) || path || describeTool(name, args).detail || undefined), "Allow");
+    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, editPreview(name, args) || path || describeTool(name, args).detail || undefined), "Allow", { review: true, autoReview, verb: "is applied" });
     return;
   }
   const d = describeTool(name, args);
@@ -145,10 +162,11 @@ export function applyApproval(callId: string, approved: boolean, scope?: string,
 }
 
 /** Another chat was opened: forget the old chat's cards without marking them stopped. */
-export function discardApprovals() { open.clear(); ran.clear(); appliers.clear(); discardReviews(); }
+export function discardApprovals() { open.clear(); ran.clear(); appliers.clear(); discardReviews(); discardCountdowns(); }
 
 export function closeOpenApprovals() {
   closeAllReviews();
+  closeAllCountdowns();
   ran.clear();
   for (const c of open.values()) {
     const st = $(".approval-state", c) as HTMLElement;

@@ -232,6 +232,9 @@ Money, payouts, bank details, auth, permissions and personal data are high stake
 - After a failed attempt, re-check the whole change against this list, not only the line that failed.
 When you propose such a change, state in one line what you checked.`);
 
+  if (mode === "build" && !opts.reviewOnly) sections.push(`# Second opinion
+**Add "second_opinion": true to run_command, edit_file or write_file whenever you are not sure it is right, and ALWAYS for risky work: money, payments, bank details, login/auth, permissions, deleting or overwriting data, migrations, deploy/publish, git push/reset.** A different AI checks it before it runs and the user sees the verdict; say what worries you in "second_opinion_focus". If it finds problems, the user may send you its fixes: apply all of them. Supabase changes are checked automatically.`);
+
   sections.push(`# Judgment
 - Ask when something important is missing: which project, folder or file; what exactly should happen; which of several options; anything destructive or only the user can decide. Ask with ask_question (2-4 options) before searching widely or guessing. Small details the code settles: decide, proceed and state the assumption.
 - Do what was asked — no more, no less; mention worthwhile extras instead.

@@ -5,7 +5,8 @@ import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { append, bumpThinking, scrollDown, takeStepNote } from "../chat/conversation";
 import { attachStepNote } from "../chat/stepNotes";
-import { closeReview } from "./review";
+import { addReview, closeReview, restoreReviewButton } from "./review";
+import { closeAllCountdowns, discardCountdowns, endCountdown, registerCountdown } from "./countdown";
 import type { TerminalStatus } from "../../shared/protocol";
 
 const MAX_KEEP = 4000;
@@ -26,13 +27,16 @@ function setState(card: HTMLElement, text: string, color: string) {
   st.style.color = color;
 }
 
-/** A terminal request: Run once / Allow this session / Reject, or "auto-approved" straight to output. */
-/** Terminal commands have no second opinion (only Supabase changes do). */
-export function addTerminalCard(callId: string, command: string, cwd: string, status: "pending" | "auto", reason?: string) {
+/**
+ * A terminal request: Run once / Allow this session / Reject, or "auto-approved" straight to output.
+ * "countdown": the same buttons, but it runs by itself after the auto-approve countdown (or after
+ * the second opinion Kairo asked for says it looks right). Waiting cards have a Second opinion button.
+ */
+export function addTerminalCard(callId: string, command: string, cwd: string, status: "pending" | "auto" | "countdown", reason?: string) {
   const card = shell(command, cwd, reason);
   const note = takeStepNote() || undefined;
   attachStepNote($(".interaction-head", card) as HTMLElement, note, (panel) => $(".interaction-body", card).prepend(panel));
-  cards.set(callId, { card, command, output: "", status, reason, note });
+  cards.set(callId, { card, command, output: "", status: status === "countdown" ? "pending" : status, reason, note });
   const actions = $(".approval-actions", card);
   if (status === "auto") {
     card.classList.add("auto");
@@ -67,10 +71,27 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
       });
       deny.addEventListener("click", () => decide(callId, false));
       actions.append(run, ...(reason ? [] : [session]), tell, deny);
+      restoreReviewButton(callId);
     };
     choices();
+    addReview(callId, card, (feedback) => decide(callId, false, "once", feedback));
+    if (status === "countdown") {
+      setState(card, "AUTO-APPROVE", "var(--cyan)");
+      ($(".interaction-desc", card) as HTMLElement).textContent = "Kairo wants to run this command. Auto-approve runs it by itself unless you stop it.";
+      registerCountdown(callId, card, () => decide(callId, true, "once"), "runs");
+    }
   }
   append(card, true);
+}
+
+/** The auto-approve countdown ran out: the command runs (the host already approved it). */
+export function autoApproveTerminal(callId: string): boolean {
+  const entry = cards.get(callId);
+  if (!entry || entry.status !== "pending") return false;
+  decide(callId, true, "once", undefined, true);
+  setState(entry.card, "AUTO-APPROVED", "var(--cyan)");
+  ($(".approval-actions", entry.card) as HTMLElement).innerHTML = `<span class="answer-sent">Auto-approved after the countdown.</span>`;
+  return true;
 }
 
 /** "You told Kairo: …" under a command that was not run. */
@@ -89,13 +110,14 @@ export function applyTerminalDecision(callId: string, approved: boolean, scope?:
 }
 
 /** Another chat was opened: forget the old chat's cards (nothing is recorded). */
-export function discardTerminals() { cards.clear(); }
+export function discardTerminals() { cards.clear(); discardCountdowns(); }
 
 function decide(callId: string, approved: boolean, scope: "once" | "session" = "once", feedback?: string, silent = false) {
   const entry = cards.get(callId);
   if (!entry) return;
   if (entry.status !== "pending") return;
   closeReview(callId);
+  endCountdown(callId);
   const { card } = entry;
   const actions = $(".approval-actions", card);
   if (approved) {
@@ -140,6 +162,7 @@ export function terminalEnd(callId: string, exitCode: number | null, ok: boolean
   if (rejected) {
     if (entry.status === "pending") { setState(entry.card, "NOT RUN", "#7f8ca2"); $(".approval-actions", entry.card).innerHTML = `<span class="answer-sent" style="color:#7f8ca2">Not run.</span>`; }
     closeReview(callId);
+    endCountdown(callId);
     record({ kind: "terminal", command: entry.command, output: "", exitCode: null, status: "rejected", reason: entry.reason, ...(entry.feedback ? { feedback: entry.feedback.slice(0, 2000) } : {}), ...(entry.note ? { note: entry.note.slice(0, 6000) } : {}) });
     return;
   }
@@ -171,5 +194,6 @@ export function addTerminalStatic(command: string, output: string, exitCode: num
 
 /** Stop pressed: pending cards can no longer be approved. */
 export function closeOpenTerminals() {
+  closeAllCountdowns();
   for (const [id, entry] of cards) if (entry.status === "pending") terminalEnd(id, null, false);
 }

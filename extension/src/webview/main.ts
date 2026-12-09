@@ -19,10 +19,11 @@ import { showWelcome } from "./chat/welcome";
 import { onMapProgress, onMapState, openWorkspaceMap } from "./chat/workspaceMap";
 import { replay } from "./chat/replay";
 import { addQuestionCard, closeOpenQuestions, applyAnswer, discardQuestions } from "./cards/question";
-import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals, applyTerminalDecision, discardTerminals } from "./cards/terminal";
-import { addApprovalCard, addImageApprovalCard, approvalResult, closeOpenApprovals, applyApproval, discardApprovals } from "./cards/approval";
+import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals, applyTerminalDecision, discardTerminals, autoApproveTerminal } from "./cards/terminal";
+import { addApprovalCard, addImageApprovalCard, approvalResult, closeOpenApprovals, applyApproval, discardApprovals, autoApproveCard } from "./cards/approval";
+import { countdownMessage } from "./cards/countdown";
 import { reviewResult } from "./cards/review";
-import { addPlanProposal, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed, applyPlanDecision, discardPlans } from "./cards/plan";
+import { addPlanProposal, autoApprovePlan, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed, applyPlanDecision, discardPlans } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions, renderTextSizes, renderSupabase } from "./views/settings";
 import { applyInitialTextSizes, applyTextSizes, textSizes } from "./core/textSize";
@@ -248,6 +249,11 @@ function onHost(msg: ToWebview) {
     case "approvalRequest": chat.notesDone(); chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args, msg.path, msg.supabase, msg.review === "auto"); break;
     case "approvalResult": approvalResult(msg.callId, msg.ok, msg.text); break;
     case "reviewResult": reviewResult(msg); break;
+    case "approvalCountdown": countdownMessage(msg); break;
+    case "autoApproved":
+      if (!autoApproveTerminal(msg.callId) && !autoApproveCard(msg.callId)) autoApprovePlan(msg.callId);
+      chat.bumpThinking("Continuing");
+      break;
     case "imageApprovalRequest": chat.hideThinking(); addImageApprovalCard(msg.callId, msg.filename, msg.provider, msg.reason, msg.question); break;
     case "questionRequest": chat.notesDone(); chat.finishAssistant(); chat.hideThinking(); addQuestionCard(msg.callId, msg.question, msg.options); break;
     case "terminalRequest":

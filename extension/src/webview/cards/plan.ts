@@ -5,6 +5,7 @@ import { record, schedulePersist, state } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { append, bumpThinking } from "../chat/conversation";
+import { endCountdown, registerCountdown } from "./countdown";
 import type { PlanCardStatus, PlanDraft } from "../../shared/protocol";
 
 /* ================= Build mode: propose_plan ================= */
@@ -36,7 +37,7 @@ function setStatus(c: HTMLElement, status: PlanCardStatus, feedback?: string) {
   st.style.color = color;
   const actions = $(".approval-actions", c);
   if (status === "read") actions.innerHTML = `<span class="answer-sent">Read-only plan — Kairo continues automatically.</span>`;
-  else if (status === "auto") actions.innerHTML = `<span class="answer-sent">Auto-approved by your “file edits” setting.</span>`;
+  else if (status === "auto") actions.innerHTML = `<span class="answer-sent">Auto-approved after the countdown (your “file edits” setting).</span>`;
   else if (status === "approved") actions.innerHTML = `<span class="answer-sent">Approved — Kairo is carrying it out.</span>`;
   else if (status === "changes") actions.innerHTML = `<span class="answer-sent" style="color:#edc783">You asked for changes${feedback ? `: “${esc(feedback)}”` : ""}</span>`;
   else if (status === "rejected") actions.innerHTML = `<span class="answer-sent" style="color:#f3b3ba">Rejected — no files will be changed.</span>`;
@@ -46,6 +47,15 @@ function setStatus(c: HTMLElement, status: PlanCardStatus, feedback?: string) {
 const pending = new Map<string, { card: HTMLElement; data: ProposalData }>();
 /** Apply a decision made earlier (a chat played back after it worked off screen). */
 const appliers = new Map<string, (approved: boolean, feedback?: string) => void>();
+/** The auto-approve countdown ran out on a plan card. */
+const autoAppliers = new Map<string, () => void>();
+
+export function autoApprovePlan(callId: string): boolean {
+  const apply = autoAppliers.get(callId);
+  if (!apply) return false;
+  apply();
+  return true;
+}
 
 export function addPlanProposal(callId: string, p: ProposalData, status: "read" | "auto" | "pending") {
   const c = proposalCard(p, status);
@@ -58,12 +68,14 @@ export function addPlanProposal(callId: string, p: ProposalData, status: "read" 
   const change = el("button", "btn small", "Request changes");
   const reject = el("button", "btn danger small", "Reject");
   actions.append(approve, change, reject);
-  const decide = (approved: boolean, feedback?: string, silent = false) => {
+  const decide = (approved: boolean, feedback?: string, silent = false, auto = false) => {
     if (!pending.has(callId)) return;
     pending.delete(callId);
     appliers.delete(callId);
+    autoAppliers.delete(callId);
+    endCountdown(callId);
     state.awaitingPlan = false;
-    const st: PlanCardStatus = approved ? "approved" : feedback ? "changes" : "rejected";
+    const st: PlanCardStatus = auto ? "auto" : approved ? "approved" : feedback ? "changes" : "rejected";
     setStatus(c, st, feedback);
     record({ kind: "plan", ...p, status: st, feedback });
     if (silent) return;
@@ -71,6 +83,9 @@ export function addPlanProposal(callId: string, p: ProposalData, status: "read" 
     bumpThinking(approved ? "Starting" : "Revising");
   };
   appliers.set(callId, (approved, feedback) => decide(approved, feedback, true));
+  autoAppliers.set(callId, () => decide(true, undefined, true, true));
+  // Auto-approve on: the host counts down on this card first.
+  registerCountdown(callId, c, () => decide(true), "starts");
   approve.addEventListener("click", () => decide(true));
   reject.addEventListener("click", () => decide(false));
   change.addEventListener("click", () => {
@@ -103,10 +118,12 @@ export function applyPlanDecision(callId: string, approved: boolean, feedback?: 
 }
 
 /** Another chat was opened: forget the old chat's plan cards (nothing is recorded). */
-export function discardPlans() { pending.clear(); appliers.clear(); activeDraft = null; state.awaitingPlan = false; }
+export function discardPlans() { pending.clear(); appliers.clear(); autoAppliers.clear(); activeDraft = null; state.awaitingPlan = false; }
 
 export function closeOpenPlans() {
   appliers.clear();
+  autoAppliers.clear();
+  for (const id of pending.keys()) endCountdown(id);
   for (const { card, data } of pending.values()) {
     setStatus(card, "cancelled");
     record({ kind: "plan", ...data, status: "cancelled" });

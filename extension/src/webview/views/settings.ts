@@ -11,16 +11,16 @@ interface Row { key: PermissionKey; title: string; desc: string; icon: string }
 const SECTIONS: { label: string; rows: Row[] }[] = [
   { label: "Workspace access", rows: [
     { key: "autoReads", title: "Auto-approve file reads", desc: "Read, search and inspect files in this workspace", icon: ICON.read },
-    { key: "autoEdits", title: "Auto-approve file edits", desc: "Edit files without asking (off: asks once per file, or waits for plan approval)", icon: ICON.edit },
+    { key: "autoEdits", title: "Auto-approve file edits", desc: "Edit files without asking, after a 5-second countdown you can stop (off: asks once per file, or waits for plan approval)", icon: ICON.edit },
     { key: "planFirst", title: "Plan first in Build mode", desc: "Show a plan to approve before Build edits anything", icon: ICON.plan },
   ] },
   { label: "Terminal access", rows: [
-    { key: "autoTerminal", title: "Auto-approve terminal commands", desc: "Run commands without a one-time approval", icon: ICON.terminal },
+    { key: "autoTerminal", title: "Auto-approve terminal commands", desc: "Run commands without a one-time approval, after a 5-second countdown you can stop", icon: ICON.terminal },
     { key: "autoChecks", title: "Run checks without asking", desc: "Build mode: build, type check, lint and existing tests (npm run build, npx tsc, npm test…) run straight away so Kairo can test and fix its work", icon: ICON.terminal },
   ] },
   { label: "Safety controls", rows: [
     { key: "confirmDestructive", title: "Always confirm destructive actions", desc: "Keep a confirmation for deletes, resets and high-impact commands", icon: ICON.shield },
-    { key: "autoReview", title: "Second opinion on important changes", desc: "Another AI checks sensitive Supabase changes (database security, money, auth, deletes) for mistakes and missed edge cases before you approve. Every Supabase card can also ask with “Second opinion”. Terminal commands and file edits are not reviewed", icon: ICON.shield },
+    { key: "autoReview", title: "Second opinion on important changes", desc: "Another AI checks a change for mistakes and missed edge cases before it goes ahead: sensitive Supabase changes always, and terminal commands or file edits when Kairo asks for it. Supabase, terminal and file cards also have a “Second opinion” button", icon: ICON.shield },
   ] },
 ];
 
@@ -213,7 +213,7 @@ export function renderSupabase(state: SupabaseStateView) {
       (selected ? `<div class="sb-line"><button class="btn small" data-sb="test"${busy ? " disabled" : ""}>${busy === "test" ? "Testing…" : "Test connection"}</button></div>` : "") +
       `</div></div>`;
     if (selected) {
-      html += `<div class="settingrow"><div class="settingicon">${ICON.shield}</div><div class="settingcopy"><strong>Run changes without asking (this project)</strong><small>Off: every change shows its SQL or details and waits for Allow. Risky changes (deletes without WHERE, drops, turning off row level security) still ask while “Always confirm destructive actions” is on.</small></div>` +
+      html += `<div class="settingrow"><div class="settingicon">${ICON.shield}</div><div class="settingcopy"><strong>Run changes without asking (this project)</strong><small>On: each change shows its card and goes ahead after a 5-second countdown you can stop. Off: every change shows its SQL or details and waits for Allow. Risky changes (deletes without WHERE, drops, turning off row level security) still ask while “Always confirm destructive actions” is on.</small></div>` +
         `<button class="toggle${state.autoAllow ? " on" : ""}" role="switch" aria-checked="${state.autoAllow}" data-sb="autoAllow"></button></div>`;
     }
   }

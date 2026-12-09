@@ -45,7 +45,7 @@ interface ChatSession {
 }
 
 /** Events that can change a chat's state in the chat list (running, needs you…). */
-const LIST_EVENTS = new Set<ToWebview["type"]>(["busy", "chatEnd", "approvalRequest", "imageApprovalRequest", "questionRequest", "terminalRequest", "planProposal", "draftPlan", "planReady", "approvalResult", "terminalEnd", "planCleared"]);
+const LIST_EVENTS = new Set<ToWebview["type"]>(["busy", "chatEnd", "approvalRequest", "imageApprovalRequest", "questionRequest", "terminalRequest", "planProposal", "draftPlan", "planReady", "approvalResult", "terminalEnd", "planCleared", "autoApproved"]);
 const QUEUE_KEY = "kairo.queue.v1";
 
 /** Confirmation shown before a permission is switched to the less safe value. */
@@ -1256,6 +1256,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         break;
       }
       case "review": if (typeof msg.callId === "string") void this.cur.loop.review(msg.callId); break;
+      case "holdApproval": if (typeof msg.callId === "string") this.cur.loop.holdApproval(msg.callId); break;
       case "attachActiveFile": this.attachActiveFile(); break;
       case "attachDropped": await this.attachPath(msg.path); break;
       case "voice": await this.voice(msg.action); break;

@@ -103,7 +103,7 @@ function terminalAgent(command, perms) {
       return { content: 'ok', tool_calls: [], finish_reason: 'stop' };
     },
   };
-  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj', getPermissions: () => P(perms) });
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj', getPermissions: () => P(perms), autoApproveMs: 10 });
   return { agent, events, toolMsg: () => agent.conversationSnapshot().messages.find(m => m.role === 'tool')?.content || '' };
 }
 const waitFor = async (pred) => { for (let i = 0; i < 400 && !pred(); i++) await new Promise(r => setTimeout(r, 5)); assert.ok(pred(), 'condition not reached'); };
@@ -135,10 +135,13 @@ test('rejecting a command never runs it and tells the model not to retry unchang
   assert.match(toolMsg(), /rejected this command/);
 });
 
-test('auto-approved commands run without asking and the card says so', async () => {
+test('auto-approved commands run after the countdown without a click, and the card says so', async () => {
   const { agent, events } = terminalAgent('echo auto', { autoTerminal: true });
   await agent.send('run it', [], 'SONNET', { forceMode: 'build' });
-  assert.equal(events.find(e => e.type === 'terminalRequest').status, 'auto');
+  const req = events.find(e => e.type === 'terminalRequest');
+  assert.equal(req.status, 'countdown');
+  assert.ok(events.some(e => e.type === 'approvalCountdown' && e.callId === req.callId && e.until));
+  assert.ok(events.some(e => e.type === 'autoApproved' && e.callId === req.callId));
   assert.equal(events.some(e => e.type === 'approvalRequest'), false);
   assert.equal(events.find(e => e.type === 'terminalEnd').ok, true);
 });
@@ -172,7 +175,8 @@ test('Plan mode runs inspection commands under the normal terminal settings', as
   const { agent, events, toolMsg } = terminalAgent('echo inspected', { autoTerminal: true });
   await agent.send('check', [], 'SONNET', { forceMode: 'plan' });
   const req = events.find(e => e.type === 'terminalRequest');
-  assert.equal(req.status, 'auto');
+  assert.equal(req.status, 'countdown', 'terminal auto-approve counts down first');
+  assert.ok(events.some(e => e.type === 'autoApproved' && e.callId === req.callId));
   assert.match(toolMsg(), /inspected/);
 });
 
@@ -397,7 +401,7 @@ function editingAgent(steps, perms) {
       return { content: '', tool_calls: step.map((c, i) => ({ id: `c${bodies.length}_${i}`, name: c[0], arguments: JSON.stringify(c[1]) })), finish_reason: 'tool_calls' };
     },
   };
-  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj', getPermissions: () => P({ autoEdits: true, ...perms }) });
+  const agent = new AgentLoop({ gateway, post: m => events.push(m), getMode: () => 'build', getRootName: () => 'proj', getPermissions: () => P({ autoEdits: true, ...perms }), autoApproveMs: 10 });
   return { agent, events, bodies };
 }
 const reminders = (bodies) => bodies.map(b => b.messages.filter(m => m.role === 'user' && /^\[Kairo: final check\]/.test(typeof m.content === 'string' ? m.content : '')).length);
@@ -414,8 +418,8 @@ test('code changed and no check run: Kairo reminds once, the check runs without 
   assert.equal(reminders(bodies).at(-1), 1, 'exactly one reminder');
   assert.match(bodies[2].messages.at(-1).content, /have not run a check since your last edit/);
   const req = events.find(e => e.type === 'terminalRequest');
-  assert.equal(req.status, 'auto', 'a check runs without asking');
-  assert.equal(events.some(e => e.type === 'approvalRequest'), false);
+  assert.equal(req.status, 'auto', 'a check runs without asking (no countdown)');
+  assert.ok(events.filter(e => e.type === 'approvalRequest').every(e => e.name === 'write_file'), 'only the file edit counted down');
   assert.equal(events.find(e => e.type === 'terminalEnd').ok, true);
 });
 

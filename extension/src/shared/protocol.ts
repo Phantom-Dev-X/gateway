@@ -328,11 +328,21 @@ export type ToWebview =
   /** What happened after an approved card ran (e.g. the SQL failed, so nothing was saved). */
   | { type: "approvalResult"; callId: string; ok: boolean; text: string }
   /** Second opinion on a card: running, then the verdict (or an error). */
-  | { type: "reviewResult"; callId: string; status: "running" | "done" | "error"; model?: string; verdict?: ReviewVerdict; summary?: string; issues?: ReviewIssue[]; error?: string }
+  | { type: "reviewResult"; callId: string; status: "running" | "done" | "error"; model?: string; verdict?: ReviewVerdict; summary?: string; issues?: ReviewIssue[]; error?: string; thinking?: string; asked?: string }
+  /**
+   * Auto-approve waits a few seconds so you can stop it: `until` (epoch ms) starts the countdown on a
+   * card; `held` stops it and says why (you stopped it, the second opinion is checking or found problems).
+   */
+  | { type: "approvalCountdown"; callId: string; until?: number; held?: string }
+  /** The countdown ran out: the card was approved automatically. */
+  | { type: "autoApproved"; callId: string }
   | { type: "imageApprovalRequest"; callId: string; filename: string; provider: string; reason: string; question: string }
   | { type: "questionRequest"; callId: string; question: string; options?: string[] }
-  /** Terminal card: status "pending" waits for Run once / Reject; "auto" runs straight away. */
-  | { type: "terminalRequest"; callId: string; command: string; cwd: string; status: "pending" | "auto"; reason?: string; review?: "auto" }
+  /**
+   * Terminal card: status "pending" waits for Run once / Reject; "auto" runs straight away; "countdown"
+   * runs by itself after the auto-approve countdown (or after the second opinion says it looks right).
+   */
+  | { type: "terminalRequest"; callId: string; command: string; cwd: string; status: "pending" | "auto" | "countdown"; reason?: string; review?: "auto" }
   | { type: "terminalOutput"; callId: string; chunk: string }
   | { type: "terminalEnd"; callId: string; exitCode: number | null; ok: boolean }
   | { type: "planProposal"; callId: string; summary: string; steps: string[]; files: string[]; verification?: string; kind: "read" | "edit"; status: "read" | "auto" | "pending" }
@@ -390,6 +400,8 @@ export type FromWebview =
   | { type: "answer"; callId: string; answer: string }
   /** "Second opinion" on an approval or terminal card. */
   | { type: "review"; callId: string }
+  /** "Wait, I'll decide" on a card that was counting down to auto-approve. */
+  | { type: "holdApproval"; callId: string }
   | { type: "planDecision"; callId: string; approved: boolean; feedback?: string }
   | { type: "attachActiveFile" }
   | { type: "attachDropped"; path: string }
