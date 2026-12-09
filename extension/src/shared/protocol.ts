@@ -403,6 +403,8 @@ export type FromWebview =
   | { type: "openChat"; id: string }
   | { type: "deleteChat"; id: string }
   | { type: "discussPlan"; keepChanges?: boolean }
+  /** "Tell Kairo…" on a plan: revise the plan with this instruction, in one go (it stays a plan). */
+  | { type: "revisePlan"; text: string }
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel; stageModels?: GatewayModel[] }
   | { type: "openFile"; path: string; line?: number; endLine?: number }

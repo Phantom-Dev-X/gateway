@@ -134,19 +134,21 @@ test('supabase_tools lists groups, then one group with exact parameters and the 
   assert.equal((await run('supabase_tools', { group: 'nope' })).isError, true);
 });
 
-test('supabase_tools also returns the database map (real columns), or says plainly when it could not be loaded', async () => {
+test('supabase_tools lists the table names (the columns come from supabase_map), or says plainly when it could not be loaded', async () => {
   const before = supabaseApi;
   try {
     supabaseApi = async () => jsonRes({ message: 'database is restarting' }, 500);
     const failed = textOf(await run('supabase_tools', {}));
-    assert.match(failed, /The database map could not be loaded: .*Read the tables with supabase_read supabase_overview/);
+    assert.match(failed, /The database map could not be loaded: .*Read the tables with supabase_read supabase_map/);
     assert.match(failed, /- database: /, 'the tool groups are still listed');
     const map = { tables: [{ schema: 'public', name: 'sellers', kind: 'table', rows: 3, rls: true, policies: 2, cols: [['id', 'uuid', false, true, true], ['store_logo', 'text', true, false, false]], fks: [] }], functions: [], enums: [], buckets: [] };
     supabaseApi = async (u) => (u.pathname.endsWith('/database/query') ? jsonRes([{ map: JSON.stringify(map) }], 201) : jsonRes({ message: 'no fake' }, 500));
     const ok = textOf(await run('supabase_tools', {}));
-    assert.match(ok, /Database map \(the real tables and columns: use these exact names; a column that is not listed does not exist\)/);
-    assert.match(ok, /^sellers \(~3 rows, RLS on, 2 policies\): id uuid PK, store_logo text\?$/m);
-    assert.doesNotMatch(textOf(await run('supabase_tools', { group: 'database' })), /Database map/, 'a group listing stays short');
+    assert.match(ok, /Database: Tables \(1\): sellers\. Functions \(RPC\): 0\. Storage buckets: none\./);
+    assert.match(ok, /run supabase_read \{"tool": "supabase_map"\}/);
+    assert.doesNotMatch(ok, /store_logo/, 'the columns are not sent every time');
+    assert.match(textOf(await run('supabase_tools', { group: 'database' })), /## supabase_map \(read\)/, 'supabase_map is a read tool of the database group');
+    assert.doesNotMatch(textOf(await run('supabase_tools', { group: 'database' })), /Database: Tables/, 'a group listing stays short');
   } finally { supabaseApi = before; }
 });
 

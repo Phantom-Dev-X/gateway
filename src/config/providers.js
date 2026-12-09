@@ -201,17 +201,24 @@ export const BUILTIN_PROVIDERS = {
  * Each group: chat models (main models, failover in order) plus Groq "stage workers". Groq entries
  * never answer normal chat; they carry out approved plan stages first (see buildStagePlanCandidates).
  */
+/**
+ * Weak free models taken out of OPUS ("Optus") in schema 7: too slow and too weak for the hardest
+ * work. Existing configs lose exactly these entries once; the user can add them back by hand.
+ */
+export const REMOVED_FROM_OPUS_V7 = [
+  { providerId: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+  { providerId: 'kilo', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+  { providerId: 'kilo', modelId: 'particle-ai/particle-1:free' }
+];
+
 export const DEFAULT_GROUPS = {
   OPUS: [
     { id: 'opus-1', providerId: 'gemini', modelId: 'gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview', enabled: true },
-    { id: 'opus-3', providerId: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free', displayName: 'OpenRouter Nemotron 3 Ultra 550B (:free)', enabled: true },
     { id: 'opus-4', providerId: 'sambanova', modelId: 'DeepSeek-R1', displayName: 'SambaNova DeepSeek R1', enabled: true },
     { id: 'opus-4b', providerId: 'sambanova', modelId: 'GLM-5.3', displayName: 'SambaNova GLM-5.3', enabled: true },
     { id: 'opus-5', providerId: 'mistral', modelId: 'mistral-large-latest', displayName: 'Mistral Large', enabled: true },
     { id: 'opus-cf-1', providerId: 'cloudflare', modelId: '@cf/openai/gpt-oss-120b', displayName: 'Cloudflare GPT-OSS 120B', enabled: true },
     { id: 'opus-cf-2', providerId: 'cloudflare', modelId: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', displayName: 'Cloudflare Llama 3.3 70B', enabled: true },
-    { id: 'opus-kilo-main', providerId: 'kilo', modelId: 'particle-ai/particle-1:free', displayName: 'Kilo main: Particle-1 (free)', enabled: true },
-    { id: 'opus-kilo-backup', providerId: 'kilo', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free', displayName: 'Kilo backup: Nemotron 3 Ultra (free)', enabled: true },
     { id: 'opus-cohere-main', providerId: 'cohere', modelId: 'command-a-plus-05-2026', displayName: 'Cohere main: Command A+', enabled: true },
     { id: 'opus-cohere-backup', providerId: 'cohere', modelId: 'command-a-reasoning-08-2025', displayName: 'Cohere backup: Command A Reasoning', enabled: true },
     { id: 'opus-nvidia-main', providerId: 'nvidia', modelId: 'nvidia/nemotron-3-ultra-550b-a55b', displayName: 'NVIDIA main: Nemotron 3 Ultra 550B', enabled: true },

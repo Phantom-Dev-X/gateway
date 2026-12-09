@@ -20,6 +20,8 @@ import {
   listKeys,
   markKeyStatus,
   resetGroupsToDefault,
+  removeModelFromGroup,
+  moveModelToGroup,
   updateGroup,
   updateKey,
   getVision,
@@ -539,6 +541,27 @@ router.post('/groups/:groupName/models', (req, res) => {
   try {
     const created = addModelToGroup(req.params.groupName.toUpperCase(), req.body || {});
     res.status(201).json({ model: created });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Remove a model from a group for good (the dashboard asks first).
+router.delete('/groups/:groupName/models/:entryId', (req, res) => {
+  try {
+    const removed = removeModelFromGroup(req.params.groupName.toUpperCase(), req.params.entryId);
+    res.json({ ok: true, removed });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Move a model to another group: { to: "OPUS" | "SONNET" | "HAIKU" }. No duplicates in the target.
+router.post('/groups/:groupName/models/:entryId/move', (req, res) => {
+  try {
+    const to = String(req.body?.to || '').toUpperCase();
+    const result = moveModelToGroup(req.params.groupName.toUpperCase(), req.params.entryId, to);
+    res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

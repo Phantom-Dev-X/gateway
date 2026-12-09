@@ -1,8 +1,9 @@
 /**
- * Second opinion: before the user approves a change (SQL, a terminal command, a file edit), another
- * model reviews it against what the user asked for and lists real problems and missed edge cases.
- * Sensitive changes (security, money, auth, deletes, risky commands) are reviewed automatically
- * when the "Second opinion" setting is on; any card can ask for one with a button.
+ * Second opinion: before the user approves a Supabase change (SQL, schema, storage, settings),
+ * another model reviews it against what the user asked for and lists real problems and missed edge
+ * cases. Sensitive changes (security, money, auth, deletes) are reviewed automatically when the
+ * "Second opinion" setting is on; every Supabase card can ask for one with a button. Terminal
+ * commands and file edits have no second opinion (0.16.30: the user asked for Supabase only).
  */
 import type { GatewayModel } from "../shared/models";
 import type { ReviewIssue, ReviewVerdict } from "../shared/protocol";
@@ -79,7 +80,7 @@ export function reviewMessages(subject: ReviewSubject, ctx: { goal: string; note
     "Judge whether the change achieves the user's goal correctly and safely, and look hard for missed edge cases. Check in particular:",
     CHECKS[subject.kind],
     "Report only real problems that matter, each with a concrete fix (exact SQL/code where possible). No style nitpicks, no praise, no restating the change.",
-    "Reply with ONLY this JSON, nothing else: {\"verdict\":\"ok\"|\"issues\",\"summary\":\"one plain sentence a non-expert understands\",\"issues\":[{\"severity\":\"high\"|\"medium\"|\"low\",\"problem\":\"plain words\",\"fix\":\"what to change\"}]}",
+    "Do NOT write out your reasoning or notes: think silently, then reply with ONLY this JSON, nothing before or after it: {\"verdict\":\"ok\"|\"issues\",\"summary\":\"one plain sentence a non-expert understands\",\"issues\":[{\"severity\":\"high\"|\"medium\"|\"low\",\"problem\":\"plain words\",\"fix\":\"what to change\"}]}",
     "Use \"ok\" with an empty issues list when you find nothing that needs changing.",
   ].join("\n");
   const user = [
@@ -91,14 +92,38 @@ export function reviewMessages(subject: ReviewSubject, ctx: { goal: string; note
   return [{ role: "system", content: system }, { role: "user", content: user }];
 }
 
-/** The reviewer's JSON answer (tolerates code fences and text around it). */
+/**
+ * JSON objects in a text that has a "verdict" key, newest last. Models sometimes write their notes
+ * first (with braces of their own in them), so the first "{" is not always where the answer starts.
+ */
+function verdictObjects(raw: string): any[] {
+  const found: any[] = [];
+  const starts: number[] = [];
+  // Only braces that open a JSON object with keys ({"…), so pages of notes stay quick to scan.
+  for (let i = raw.indexOf("{"); i >= 0; i = raw.indexOf("{", i + 1)) if (/^\{\s*"/.test(raw.slice(i, i + 20))) starts.push(i);
+  for (const start of starts) {
+    let depth = 0; let inStr = false; let esc = false;
+    for (let i = start; i < raw.length; i++) {
+      const c = raw[i];
+      if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) {
+        try { const j = JSON.parse(raw.slice(start, i + 1)); if (j && typeof j === "object" && "verdict" in j) found.push(j); } catch { /* not JSON */ }
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+/** The reviewer's JSON answer (tolerates code fences, thinking and notes around it). */
 export function parseReview(text: string): { verdict: ReviewVerdict; summary: string; issues: ReviewIssue[] } {
-  const raw = String(text || "").trim();
-  const start = raw.indexOf("{");
-  const end = raw.lastIndexOf("}");
-  if (start >= 0 && end > start) {
+  const raw = String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const objects = verdictObjects(raw);
+  if (objects.length) {
     try {
-      const j = JSON.parse(raw.slice(start, end + 1));
+      const j = objects[objects.length - 1];
       const issues: ReviewIssue[] = (Array.isArray(j.issues) ? j.issues : [])
         .map((i: any) => ({
           severity: (["high", "medium", "low"].includes(String(i?.severity).toLowerCase()) ? String(i.severity).toLowerCase() : "medium") as ReviewIssue["severity"],
@@ -111,7 +136,18 @@ export function parseReview(text: string): { verdict: ReviewVerdict; summary: st
       return { verdict, summary: String(j.summary ?? "").trim().slice(0, 600) || (issues.length ? `${issues.length} problem${issues.length === 1 ? "" : "s"} found.` : "No problems found."), issues };
     } catch { /* fall through */ }
   }
-  return { verdict: "unclear", summary: raw ? clip(raw, 1500) : "The reviewer gave no answer.", issues: [] };
+  // Never show the reviewer's raw notes as the verdict (they can be pages of thinking).
+  return { verdict: "unclear", summary: raw ? UNREADABLE : "The reviewer gave no answer.", issues: [] };
+}
+
+export const UNREADABLE = "The reviewer wrote notes instead of a clear verdict, so there is no result. Nothing was decided for you: Allow, Deny, or ask again.";
+
+/** A second, short request that turns a reviewer's notes into the JSON verdict. */
+export function repairMessages(notes: string) {
+  return [
+    { role: "system", content: "You turn a code reviewer's notes into its verdict. Reply with ONLY this JSON, nothing else: {\"verdict\":\"ok\"|\"issues\",\"summary\":\"one plain sentence a non-expert understands\",\"issues\":[{\"severity\":\"high\"|\"medium\"|\"low\",\"problem\":\"plain words\",\"fix\":\"what to change\"}]}. Include only real problems the notes found (not things they only wondered about and then found fine). Use \"ok\" with an empty list when the notes found nothing that needs changing." },
+    { role: "user", content: `The reviewer's notes:\n${notes.length > 12000 ? `…${notes.slice(-12000)}` : notes}` },
+  ];
 }
 
 /** What the assistant is told when the user sends the reviewer's findings back. */

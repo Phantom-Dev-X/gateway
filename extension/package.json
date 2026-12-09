@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.29",
+  "version": "0.16.30",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -149,7 +149,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Second opinion: before you approve a sensitive change (SQL touching security, money, auth or deleting data, risky commands, edits to auth/payment files), another model (Optus, or Sonnet when Optus is working) reviews it for mistakes and missed edge cases. Every approval card also has a Second opinion button."
+          "description": "Second opinion (Supabase changes only): before you approve a sensitive Supabase change (SQL touching security, money, auth or deleting data), another model (Optus, or Sonnet when Optus is working) reviews it for mistakes and missed edge cases. Every Supabase approval card also has a Second opinion button. Terminal commands and file edits are not reviewed."
         },
         "kairo.confirmDestructive": {
           "type": "boolean",
@@ -205,7 +205,7 @@
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "description": "Safety limit: if even the kept requests exceed this many tokens, older ones among them are archived too (the newest request is always kept). 0 = automatic: 85% of the model's context window."
+          "description": "Safety limit: if even the kept requests exceed this many tokens, older ones among them are archived too (the newest request is always kept). 0 = automatic: 70% of the model's context window."
         },
         "kairo.workspaceMap.autoRefresh": {
           "type": "boolean",

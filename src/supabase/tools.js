@@ -1,7 +1,7 @@
 // The Supabase tools Kairo (and later Claude Desktop) can use, in groups that are loaded on
 // demand. Each tool says whether a call changes something (Kairo asks before changes) and what the
 // approval card shows. Calls run against one project of one saved connection.
-import { explainSqlError, invalidateSchemaMap } from './schemaMap.js';
+import { explainSqlError, formatSchemaMap, getSchemaMap, invalidateSchemaMap } from './schemaMap.js';
 import { mgmt, runSql, storage, projectUrl, SupabaseError } from './api.js';
 import { overviewSql, describeRelationSql, describeFunctionSql, listSql, LIST_KINDS, activitySql, cronInstalledSql } from './catalog.js';
 import { getConnection } from './store.js';
@@ -223,6 +223,12 @@ const str = (description) => ({ type: 'string', description });
 const SCHEMAS_PARAM = { type: 'array', items: { type: 'string' }, description: 'Schemas to include (default: every schema you created, e.g. public; Supabase\'s own auth/storage/… only when named).' };
 
 export const TOOLS = [
+  {
+    name: 'supabase_map', group: 'database',
+    description: 'The full map of the database in one short text: every table with its real columns (types, primary keys, which can be NULL, foreign keys → table.column), RLS on/off, row estimates, functions (RPCs) with their arguments, enums and storage buckets. Call it before writing SQL or app code that reads or writes the database, and use exactly these names (a column that is not listed does not exist). For one table in depth (policies, triggers, indexes) use supabase_describe.',
+    parameters: {}, required: [],
+    run: async (ctx) => formatSchemaMap(await getSchemaMap(ctx.connection, ctx.ref, { fetchImpl: ctx.fetchImpl })) || 'The map could not be read. Use supabase_overview instead.'
+  },
   {
     name: 'supabase_overview', group: 'database',
     description: 'Map of the connected Supabase database: schemas, tables/views (row estimates, RLS on/off, policy/trigger counts), functions (RPCs), enums, extensions, storage buckets. Call this first to learn the database.',

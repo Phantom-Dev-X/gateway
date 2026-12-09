@@ -133,6 +133,38 @@ function draftBlock(d: PlanDraft, finalized: boolean) {
   return b;
 }
 
+/**
+ * "Tell Kairo…": a small text box under a plan's buttons. Kairo revises the plan with what the
+ * user types, in one go, and shows the complete revised plan again. Returns the box element.
+ */
+export function tellKairoBox(onSend: (text: string) => void, onCancel: () => void): HTMLElement {
+  const box = el("div", "tell-plan");
+  const input = el("textarea", "tell-plan-input") as HTMLTextAreaElement;
+  input.rows = 3;
+  input.placeholder = "What should change in the plan? e.g. \"also update the settings page\" or \"skip step 3\"";
+  input.setAttribute("aria-label", "Tell Kairo how to change the plan");
+  const row = el("div", "tell-plan-actions");
+  const hint = el("small", "", "Enter sends · Shift+Enter new line");
+  const cancel = el("button", "btn small quiet-btn", "Cancel");
+  const go = el("button", "btn primary small", "Revise plan&nbsp; →");
+  row.append(hint, cancel, go);
+  box.append(input, row);
+  const submit = () => {
+    const t = input.value.trim();
+    if (!t) { input.focus(); return; }
+    if (state.busy) { toast("Kairo is still working. Wait until it stops."); return; }
+    onSend(t);
+  };
+  go.addEventListener("click", submit);
+  cancel.addEventListener("click", onCancel);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+    if (e.key === "Escape") { e.stopPropagation(); onCancel(); }
+  });
+  setTimeout(() => input.focus(), 0);
+  return box;
+}
+
 /** Overview card + draft plan card with Finalize Plan (Plan mode). */
 export function addDraft(d: PlanDraft) {
   append(overviewBlock(d));
@@ -143,8 +175,24 @@ export function addDraft(d: PlanDraft) {
   record(entry);
   const actions = $(".draft-actions", block);
   const later = el("button", "btn small quiet-btn", "Keep discussing");
+  const tell = el("button", "btn small", "Tell Kairo…");
+  tell.title = "Type what should change: Kairo revises the plan in one go and shows it again";
   const fin = el("button", "btn primary", "Finalize Plan&nbsp; →");
-  actions.append(later, fin);
+  actions.append(later, tell, fin);
+  const card = $(".draft-card", block) as HTMLElement;
+  let box: HTMLElement | null = null;
+  const closeBox = () => { box?.remove(); box = null; };
+  tell.addEventListener("click", () => {
+    if (state.busy || entry.finalized) return;
+    if (box) { ($("textarea", box) as HTMLTextAreaElement).focus(); return; }
+    box = tellKairoBox((text) => {
+      closeBox();
+      actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Sent: Kairo is revising this plan.</span>`;
+      send({ type: "revisePlan", text });
+    }, closeBox);
+    card.appendChild(box);
+    const shown = box; setTimeout(() => shown.scrollIntoView({ block: "center" }), 60);
+  });
   const markFinalizing = () => {
     actions.innerHTML = `<span class="answer-sent">Finalizing — splitting into stages…</span>`;
     ($(".draft-badge", block) as HTMLElement).textContent = "FINALIZING";
@@ -153,6 +201,7 @@ export function addDraft(d: PlanDraft) {
   };
   fin.addEventListener("click", () => {
     if (state.busy) return;
+    closeBox();
     markFinalizing();
     send({ type: "finalizePlan", model: state.model });
     toast("Finalizing the draft into stages");
@@ -163,7 +212,7 @@ export function addDraft(d: PlanDraft) {
       actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Kept discussing: Kairo will revise this plan.</span>`;
       state.awaitingPlan = false;
     },
-    finalizing: markFinalizing,
+    finalizing: () => { closeBox(); markFinalizing(); },
     failed: (error: string) => {
       ($(".draft-badge", block) as HTMLElement).textContent = "DRAFT";
       entry.finalized = false;
@@ -173,12 +222,13 @@ export function addDraft(d: PlanDraft) {
       const why = el("span", "answer-sent", "");
       why.style.color = "#f3b3ba";
       why.textContent = `Finalizing failed: ${error.slice(0, 160)}`;
-      actions.append(why, later, fin);
+      actions.append(why, later, tell, fin);
       state.awaitingPlan = true;
     },
   };
   later.addEventListener("click", () => {
     if (state.busy) return;
+    closeBox();
     actions.innerHTML = `<span class="answer-sent" style="color:#9aa7bb">Okay — tell me what to change.</span>`;
     send({ type: "discussPlan" });
   });

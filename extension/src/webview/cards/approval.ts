@@ -123,7 +123,7 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
     const desc = kind === "planFile"
       ? `This file is not in the approved plan. Kairo wants to ${verb} it too.`
       : `Kairo wants to ${verb} this file. Allowing it covers more edits to this file in this request.`;
-    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, editPreview(name, args) || path || describeTool(name, args).detail || undefined), "Allow", { review: true, autoReview });
+    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, editPreview(name, args) || path || describeTool(name, args).detail || undefined), "Allow");
     return;
   }
   const d = describeTool(name, args);

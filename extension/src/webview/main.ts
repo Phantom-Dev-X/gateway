@@ -252,7 +252,7 @@ function onHost(msg: ToWebview) {
     case "questionRequest": chat.notesDone(); chat.finishAssistant(); chat.hideThinking(); addQuestionCard(msg.callId, msg.question, msg.options); break;
     case "terminalRequest":
       chat.notesDone(); chat.finishAssistant(); chat.hideThinking();
-      addTerminalCard(msg.callId, msg.command, msg.cwd, msg.status, msg.reason, msg.review === "auto");
+      addTerminalCard(msg.callId, msg.command, msg.cwd, msg.status, msg.reason);
       if (isExecuting()) execLog(`$ ${msg.command}`);
       break;
     case "terminalOutput": terminalOutput(msg.callId, msg.chunk); break;

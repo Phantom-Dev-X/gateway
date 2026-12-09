@@ -377,7 +377,16 @@ th {
 
 .group-model-controls {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
   gap: 4px;
+}
+
+.group-model-controls .group-move {
+  width: auto;
+  padding: 3px 6px;
+  font-size: 0.74rem;
 }
 
 .connect-grid {

@@ -331,6 +331,11 @@ function renderGroups() {
             <button class="btn btn-ghost btn-sm" data-swap="${gName}:${idx}:${prev}" ${prev < 0 ? 'disabled' : ''}>↑</button>
             <button class="btn btn-ghost btn-sm" data-swap="${gName}:${idx}:${next}" ${next < 0 ? 'disabled' : ''}>↓</button>
             <button class="btn btn-ghost btn-sm" data-toggle-model="${gName}:${idx}">${m.enabled === false ? 'Off' : 'On'}</button>
+            <select class="group-move" data-move-model="${gName}:${escapeHtml(m.id || '')}" title="Move this model to another plan" aria-label="Move ${escapeHtml(m.displayName)} to another plan">
+              <option value="">Move to…</option>
+              ${groupNames.filter((g) => g !== gName).map((g) => `<option value="${g}">${g}</option>`).join('')}
+            </select>
+            <button class="btn btn-danger btn-sm" data-remove-model="${gName}:${escapeHtml(m.id || '')}" title="Remove this model from ${gName} completely" aria-label="Remove ${escapeHtml(m.displayName)}">Remove</button>
           </div>
         </div>
       `;
@@ -386,6 +391,45 @@ function renderGroups() {
         method: 'PUT',
         body: JSON.stringify({ models: list })
       });
+      await loadState();
+    });
+  });
+
+  // Move a model to another plan (group): it keeps its settings and goes to the end of that plan's list.
+  grid.querySelectorAll('[data-move-model]').forEach((select) => {
+    select.addEventListener('change', async () => {
+      const to = select.value;
+      if (!to) return;
+      const [gName, ...rest] = select.dataset.moveModel.split(':');
+      const id = rest.join(':');
+      const model = (state.groups[gName] || []).find((m) => m.id === id);
+      select.disabled = true;
+      try {
+        const r = await api(`/api/groups/${gName}/models/${encodeURIComponent(id)}/move`, { method: 'POST', body: JSON.stringify({ to }) });
+        showToast(r.duplicate
+          ? `${model?.displayName || 'The model'} was already in ${to}, so it was only removed from ${gName}.`
+          : `${model?.displayName || 'The model'} moved from ${gName} to ${to}.`);
+      } catch (err) {
+        showToast(err.message);
+      }
+      await loadState();
+    });
+  });
+
+  // Remove a model from a plan completely (asks first).
+  grid.querySelectorAll('[data-remove-model]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const [gName, ...rest] = btn.dataset.removeModel.split(':');
+      const id = rest.join(':');
+      const model = (state.groups[gName] || []).find((m) => m.id === id);
+      if (!confirm(`Remove "${model?.displayName || id}" from ${gName} completely?\n\nIt will no longer be used for ${gName} requests. You can add it back later with "Test a Model" → "Add Model to Group" (or "Reset Default Chains", which resets every group).`)) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/groups/${gName}/models/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        showToast(`${model?.displayName || 'The model'} was removed from ${gName}.`);
+      } catch (err) {
+        showToast(err.message);
+      }
       await loadState();
     });
   });

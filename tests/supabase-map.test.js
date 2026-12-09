@@ -160,5 +160,20 @@ create function public.get_stats(p_seller uuid) returns json language sql as $$ 
     (e) => /there is no table or view "public\.seller"\. Closest: public\.sellers/.test(e.message));
   await assert.rejects(runTool({ connection: 'sb_m', project: REF, tool: 'supabase_query', args: { sql: 'select public.get_stats(1)' }, fetchImpl }),
     (e) => /get_stats exists with these arguments: public\.get_stats\(p_seller uuid\)/.test(e.message));
+  // 0.16.30: the full map on request (supabase_map) is the same text.
+  const viaTool = await runTool({ connection: 'sb_m', project: REF, tool: 'supabase_map', args: {}, fetchImpl });
+  assert.equal(typeof viaTool === 'string' ? viaTool : viaTool?.text ?? viaTool?.output, text);
   await db.close();
+});
+
+test('0.16.30: only the table names go with every request (one short line); the columns come from supabase_map', () => {
+  const line = map.formatTableNames(SAMPLE);
+  assert.equal(line, 'Tables (3): sellers, products, seller_stats. Functions (RPC): 1. Storage buckets: store-assets, kyc.');
+  assert.doesNotMatch(line, /business_name|uuid/);
+  assert.equal(map.formatTableNames({ tables: [] }), 'Tables: none yet.');
+  assert.equal(map.formatTableNames(null), '');
+  const many = { tables: Array.from({ length: 300 }, (_, i) => ({ schema: 'public', name: `table_number_${i}` })) };
+  const cut = map.formatTableNames(many);
+  assert.ok(cut.length <= 1600);
+  assert.match(cut, /… \d+ more \(supabase_map lists them all\)/);
 });

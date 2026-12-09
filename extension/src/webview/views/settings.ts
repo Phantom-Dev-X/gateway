@@ -20,7 +20,7 @@ const SECTIONS: { label: string; rows: Row[] }[] = [
   ] },
   { label: "Safety controls", rows: [
     { key: "confirmDestructive", title: "Always confirm destructive actions", desc: "Keep a confirmation for deletes, resets and high-impact commands", icon: ICON.shield },
-    { key: "autoReview", title: "Second opinion on important changes", desc: "Another AI checks sensitive changes (database security, money, auth, deletes, risky commands) for mistakes and missed edge cases before you approve. Any card can also ask with “Second opinion”", icon: ICON.shield },
+    { key: "autoReview", title: "Second opinion on important changes", desc: "Another AI checks sensitive Supabase changes (database security, money, auth, deletes) for mistakes and missed edge cases before you approve. Every Supabase card can also ask with “Second opinion”. Terminal commands and file edits are not reviewed", icon: ICON.shield },
   ] },
 ];
 

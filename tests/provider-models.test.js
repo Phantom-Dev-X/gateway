@@ -124,12 +124,13 @@ test('existing groups replace the Kilo alias and add only the chosen main and ba
     const { getGroups } = await import(pathToFileURL(path.join(temp, 'src/config/store.js')).href);
     const groups = getGroups();
     for (const group of ['OPUS', 'SONNET', 'HAIKU']) {
-      assert.equal(groups[group].filter((model) => model.providerId === 'kilo').length, 2);
+      // Schema 7: the free Kilo models are no longer in OPUS ("Optus").
+      assert.equal(groups[group].filter((model) => model.providerId === 'kilo').length, group === 'OPUS' ? 0 : 2);
       assert.equal(groups[group].filter((model) => model.providerId === 'cohere').length, 2);
     }
     assert.equal(groups.OPUS.some((model) => model.modelId === 'kilo-code'), false);
     const saved = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8'));
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     for (const group of ['OPUS', 'SONNET', 'HAIKU']) {
       assert.equal(groups[group].filter((model) => model.providerId === 'nvidia').length, 2);
     }
@@ -218,7 +219,7 @@ test('schema v2 configs gain the direct NVIDIA Build pairs once, keeping the use
     assert.equal(groups.SONNET.filter((m) => m.providerId === 'nvidia').length, 2);
     assert.deepEqual(groups.HAIKU.filter((m) => m.providerId === 'nvidia').map((m) => m.id), ['own-nv', 'haiku-nvidia-backup'], 'an existing model is not duplicated');
     const saved = JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8'));
-    assert.equal(saved.schemaVersion, 6);
+    assert.equal(saved.schemaVersion, 7);
     assert.equal(saved.keys[0].apiKey, 'nvapi-mock');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -252,7 +253,7 @@ test('schema v3 configs gain the Gonka pairs (Router: main+backup per group; Bro
     assert.equal(detectProviderByPrefix('gnk-prx-abc123'), 'gonkabroker');
     assert.equal(detectProviderByPrefix('gnk-prx_abc123'), 'gonkabroker');
     assert.equal(detectProviderByPrefix('sk-abc123'), null, 'plain sk- keys are not guessed');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8')).schemaVersion, 6);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8')).schemaVersion, 7);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -328,7 +329,7 @@ test('schema v5 configs gain the Groq plan stage workers in every group, keeping
     assert.deepEqual(groq('HAIKU'), ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b']);
     assert.deepEqual(groups.OPUS[0], mine);
     assert.equal(groups.OPUS.filter((m) => m.providerId === 'ollama').length, 0, 'older backfills are not repeated');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8')).schemaVersion, 6);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(temp, 'data', 'config.json'), 'utf8')).schemaVersion, 7);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

@@ -41,6 +41,7 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "read_output": return { label: String(a.id || "").startsWith("out_") ? "Reading more of a command's output" : "Looking at an earlier result again", detail: short(a.find ? `"${a.find}"` : a.lines ? `lines ${a.lines}` : a.block ? `block at line ${a.block}` : "") };
     case "load_tools": return { label: "Loading tools", detail: short(Array.isArray(a.names) ? a.names.join(", ") : "") };
     case "supabase_overview": return { label: "Mapping the Supabase database", detail: "" };
+    case "supabase_map": return { label: "Reading the Supabase database map", detail: "" };
     case "supabase_describe": return { label: `Looking at ${short(a.name, 50) || "a table"} in Supabase`, detail: "" };
     case "supabase_list": return { label: `Listing Supabase ${String(a.what || "objects").replace(/_/g, " ")}`, detail: "" };
     case "supabase_query": return { label: "Reading Supabase data", detail: short(a.sql, 80) };

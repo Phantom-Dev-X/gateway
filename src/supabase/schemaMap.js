@@ -106,6 +106,27 @@ export function formatSchemaMap(map, { maxChars = 9000 } = {}) {
   return build(false, false);
 }
 
+/**
+ * Only the table names (one short line, sent with every request so the AI knows what exists).
+ * The columns come from the supabase_map tool when the AI needs them.
+ */
+export function formatTableNames(map, { maxChars = 1500 } = {}) {
+  if (!map || !Array.isArray(map.tables)) return '';
+  if (!map.tables.length) return 'Tables: none yet.';
+  const names = map.tables.map(qn);
+  let line = `Tables (${names.length}): `;
+  let shown = 0;
+  for (const n of names) {
+    if (line.length + n.length + 40 > maxChars) break;
+    line += `${shown ? ', ' : ''}${n}`;
+    shown++;
+  }
+  if (shown < names.length) line += `, … ${names.length - shown} more (supabase_map lists them all)`;
+  const fns = (map.functions || []).length;
+  const buckets = (map.buckets || []).map((b) => b.id);
+  return `${line}. Functions (RPC): ${fns}. Storage buckets: ${buckets.length ? buckets.join(', ') : 'none'}.`;
+}
+
 /** The map data for a project (cached for 5 minutes; changes clear it). */
 export async function getSchemaMap(connection, ref, { fetchImpl = fetch, force = false } = {}) {
   const key = `${connection}:${ref}`;

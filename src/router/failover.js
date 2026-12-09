@@ -318,6 +318,11 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
     ? buildStagePlanCandidates(group, groups)
     : [...(groups[group] || []).filter((m) => m.enabled !== false && !isStageWorker(m))];
   const stickScope = stagePlan ? `stage:${group}:${options.stageNumber ?? ''}` : 'chat';
+  // The previous reply of this turn ran out of room before it said anything: don't use that model again.
+  if (options.avoidLastModel && turnState?.lastSuccessfulModel) {
+    turnState.unavailableModels.add(turnState.lastSuccessfulModel.identity);
+    turnState.lastSuccessfulModel = null;
+  }
   const candidates = preferLastSuccessful(configuredCandidates, turnState, stickScope);
 
   const attempts = [];
@@ -389,7 +394,12 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
       apiKey: eligibleKeys[0].apiKey,
       accountId: eligibleKeys[0].accountId
     });
-    const { inputBudget, outputTokens } = getInputBudget(limits, payload);
+    // Keep at least minOutputTokens free for the reply (when the client asked and set no max_tokens itself).
+    const budgetPayload = options.minOutputTokens && payload.max_tokens === undefined && payload.max_completion_tokens === undefined
+      ? { ...payload, max_tokens: options.minOutputTokens }
+      : payload;
+    const { inputBudget } = getInputBudget(limits, budgetPayload);
+    const { outputTokens } = getInputBudget(limits, payload);
     const fitted = fitPayloadToContext(payload, inputBudget);
     if (!fitted.fits) {
       attempts.push({
@@ -397,10 +407,11 @@ export async function executeGroupChat({ requestedModel, payload, stream = false
         provider: provider.name,
         status: 413,
         contextOverflow: true,
-        reason: `Estimated input ${fitted.estimatedTokens} tokens exceeds this model's safe input budget of ${fitted.inputBudget}.`
+        reason: `Estimated input ${fitted.estimatedTokens} tokens exceeds this model's safe input budget of ${fitted.inputBudget}${options.minOutputTokens ? ` (keeping ${options.minOutputTokens} tokens free for the reply)` : ''}.`
       });
-      turnState?.unavailableModels.add(identity);
-      turnState?.contextLimitedModels.add(identity);
+      // Not remembered for the rest of the turn: this check is cheap and is made again on every
+      // request, so once the client has moved older steps out (or the reply room fits) the model
+      // can be used again.
       if (turnState) turnState.lastTouched = Date.now();
       contextFailures++;
       continue;

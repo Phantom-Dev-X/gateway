@@ -267,7 +267,7 @@ test('turn math: transcript cuts, archive cut points and thresholds', () => {
   assert.ok(users(cut) < 7 && users(cut) >= 1 && msgs[cut].role === 'user');
   assert.equal(users(turns.chooseArchiveCut(msgs, 7, 10)), 1);
   assert.ok(estimateTokens(msgs.slice(cut)) < estimateTokens(msgs));
-  assert.equal(turns.archiveThreshold(0, 128000), 108800);
+  assert.equal(turns.archiveThreshold(0, 128000), 89600);
   assert.equal(turns.archiveThreshold(0), 48000);
   assert.equal(turns.archiveThreshold(30000, 128000), 30000);
   const carry = turns.buildCarryover('Fix login', msgs.slice(0, 2), [], ['src/a.ts'], 'chat1');

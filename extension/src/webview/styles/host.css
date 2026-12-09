@@ -510,3 +510,17 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
 .others-banner .others-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; gap: 5px; }
 .others-banner .needs { color: #e9bd75; font-weight: 800; font-size: 7px; letter-spacing: .07em; text-transform: uppercase; }
 .queue-box[hidden], .others-banner[hidden] { display: none; }
+
+/* Plan card and stage plan screen: "Tell Kairo…" box (revise the plan in one go) */
+.tell-plan { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.tell-plan-input { width: 100%; box-sizing: border-box; resize: vertical; min-height: 46px; padding: 6px 8px; border: 1px solid var(--line2); border-radius: 6px; background: rgba(5,8,13,.6); color: #dfe6f2; font: inherit; font-size: 8.5px; line-height: 1.45; outline: none; }
+.tell-plan-input:focus { border-color: rgba(152,136,255,.5); }
+.tell-plan-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.tell-plan-actions small { margin-right: auto; color: #7f8ca2; font-size: 7.5px; }
+#tellPlanSlot .tell-plan { margin: 0 0 8px; }
+.draft-card .tell-plan { margin: 0 13px 12px; }
+
+/* Second opinion (Supabase changes): what it is, and the Send fixes row */
+.review-about { margin-top: 6px; color: #8d97a8; font-size: 7.5px; line-height: 1.45; }
+.review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.review-actions .review-hint { color: #9aa7bb; font-size: 7.5px; }

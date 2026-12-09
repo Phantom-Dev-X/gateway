@@ -141,7 +141,7 @@ test('cut off again and again: a clear message (not "stage paused") after 3 cont
   agent.capturingPlan = true;
   const res = await agent.send('Finalize', [], 'OPUS', { quiet: true });
   assert.equal(bodies.length, 4);
-  assert.match(res.error, /longer than the model's output limit[\s\S]*Try again/);
+  assert.match(res.error, /too long for the models' room[\s\S]*Try again/);
   assert.doesNotMatch(res.error, /stage paused/);
 });
 
@@ -168,6 +168,58 @@ test('a cut-off tool call is retried once with a "smaller steps" hint; a normal 
   assert.match(bodies[1].messages.at(-1).content, /split a large file into several edit_file calls/);
   assert.equal(res.output, 'Part one, part two.');
   assert.ok(!fs.existsSync(path.join(root, 'big.ts')), 'the cut-off write was not run');
+});
+
+test('0.16.30: a reply cut off while thinking is never shown as the answer; retried with more room, no "continue"', async () => {
+  const { agent, bodies, events } = loopWith([
+    { content: '', reasoning: 'Let me think about the files, then the hooks, then…', finish_reason: 'length', contextWindow: 128000 },
+    { content: 'Here is the answer.', finish_reason: 'stop' },
+  ], () => 'plan');
+  const res = await agent.send('plan it', [], 'OPUS');
+  assert.equal(res.error, undefined);
+  assert.equal(res.output, 'Here is the answer.');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].gateway_min_output_tokens, 8192, 'every reply asks for real room');
+  assert.equal(bodies[0].gateway_retry_cut_off, undefined);
+  assert.equal(bodies[1].gateway_retry_cut_off, true, 'the gateway skips the model that ran out of room');
+  assert.ok(!bodies[1].messages.some((m) => /continue exactly where it stopped/i.test(String(m.content))), 'no continue request');
+  assert.match(bodies[1].messages.at(-1).content, /used all of its room for thinking/);
+  const shown = events.filter((e) => e.type === 'assistantDelta').map((e) => e.text).join('');
+  assert.doesNotMatch(shown, /Let me think/, 'the thoughts were not shown as the answer');
+});
+
+test('0.16.30: still cut off after the retries: one short plain message, no "press Continue"', async () => {
+  const { agent, bodies } = loopWith(Array.from({ length: 5 }, () => ({ content: '', reasoning: 'thinking…', finish_reason: 'length' })));
+  const res = await agent.send('do it', [], 'SONNET');
+  assert.equal(bodies.length, 3, 'first try + 2 retries with more room');
+  assert.match(res.error, /ran out of room/);
+  assert.doesNotMatch(res.error, /Press Continue|output limit/);
+});
+
+test('0.16.30: a very long visible answer is kept (with a note) instead of failing', async () => {
+  const { agent, events } = loopWith(Array.from({ length: 5 }, (_, i) => ({ content: `part${i} `, finish_reason: 'length' })));
+  const res = await agent.send('explain', [], 'SONNET');
+  assert.equal(res.error, undefined);
+  assert.match(res.output, /^part0 part1 part2 part3/);
+  assert.ok(events.some((e) => e.type === 'notice' && /cut short at the end/.test(e.text)));
+});
+
+test('0.16.30: the same check is not run again while no file changed since it passed; after an edit it runs again', async () => {
+  const call = (id, name, args) => ({ content: '', tool_calls: [{ id, name, arguments: JSON.stringify(args) }], finish_reason: 'tool_calls' });
+  const { agent, bodies, events } = loopWith([
+    call('k1', 'run_command', { command: 'node --test' }),
+    call('k2', 'run_command', { command: 'node --test' }),
+    call('k3', 'write_file', { path: 'checked.txt', content: 'x' }),
+    call('k4', 'run_command', { command: 'node --test' }),
+    { content: 'All good.', finish_reason: 'stop' },
+  ]);
+  const res = await agent.send('check it', [], 'SONNET');
+  assert.equal(res.error, undefined);
+  const result = (id) => bodies.at(-1).messages.find((m) => m.role === 'tool' && m.tool_call_id === id).content;
+  assert.doesNotMatch(result('k1'), /Not run again/);
+  assert.match(result('k2'), /^\[Not run again: "node --test" already passed earlier in this request and no files have changed since/);
+  assert.doesNotMatch(result('k4'), /Not run again/, 'a file changed, so the check runs again');
+  assert.ok(events.some((e) => e.type === 'toolEnd' && e.callId === 'k2' && /not run again/i.test(e.summary)));
 });
 
 test('switching Plan → Build is pointed out to the model on the next request (and on Continue)', async () => {

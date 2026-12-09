@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { BUILTIN_PROVIDERS, DEFAULT_GROUPS, DEFAULT_VISION } from './providers.js';
+import { BUILTIN_PROVIDERS, DEFAULT_GROUPS, DEFAULT_VISION, REMOVED_FROM_OPUS_V7 } from './providers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '../../data');
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
-const CONFIG_VERSION = 6;
+const CONFIG_VERSION = 7;
 /** Providers whose default main/backup pairs each schema version backfills into existing groups. */
 const BACKFILL_BY_VERSION = { 2: ['kilo', 'cohere'], 3: ['nvidia'], 4: ['gonkarouter', 'gonkabroker'], 5: ['ollama', 'alibaba', 'vercel'], 6: ['groq'] };
 
@@ -67,6 +67,10 @@ function ensureStore() {
             migrated[groupName].push(...missing);
           }
         }
+      }
+      // Schema 7: the weak free models leave OPUS ("Optus").
+      if (fromVersion < 7 && Array.isArray(migrated.OPUS)) {
+        migrated.OPUS = migrated.OPUS.filter((model) => !REMOVED_FROM_OPUS_V7.some((r) => r.providerId === model?.providerId && r.modelId === model?.modelId));
       }
       store.groups = migrated;
       saveStore(store);
@@ -393,6 +397,52 @@ export function addModelToGroup(groupName, { providerId, modelId, displayName, c
   store.groups[groupName].push(entry);
   saveStore(store);
   return entry;
+}
+
+const GROUP_NAMES = ['OPUS', 'SONNET', 'HAIKU'];
+const sameModel = (a, b) => a?.providerId === b?.providerId && String(a?.modelId || '').trim().toLowerCase() === String(b?.modelId || '').trim().toLowerCase();
+
+/** Remove one model (by its entry id) from a group for good. Returns the removed entry. */
+export function removeModelFromGroup(groupName, entryId) {
+  const store = ensureStore();
+  const models = store.groups[groupName];
+  if (!models) throw new Error(`Unknown group: ${groupName}`);
+  const index = models.findIndex((m) => m?.id === entryId);
+  if (index < 0) throw new Error('That model is not in this group (the list may be out of date: reload the page).');
+  const [removed] = models.splice(index, 1);
+  saveStore(store);
+  return removed;
+}
+
+/**
+ * Move one model from a group to another (it goes to the end of the target group, before its Groq
+ * workers for a main model, keeping its settings). If the target already has the same model, the
+ * entry is only removed from the source: no duplicates.
+ */
+export function moveModelToGroup(fromGroup, entryId, toGroup) {
+  if (!GROUP_NAMES.includes(toGroup)) throw new Error(`Unknown group: ${toGroup}`);
+  if (fromGroup === toGroup) throw new Error('The model is already in that group.');
+  const store = ensureStore();
+  const source = store.groups[fromGroup];
+  if (!source) throw new Error(`Unknown group: ${fromGroup}`);
+  const index = source.findIndex((m) => m?.id === entryId);
+  if (index < 0) throw new Error('That model is not in this group (the list may be out of date: reload the page).');
+  const entry = source[index];
+  const target = Array.isArray(store.groups[toGroup]) ? store.groups[toGroup] : (store.groups[toGroup] = []);
+  const duplicate = target.some((m) => sameModel(m, entry));
+  source.splice(index, 1);
+  let moved = null;
+  if (!duplicate) {
+    const ids = new Set(Object.values(store.groups).flat().map((m) => m?.id));
+    let id = entry.id;
+    if (!id || ids.has(id)) { do { id = `${toGroup.toLowerCase()}-${crypto.randomBytes(3).toString('hex')}`; } while (ids.has(id)); }
+    moved = { ...entry, id };
+    // Main models go before the group's Groq workers, so the list keeps its shape.
+    const firstWorker = entry.providerId === 'groq' ? -1 : target.findIndex((m) => m?.providerId === 'groq');
+    if (firstWorker >= 0) target.splice(firstWorker, 0, moved); else target.push(moved);
+  }
+  saveStore(store);
+  return { moved, duplicate };
 }
 
 /** The image-reading chain (see DEFAULT_VISION); the defaults until the user edits it. */

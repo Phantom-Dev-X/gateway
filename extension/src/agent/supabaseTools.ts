@@ -51,20 +51,25 @@ export async function loadSupabaseToolset(gateway: GatewayClient, project: { ref
 export function _resetSupabaseToolCache() { cache = null; }
 
 /**
- * The Supabase map (real tables, columns, keys, functions, enums, buckets) for the system prompt, so
- * the AI uses real names instead of guessing. The gateway caches it and clears it after changes.
+ * The table names of the database (one short line) for the system prompt, so the AI knows what
+ * exists. The full map (columns, keys, functions…) costs 2–3k tokens, so it is not sent with every
+ * request: the AI calls supabase_map when it needs it. The gateway caches the map and clears it
+ * after changes.
  */
 export async function loadSupabaseMap(gateway: GatewayClient, connectionId: string, ref: string, signal?: AbortSignal): Promise<string> {
-  const q = new URLSearchParams({ connection: connectionId, project: ref });
+  const q = new URLSearchParams({ connection: connectionId, project: ref, names: "1" });
   const r = await gateway.supabase<{ text?: string }>("GET", `/map?${q.toString()}`, undefined, { timeoutMs: 20000, signal });
   return typeof r?.text === "string" ? r.text.trim() : "";
 }
 
-export function supabaseMapSection(projectName: string, map: string): string {
-  return `# Supabase database map (project "${projectName}", read live at the start of this request)
-These are the real tables and columns. Use exactly these names in SQL and code; a table or column that is not listed does not exist. If what you need is missing, say so and ask the user before adding a column or table. After you change the schema in this request, your change is not shown here yet.
-${map}`;
+export function supabaseMapSection(projectName: string, names: string): string {
+  return `# Supabase database (project "${projectName}")
+${names}
+Before you write SQL or app code that reads or writes the database, call supabase_map (every table with its real columns, keys and relations, functions, enums, buckets) or supabase_describe for one table, and use exactly those names: never guess a column name. If what you need is missing, say so and ask the user before adding a column or table.`;
 }
+
+/** Supabase tools that are always offered (small, and needed before any database work). */
+export const ALWAYS_OFFERED_SUPABASE = new Set(["supabase_map"]);
 
 /** One line per group for the load_tools description, and the note on top of it. */
 export function supabaseLoaderText(set: SupabaseToolset, readOnly: boolean): { extra: Record<string, string>; note: string } {
@@ -73,7 +78,7 @@ export function supabaseLoaderText(set: SupabaseToolset, readOnly: boolean): { e
   const note = `Supabase project "${set.project.name}" is connected for this workspace: load a supabase:<group> to use its tools (several groups in one call is fine). ` +
     (readOnly
       ? "This mode is read-only: you can read the database, but changes run only in Build mode."
-      : "Every change shows the user its SQL or details and waits for approval unless they allowed changes for this project. Read before you change (supabase_overview, supabase_describe).");
+      : "Every change shows the user its SQL or details and waits for approval unless they allowed changes for this project. Read before you change (supabase_map, supabase_describe).");
   return { extra, note };
 }
 
@@ -81,7 +86,7 @@ export function supabaseLoaderText(set: SupabaseToolset, readOnly: boolean): { e
 export function loadedSupabaseDefs(set: SupabaseToolset, loaded: Set<string>): ToolDef[] {
   return set.defs.filter((d) => {
     const g = set.groupOf(d.function.name);
-    return loaded.has(d.function.name) || (!!g && loaded.has(groupKey(g)));
+    return ALWAYS_OFFERED_SUPABASE.has(d.function.name) || loaded.has(d.function.name) || (!!g && loaded.has(groupKey(g)));
   });
 }
 

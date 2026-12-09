@@ -21,12 +21,13 @@ import { loadProjectRules } from "./projectRules";
 import { autoContinueNote, looksLikeAnnouncement } from "./announce";
 import { stripGatewayTag } from "../gateway/reasoning";
 import { actionTarget, buildHandover } from "./handover";
-import { compactOlderResults, currentRequestStart, findHiddenText } from "./compaction";
+import { compactOlderResults, currentRequestStart, findHiddenText, makeRoom } from "./compaction";
+import { estimateTokens } from "../store/archiveStore";
 import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseMap, loadSupabaseToolset, supabaseLoaderText, supabaseMapSection, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
-import { isSensitive, parseReview, reviewerModel, reviewMessages, reviewSubject, ReviewSubject } from "./review";
+import { isSensitive, parseReview, repairMessages, reviewerModel, reviewMessages, reviewSubject, ReviewSubject } from "./review";
 import { modelLabel } from "../shared/models";
 import { DiagnosticsApi, EditProblemTracker } from "../tools/problems";
 import { vscodeDiagnosticsApi } from "../tools/editorTools";
@@ -231,8 +232,19 @@ export interface AgentLoopDeps {
 
 /** Ask for this much output room; the gateway lowers it to what each model allows. */
 export const LONG_OUTPUT_TOKENS = 16000;
-/** A reply cut off at the output limit is continued up to this many times. */
+/** A visible answer cut off at the output limit is continued (and joined) up to this many times. */
 const MAX_CONTINUATIONS = 3;
+/**
+ * The least room every reply needs. The gateway skips a model whose window is so full that less
+ * would be left (it used to answer with ~1k tokens of room, spend them thinking, and get cut off).
+ */
+export const MIN_REPLY_ROOM = 8192;
+/** A reply that ran out of room before it said or did anything is retried this often (more room each time). */
+const MAX_ROOM_RETRIES = 2;
+/** Older steps are moved out of what is sent once it passes this share of the model's window. */
+export const ROOM_SHARE = 0.7;
+/** Shown when even the retries with more room were cut off: short, nothing to "continue". */
+export const OUT_OF_ROOM_MESSAGE = "The models ran out of room before they could answer, even after Kairo cleared space and tried a model with more room. Press Try again, or start a new chat for this task (Kairo carries a short summary over).";
 /** Replies whose stream broke off: how often the next model is asked to carry on (per request). */
 const MAX_INTERRUPTIONS = 3;
 export const INTERRUPTED_NOTE = "[Kairo: your reply was interrupted (the connection to the model dropped) before it finished.] Continue exactly where it stopped: no repetition, no preamble, no restating; output only the rest (if you were writing JSON, continue the JSON from the last character).";
@@ -240,7 +252,13 @@ export const INTERRUPTED_TOOL_NOTE = "[Kairo: your reply was interrupted (the co
 const INTERRUPTED_RETRY_HINT = "[Kairo: your previous reply was interrupted before it finished (the connection dropped), so nothing was run.] Answer again in full.";
 export const CONTINUE_CUT_OFF_NOTE = "[Kairo: your reply was cut off at the output limit.] Continue exactly where it stopped: no repetition, no preamble, no restating; output only the rest (if you were writing JSON, continue the JSON from the last character).";
 const CUT_OFF_TOOL_HINT = "[Kairo: your previous reply was cut off at the output limit before it finished, so nothing was run.] Keep each step smaller: split a large file into several edit_file calls (or a short write_file followed by edits) and keep tool arguments short.";
+const CUT_OFF_THINKING_HINT = "[Kairo: your previous attempt used all of its room for thinking and was cut off before it answered or acted, so nothing was shown or run.] Think briefly this time, then answer or make the next tool call right away. If the work is big, do one step now and continue with the rest in the next steps.";
 const QUIET_NO_TOOLS_HINT = "[Kairo: no tools are available in this step and none was run.] Reply with text only: the requested result itself, nothing else.";
+
+/** The command of a run_command call ("" when the arguments are not valid JSON). */
+function commandOf(rawArgs: string): string {
+  try { return String(JSON.parse(rawArgs || "{}").command ?? ""); } catch { return ""; }
+}
 
 /** Sent when the user resumes a request whose last reply was already complete text. */
 const RESUME_NOTE = "[Kairo: the user pressed Continue] Continue the previous request from where it stopped. Some steps may already be done — check the current state (files may already be changed) and don't repeat finished work.";
@@ -288,6 +306,8 @@ export class AgentLoop {
   private setSupabaseAutoAllow?: AgentLoopDeps["setSupabaseAutoAllow"];
   private saveSupabaseChange?: AgentLoopDeps["saveSupabaseChange"];
   private changesDuringTurn?: () => Promise<RecordedChange[]>;
+  /** The context window of the model that answered last in this chat (0 = not known yet). */
+  private lastWindowSeen = 0;
   /** Accepted plan files of a request that failed or was stopped, so Continue can keep editing them. */
   private resumePlanFiles: string[] | null = null;
   /** Files the user allowed with a one-click file card in the request being resumed. */
@@ -335,6 +355,7 @@ export class AgentLoop {
 
   /** Remember what a card would do so it can get a second opinion; true when it should get one automatically. */
   private prepareReview(callId: string, name: string, rawArgs: string, supabase?: SupabaseApproval, risks: string[] = []): boolean {
+    if (!supabase) return false; // second opinions are for Supabase changes only
     const subject = reviewSubject(name, rawArgs, supabase);
     const notes = (this.lastRunLog?.notes || "").slice(-3000);
     this.reviewInfo.set(callId, { subject, notes, ...(supabase?.retry ? { earlierFailure: supabase.retry.error } : {}) });
@@ -351,8 +372,14 @@ export class AgentLoop {
     const group = reviewerModel(this.turnModel);
     this.post({ type: "reviewResult", callId, status: "running", model: modelLabel(group) });
     try {
-      const r = await this.gateway.complete(group, reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure }), { signal: AbortSignal.timeout(180_000), maxTokens: 4000 });
-      const parsed = parseReview(r.text);
+      const signal = AbortSignal.timeout(180_000);
+      const r = await this.gateway.complete(group, reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure }), { signal, maxTokens: 8000 });
+      let parsed = parseReview(r.text);
+      // The reviewer wrote its notes instead of the verdict: one short request turns them into it.
+      if (parsed.verdict === "unclear" && r.text.trim()) {
+        try { const fixed = parseReview((await this.gateway.complete(group, repairMessages(r.text), { signal, maxTokens: 2000 })).text); if (fixed.verdict !== "unclear") parsed = fixed; }
+        catch { /* keep "unclear" */ }
+      }
       this.post({ type: "reviewResult", callId, status: "done", model: r.model ? `${modelLabel(group)} · ${r.model}` : modelLabel(group), ...parsed });
     } catch (err: any) {
       const text = String(err?.message || err);
@@ -906,7 +933,7 @@ export class AgentLoop {
     if (sbChoice) {
       try { supabase = await loadSupabaseToolset(this.gateway, sbChoice.project, readOnlyTools); }
       catch (err: any) { this.post({ type: "notice", text: `Supabase tools are unavailable for this request: ${err?.message || err}` }); }
-      // The map of the database (real tables and columns) goes into the instructions: no guessed names.
+      // The table names go into the instructions (one short line); the AI calls supabase_map for the columns.
       if (supabase && typeof system.content === "string") {
         try {
           const map = await loadSupabaseMap(this.gateway, sbChoice.connectionId, sbChoice.project.ref, signal);
@@ -928,6 +955,12 @@ export class AgentLoop {
     let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
     /** Identical read results seen in this send(), to stop wasteful re-reads. */
     const readCache = new Map<string, { output: string; repeats: number; id: string }>();
+    /**
+     * Check commands (tsc, lint, tests…) that passed in this send(), with the number of file changes
+     * at that moment: the same check is not run again while nothing has changed since.
+     */
+    const passedChecks = new Map<string, number>();
+    let fileChanges = 0;
     /** The editor's errors before and after each file edit, added to the edit's result. */
     const editProblems = new EditProblemTracker(inspectOnly ? null : this.diagnostics(), (abs) => { try { return toWorkspaceRelative(abs); } catch { return abs; } });
 
@@ -972,6 +1005,13 @@ export class AgentLoop {
       let retryHint = "";
       /** Reply cut off at the output limit: the text so far, where the continuation exchange starts, and how often. */
       let cutText = ""; let cutStart = -1; let cutoffs = 0; let cutRetries = 0; let quietToolRetries = 0; let interruptions = 0;
+      /** The window of the model that answered last (for making room in the middle of a request). */
+      let lastWindow = this.lastWindowSeen;
+      /** The last reply ran out of room before it said or did anything: make more room and ask the gateway for another model. */
+      let needRoom = false;
+      /** …and the model that ran out of room is skipped for the rest of this request. */
+      let avoidModel = false;
+      let roomNoticeShown = false;
       while (true) {
         if (signal.aborted) break;
 
@@ -994,10 +1034,27 @@ export class AgentLoop {
 
         // Older results of this request go as one-line notes (read_output brings them back). Always a
         // copy, so nothing added below (retry hints) ends up in the stored conversation.
-        const outgoing = [...compactOlderResults(opts?.stage && !opts.reviewOnly
+        let outgoing = [...compactOlderResults(opts?.stage && !opts.reviewOnly
           ? withReminder(messages, STAGE_REMINDER)
           : withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : ""))];
         const toolsForTurn = toolsNow();
+        // Close to filling the model's window (or the last reply ran out of room): move older steps
+        // out of what is sent now, instead of waiting for the end of the request. read_output brings
+        // any of them back word for word.
+        {
+          const toolsTokens = opts?.quiet ? 0 : Math.ceil(JSON.stringify(toolsForTurn).length / 4);
+          const limit = lastWindow > 0 ? Math.max(4000, Math.floor(lastWindow * ROOM_SHARE) - toolsTokens) : Infinity;
+          if (needRoom || limit !== Infinity) {
+            const room = makeRoom(outgoing, needRoom && limit === Infinity ? 0 : limit, needRoom, estimateTokens);
+            if (room.squeezed) {
+              outgoing = [...room.messages];
+              if (!opts?.quiet && !roomNoticeShown) {
+                roomNoticeShown = true;
+                this.post({ type: "notice", text: "This chat is getting long, so older steps were moved out of what is sent to the model (Kairo can still look them up).", caption: "Making room" });
+              }
+            }
+          }
+        }
         if (retryHint) outgoing.push({ role: "user", content: retryHint });
         let result: Awaited<ReturnType<GatewayClient["chatStream"]>>;
         try {
@@ -1016,6 +1073,9 @@ export class AgentLoop {
             gateway_reasoning: true,
             // Room for long replies (whole plans, file contents); the gateway lowers it per model.
             gateway_output_tokens: LONG_OUTPUT_TOKENS,
+            // Every reply needs real room: a model with less left in its window is skipped.
+            gateway_min_output_tokens: MIN_REPLY_ROOM,
+            ...(avoidModel ? { gateway_retry_cut_off: true } : {}),
             gateway_mode: mode,
           },
           onDelta,
@@ -1042,6 +1102,14 @@ export class AgentLoop {
             if (!opts?.quiet) this.post({ type: "notice", text: `The model's reply stopped before it finished (its connection dropped). ${partial.trim() ? "Asking the next model to carry on from where it stopped" : "Asking the next model"} (attempt ${interruptions} of ${MAX_INTERRUPTIONS})…`, caption: "Retrying" });
             continue;
           }
+          // Too big for every model's window (with room for the reply): move older steps out of what is
+          // sent and ask again, instead of failing.
+          if (e instanceof GatewayChatError && /^Gateway error 413\b/.test(reason) && !signal.aborted && !assistantText.trim() && cutRetries < MAX_ROOM_RETRIES) {
+            cutRetries++;
+            needRoom = true;
+            if (!opts?.quiet) this.post({ type: "notice", text: `This chat is too long for the models' room. Moving older steps out and trying again (attempt ${cutRetries} of ${MAX_ROOM_RETRIES})…`, caption: "Making room" });
+            continue;
+          }
           const retryable = !signal.aborted && !(e instanceof GatewayChatError) && streamRetries < 2 && !assistantText.trim()
             && /Gateway stream error|stream ended without a completion reason/i.test(reason);
           if (!retryable) throw e;
@@ -1055,6 +1123,8 @@ export class AgentLoop {
         }
         streamRetries = 0;
         retryHint = "";
+        needRoom = false; avoidModel = false;
+        if (result.contextWindow && result.contextWindow > 0) lastWindow = this.lastWindowSeen = result.contextWindow;
         closeThinking();
         // Token usage of this response (estimated from text when the provider reports nothing).
         {
@@ -1080,14 +1150,18 @@ export class AgentLoop {
         // Prefer accumulated result content if deltas were missed. The gateway's display tag
         // ("*[BUILD | SONNET -> model]*") is UI-only; keep it out of the model's history.
         let finalContent = stripGatewayTag(result.content || assistantText);
-        if (!finalContent.trim() && !result.tool_calls.length && (result as any).reasoning?.trim()) {
+        const cutOff = result.finish_reason === "length" && !signal.aborted;
+        if (!finalContent.trim() && !result.tool_calls.length && (result as any).reasoning?.trim() && !cutOff) {
           // Some models put the whole answer inside <think>; surface it rather than show nothing.
+          // Never for a reply that was cut off: those are unfinished thoughts (they stay in the
+          // working notes), not an answer.
           finalContent = String((result as any).reasoning).trim();
           if (!opts?.quiet) this.post({ type: "assistantDelta", text: finalContent });
         }
-        if (result.finish_reason === "length" && !signal.aborted) {
-          // Cut off at the model's output limit. Text (an answer, a JSON plan): ask it to carry on
-          // and join the parts. A cut-off tool call can't be continued: retry once with a hint.
+        if (cutOff) {
+          // Cut off at the model's output limit.
+          // 1. A visible answer (text, a JSON plan) that was cut: the model carries on and the parts
+          //    are joined into one reply (the user sees one answer, no button to press).
           if (!result.tool_calls.length && finalContent.trim() && cutoffs < MAX_CONTINUATIONS) {
             cutoffs++;
             if (cutStart < 0) cutStart = messages.length;
@@ -1095,16 +1169,28 @@ export class AgentLoop {
             messages.push({ role: "assistant", content: finalContent }, { role: "user", content: CONTINUE_CUT_OFF_NOTE });
             continue;
           }
-          if ((result.tool_calls.length || !finalContent.trim()) && cutRetries < 1) {
+          // 2. Nothing usable yet (it was still thinking, or writing a tool call): nothing is shown
+          //    or run. Retry straight away with more room: older steps move out of what is sent and
+          //    the gateway skips the model that ran out of room.
+          if ((result.tool_calls.length || !finalContent.trim()) && cutRetries < MAX_ROOM_RETRIES) {
             cutRetries++;
-            retryHint = CUT_OFF_TOOL_HINT;
+            needRoom = true; avoidModel = true;
+            retryHint = result.tool_calls.length ? CUT_OFF_TOOL_HINT : CUT_OFF_THINKING_HINT;
+            if (!opts?.quiet) this.post({ type: "notice", text: `The model ran out of room before it finished. Making more room and trying again (attempt ${cutRetries} of ${MAX_ROOM_RETRIES})…`, caption: "Retrying" });
             continue;
           }
-          error = this.capturingPlan
-            ? "The plan was longer than the model's output limit, even after asking it to continue. Press Try again (the next model may have more room), or Keep discussing and ask for fewer or smaller stages."
-            : opts?.stage ? "Model response was truncated; stage paused."
-            : "The model's reply was cut off at its output limit. Press Continue to let it carry on.";
-          failed = true; break;
+          // 3. Still cut off: a short plain message. A cut-off answer that was already shown stays.
+          //    (it is kept as it is and handled like any finished answer below).
+          if (!this.capturingPlan && !opts?.stage && !opts?.quiet && (cutText + finalContent).trim() && !result.tool_calls.length) {
+            this.post({ type: "notice", text: "This answer is very long and was cut short at the end. Ask Kairo to go on if you need the rest.", caption: "Long answer" });
+          } else {
+            if (cutStart >= 0) { messages.length = cutStart; cutText = ""; cutStart = -1; }
+            error = this.capturingPlan
+              ? "The plan was too long for the models' room. Press Try again, or Keep discussing and ask for fewer or smaller stages."
+              : opts?.stage ? "The model ran out of room in this stage; the stage is paused. Press Retry stage."
+              : OUT_OF_ROOM_MESSAGE;
+            failed = true; break;
+          }
         }
         // The continued parts of a cut-off reply become one reply again.
         if (cutStart >= 0) { finalContent = cutText + finalContent; messages.length = cutStart; cutText = ""; cutStart = -1; }
@@ -1353,10 +1439,22 @@ export class AgentLoop {
             const approved = await this.waitApproval(tc.id, tc.name, tc.arguments);
             if (!approved || signal.aborted) { toolOk = false; userRejected = true; toolOutput = "Screenshot analysis was not approved; no screenshot was sent to the image models. Call fetch_url without screenshot to read the page structure, styles and text."; }
             else { const res = await this.runTool(tc.name, tc.arguments); toolOk = res.ok; toolOutput = res.output; }
+          } else if (tc.name === "run_command" && (() => { const c = commandOf(tc.arguments); return isCheckCommand(c) && passedChecks.get(c.trim()) === fileChanges; })()) {
+            // The same check already passed in this request and no file has changed since: its result still holds.
+            const c = commandOf(tc.arguments).trim();
+            toolOk = true;
+            toolOutput = `[Not run again: "${c}" already passed earlier in this request and no files have changed since, so the result is the same. Do not run it again until you change a file; continue with the next step.]`;
+            this.post({ type: "toolStart", callId: tc.id, name: "run_command", args: tc.arguments });
+            this.post({ type: "toolEnd", callId: tc.id, name: "run_command", ok: true, summary: "Already passed, and nothing changed since: not run again." });
           } else if (tc.name === "run_command") {
             const res = await this.runTerminal(tc.id, tc.arguments, signal, planCheck?.action === "ask" ? planCheck.reason : undefined);
             shownInCard = !res.noCard;
             toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected; userSteered = !!res.steered;
+            const c = commandOf(tc.arguments).trim();
+            if (!res.noCard && !res.rejected && !res.steered) {
+              if (isCheckCommand(c)) { if (res.ok) passedChecks.set(c, fileChanges); else passedChecks.delete(c); }
+              else fileChanges++; // any other command may have changed files (install, codegen, formatter…)
+            }
           } else if (tc.name === "undo_changes" && !this.getPermissions().autoEdits && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "edit"))) {
             toolOk = false; userRejected = true; toolOutput = "The user declined undoing these changes. Nothing was reverted.";
           } else if (READ_TOOLS.has(tc.name) && gateTool(tc.name, {}, this.getPermissions()).action === "ask" && !(await this.waitApproval(tc.id, tc.name, tc.arguments, undefined, "read"))) {
@@ -1406,6 +1504,7 @@ export class AgentLoop {
             if (!recoverableEdit) failed = true;
           }
           if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code", "get_problems", "find_references", "symbol_info", "package_exports"].includes(tc.name)) reads++;
+          if (toolOk && ["edit_file", "write_file", "save_image", "undo_changes"].includes(tc.name)) fileChanges++;
           if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && !NOT_CODE.test(args.path)) checkState = "needed"; } }
             catch { failed = true; }
@@ -1640,7 +1739,7 @@ export class AgentLoop {
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: "Waiting for action approval." });
       // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
       if (name !== "run_command") {
-        const reviewable = kind === "supabase" || kind === "file" || kind === "planFile";
+        const reviewable = kind === "supabase";
         const auto = reviewable && this.prepareReview(callId, name, args, supabase);
         this.approvalCards.add(callId);
         this.post({ type: "approvalRequest", callId, kind, name, args, diff, ...(path ? { path } : {}), ...(supabase ? { supabase } : {}), ...(auto ? { review: "auto" as const } : {}) });
@@ -1667,9 +1766,8 @@ export class AgentLoop {
     const sessionOk = gate.action === "ask" && !gate.risk && this.sessionAllowedCommands.has(command);
     const ask = gate.action === "ask" && !sessionOk;
     const cwd = (() => { try { return toWorkspaceRelative(resolveWorkspacePath(".")) || "."; } catch { return "."; } })();
-    const autoReview = ask && this.prepareReview(callId, "run_command", rawArgs, undefined, gate.action === "ask" && gate.risk ? [gate.risk] : []);
-    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined, ...(autoReview ? { review: "auto" as const } : {}) });
-    if (autoReview) void this.review(callId);
+    // No second opinion for terminal commands (Supabase changes only).
+    this.post({ type: "terminalRequest", callId, command, cwd, status: ask ? "pending" : "auto", reason: gate.action === "ask" ? (gate.risk || gate.why) : undefined });
     if (ask) {
       this.pendingTerminalCommand = command;
       this.approvalFeedback = undefined;

@@ -5,7 +5,7 @@ import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { append, bumpThinking, scrollDown, takeStepNote } from "../chat/conversation";
 import { attachStepNote } from "../chat/stepNotes";
-import { addReview, closeReview, restoreReviewButton } from "./review";
+import { closeReview } from "./review";
 import type { TerminalStatus } from "../../shared/protocol";
 
 const MAX_KEEP = 4000;
@@ -27,7 +27,8 @@ function setState(card: HTMLElement, text: string, color: string) {
 }
 
 /** A terminal request: Run once / Allow this session / Reject, or "auto-approved" straight to output. */
-export function addTerminalCard(callId: string, command: string, cwd: string, status: "pending" | "auto", reason?: string, autoReview = false) {
+/** Terminal commands have no second opinion (only Supabase changes do). */
+export function addTerminalCard(callId: string, command: string, cwd: string, status: "pending" | "auto", reason?: string) {
   const card = shell(command, cwd, reason);
   const note = takeStepNote() || undefined;
   attachStepNote($(".interaction-head", card) as HTMLElement, note, (panel) => $(".interaction-body", card).prepend(panel));
@@ -66,10 +67,8 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
       });
       deny.addEventListener("click", () => decide(callId, false));
       actions.append(run, ...(reason ? [] : [session]), tell, deny);
-      restoreReviewButton(callId);
     };
     choices();
-    addReview(callId, card, (feedback) => decide(callId, false, "once", feedback), autoReview);
   }
   append(card, true);
 }

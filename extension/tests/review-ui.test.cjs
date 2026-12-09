@@ -74,7 +74,14 @@ test('parsing the verdict: fenced JSON, text around it, odd severities, empty an
   assert.equal(ok.verdict, 'ok'); assert.equal(ok.summary, 'No problems found.');
   assert.equal(review.parseReview('{"verdict":"ok","issues":[{"severity":"high","problem":"x","fix":"y"}]}').verdict, 'issues', 'issues win over a wrong verdict');
   const unclear = review.parseReview('I think it is fine but not sure');
-  assert.equal(unclear.verdict, 'unclear'); assert.match(unclear.summary, /not sure/);
+  assert.equal(unclear.verdict, 'unclear'); assert.doesNotMatch(unclear.summary, /not sure/, 'raw notes are never shown as the verdict');
+  assert.match(unclear.summary, /no result\. Nothing was decided for you/);
+  // 0.16.30: notes first (with braces of their own), the JSON verdict at the end.
+  const notes = 'We need to review the change: {it runs a script}. Potential issues: { upsert }...\n' + 'x'.repeat(20000) + '\nFinal: {"verdict":"issues","summary":"The script can overwrite images.","issues":[{"severity":"medium","problem":"upsert overwrites","fix":"check first"}]}';
+  const late = review.parseReview(notes);
+  assert.equal(late.verdict, 'issues'); assert.equal(late.summary, 'The script can overwrite images.');
+  assert.equal(review.parseReview('<think>{"verdict":"ok"} hmm</think>{"verdict":"issues","issues":[{"problem":"p","fix":"f"}]}').issues[0].problem, 'p');
+  assert.match(review.repairMessages('notes')[0].content, /Reply with ONLY this JSON/);
   assert.equal(review.parseReview('').summary, 'The reviewer gave no answer.');
   assert.equal(review.parseReview('{broken').verdict, 'unclear');
 });

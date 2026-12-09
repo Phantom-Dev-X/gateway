@@ -6,6 +6,7 @@ import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { showView } from "../core/views";
 import { append } from "../chat/conversation";
+import { tellKairoBox } from "../cards/plan";
 import { MODELS, modelLabel, GatewayModel } from "../../shared/models";
 import type { StagePhase, StagePlan, StageWorkers, StageWorker } from "../../shared/protocol";
 
@@ -66,9 +67,20 @@ export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore
     `<div class="stagehead"><strong>${esc(plan.title)}</strong><span>Run sequentially · ${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}</span></div>` +
     plan.stages.map((s, i) => `<div class="assign-card"><div class="assign-top"><span class="assign-num">${pad2(i + 1)}</span><div class="assign-name"><strong>${esc(s.title)}</strong><small></small></div></div><p>${linkText(s.summary || s.prompt.slice(0, 280))}</p><div class="assign-files">${s.files.map(linkText).join(" · ")}</div><div class="assign-bottom"><label for="stageModel${i}">Group</label><select class="stage-select" id="stageModel${i}">${opts(s.group)}</select></div><div class="assign-chain" hidden></div></div>`).join("") +
     `<p class="model-note">Stages run one at a time, in order. The main model wrote the plan; the workers only apply it.</p>` +
-    `<div class="welcome-actions"><button class="btn small quiet-btn" id="discussPlanBtn">${isPaused ? "Discuss instead (undo partial edits)" : "Not yet — keep discussing"}</button></div>`;
+    `<div class="welcome-actions"><button class="btn small quiet-btn" id="discussPlanBtn">${isPaused ? "Discuss instead (undo partial edits)" : "Not yet — keep discussing"}</button>${isPaused ? "" : `<button class="btn small" id="tellPlanBtn" title="Type what should change: Kairo revises the plan in one go and shows it again">Tell Kairo…</button>`}</div><div id="tellPlanSlot"></div>`;
   $$<HTMLSelectElement>(".stage-select").forEach((s) => s.addEventListener("change", updateSummary));
   $("#discussPlanBtn").addEventListener("click", () => { send({ type: "discussPlan" }); showView("chatView"); });
+  // Not offered while paused: a paused stage first needs its partial edits decided (Discuss instead / Resume).
+  document.getElementById("tellPlanBtn")?.addEventListener("click", () => {
+    const slot = $("#tellPlanSlot");
+    if (slot.firstChild) { ($("textarea", slot) as HTMLTextAreaElement).focus(); return; }
+    slot.appendChild(tellKairoBox((text) => {
+      slot.innerHTML = "";
+      send({ type: "revisePlan", text });
+      showView("chatView");
+    }, () => { slot.innerHTML = ""; }));
+    slot.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
   const btn = $<HTMLButtonElement>("#approvePlanBtn");
   btn.innerHTML = isPaused ? "Resume plan&nbsp; →" : "Approve Plan&nbsp; →";
   btn.disabled = false;

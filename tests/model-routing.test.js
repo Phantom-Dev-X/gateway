@@ -482,3 +482,73 @@ test('each plan stage starts from its own group\'s first worker, not the worker 
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('0.16.30: a model that would leave less than the asked reply room is skipped; a cut-off model is avoided on retry', async () => {
+  const temp = fs.mkdtempSync(path.resolve('.test-min-room-'));
+  const originalFetch = globalThis.fetch;
+  const completions = [];
+  try {
+    fs.cpSync(path.resolve('src'), path.join(temp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(temp, 'package.json'), '{"type":"module"}');
+    fs.mkdirSync(path.join(temp, 'data'));
+    fs.writeFileSync(path.join(temp, 'data', 'config.json'), JSON.stringify({
+      schemaVersion: 7,
+      keys: [{ id: 'or-test', providerId: 'openrouter', apiKey: 'mock-or-key', enabled: true, status: 'Active' }],
+      groups: {
+        OPUS: [],
+        SONNET: [
+          { id: 'small', providerId: 'openrouter', modelId: 'small-model', displayName: 'Small', enabled: true },
+          { id: 'large', providerId: 'openrouter', modelId: 'large-model', displayName: 'Large', enabled: true }
+        ],
+        HAIKU: []
+      },
+      customProviders: []
+    }));
+    globalThis.fetch = async (url, options) => {
+      const address = String(url);
+      if (address === 'https://openrouter.ai/api/v1/models') {
+        return new Response(JSON.stringify({ data: [
+          { id: 'small-model', context_length: 14000, top_provider: { max_completion_tokens: 8192 } },
+          { id: 'large-model', context_length: 100000, top_provider: { max_completion_tokens: 8192 } }
+        ] }), { status: 200 });
+      }
+      if (address.endsWith('/chat/completions')) {
+        const body = JSON.parse(options.body);
+        completions.push(body.model);
+        return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }), { status: 200 });
+      }
+      throw new Error(`Unexpected mock URL: ${address}`);
+    };
+    const { executeGroupChat } = await import(pathToFileURL(path.join(temp, 'src/router/failover.js')).href);
+    const payload = { messages: [{ role: 'user', content: `Explain.\n${'const value = 1;\n'.repeat(1900)}` }] };
+
+    // About 8k tokens of input: fits the small model with the normal 4k reserve…
+    let result = await executeGroupChat({ requestedModel: 'SONNET', payload, turnId: '00000000-0000-4000-8000-000000000001' });
+    assert.equal(result.ok, true);
+    assert.equal(completions.at(-1), 'small-model');
+    // …but it would leave less than 8192 tokens for the reply, so with the minimum it is skipped.
+    result = await executeGroupChat({ requestedModel: 'SONNET', payload, turnId: '00000000-0000-4000-8000-000000000002', options: { minOutputTokens: 8192 } });
+    assert.equal(result.ok, true);
+    assert.equal(completions.at(-1), 'large-model');
+    assert.ok(result.attempts.some((a) => a.contextOverflow && /keeping 8192 tokens free for the reply/.test(a.reason)));
+
+    // Same turn: refused while the request was too big, used again once it is small (Kairo moved older steps out).
+    const tiny = { messages: [{ role: 'user', content: 'short now' }] };
+    await executeGroupChat({ requestedModel: 'SONNET', payload, turnId: '00000000-0000-4000-8000-000000000004', options: { minOutputTokens: 8192 } });
+    assert.equal(completions.at(-1), 'large-model');
+    // (the large model is avoided here, so only the small one, refused a moment ago, can answer)
+    const again = await executeGroupChat({ requestedModel: 'SONNET', payload: tiny, turnId: '00000000-0000-4000-8000-000000000004', options: { minOutputTokens: 8192, avoidLastModel: true } });
+    assert.equal(again.ok, true);
+    assert.equal(completions.at(-1), 'small-model');
+
+    // The small model answered, but its reply was cut off: the retry of this turn avoids it.
+    const short = { messages: [{ role: 'user', content: 'hi' }] };
+    await executeGroupChat({ requestedModel: 'SONNET', payload: short, turnId: '00000000-0000-4000-8000-000000000003' });
+    assert.equal(completions.at(-1), 'small-model');
+    await executeGroupChat({ requestedModel: 'SONNET', payload: short, turnId: '00000000-0000-4000-8000-000000000003', options: { avoidLastModel: true } });
+    assert.equal(completions.at(-1), 'large-model');
+  } finally {
+    globalThis.fetch = originalFetch;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

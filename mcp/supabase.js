@@ -9,7 +9,7 @@ const rw = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, 
 export const SUPABASE_TOOLS = [
   {
     name: 'supabase_tools',
-    description: 'Supabase (the project picked for Claude Desktop in the gateway dashboard): list the tool groups (database, schema, storage, edge_functions, settings, debugging) or, with "group", the tools of that group with their exact parameters. Call this first: without a group it also returns the database map (every table with its real columns, keys and relations, functions, buckets), so use those exact names and never guess column names. Then run a tool with supabase_read (reads) or supabase_change (anything that changes the project).',
+    description: 'Supabase (the project picked for Claude Desktop in the gateway dashboard): list the tool groups (database, schema, storage, edge_functions, settings, debugging) or, with "group", the tools of that group with their exact parameters. Call this first: without a group it also lists the database tables; supabase_map (group database) gives every table\'s real columns, keys and relations, so use those exact names and never guess column names. Then run a tool with supabase_read (reads) or supabase_change (anything that changes the project).',
     inputSchema: { type: 'object', properties: { group: { type: 'string', description: 'Group name to load, e.g. "database". Omit to list the groups.' } } },
     annotations: { title: 'Supabase: tools', ...ro },
   },
@@ -95,8 +95,9 @@ export async function handleSupabaseTool(name, args = {}, { server, gatewayUrl =
       if (!group) {
         let map = '';
         if (s?.project) {
-          try { const m = await gw('GET', '/claude/map'); if (m?.text) map = `\n\nDatabase map (the real tables and columns: use these exact names; a column that is not listed does not exist):\n${m.text}`; }
-          catch (e) { map = `\n\n(The database map could not be loaded: ${String(e?.message || e).slice(0, 200)}. Read the tables with supabase_read supabase_overview / supabase_describe before writing SQL.)`; }
+          // Only the table names here (cheap); the columns come from supabase_map when they are needed.
+          try { const m = await gw('GET', '/claude/map?names=1'); if (m?.text) map = `\n\nDatabase: ${m.text}\nBefore writing SQL or app code that touches the database, run supabase_read {"tool": "supabase_map"} for every table's real columns, keys and relations (or supabase_describe for one table), and use exactly those names: never guess a column name.`; }
+          catch (e) { map = `\n\n(The database map could not be loaded: ${String(e?.message || e).slice(0, 200)}. Read the tables with supabase_read supabase_map / supabase_describe before writing SQL.)`; }
         }
         return text(`${head}${map}\n\nTool groups (load one with supabase_tools {"group": "<name>"}):\n${defs.groups.map((g) => `- ${g.name}: ${g.about} Tools: ${g.tools.join(', ')}`).join('\n')}`);
       }

@@ -96,10 +96,10 @@ export function chooseArchiveCut(messages: ChatMessage[], keepRequests: number, 
   return cut;
 }
 
-/** Emergency size limit for the live requests: the setting, or 85% of the model's context window (48k tokens when unknown). */
+/** Size limit for the live requests: the setting, or 70% of the model's context window (48k tokens when unknown). 70% leaves room for the tools, the instructions and a full reply (0.16.30: was 85%, which left too little). */
 export function archiveThreshold(setting: number, contextWindow?: number): number {
   if (setting > 0) return setting;
-  return contextWindow && contextWindow > 0 ? Math.floor(contextWindow * 0.85) : 48_000;
+  return contextWindow && contextWindow > 0 ? Math.floor(contextWindow * 0.7) : 48_000;
 }
 
 /** Short summary carried into the next chat when a task is marked complete. */

@@ -25,7 +25,7 @@ export function addReview(callId: string, card: HTMLElement, sendBack: (feedback
   actions.before(box);
   const btn = el("button", "btn small review-btn", "Second opinion") as HTMLButtonElement;
   btn.type = "button";
-  btn.title = "Ask another AI to check this change for mistakes, missed edge cases and security problems before you decide";
+  btn.title = "Ask another AI to check this Supabase change for mistakes, missed edge cases and security problems before you decide";
   btn.addEventListener("click", () => {
     btn.disabled = true;
     send({ type: "review", callId });
@@ -48,7 +48,7 @@ function showRunning(callId: string, model: string) {
   s.btn.disabled = true;
   s.box.hidden = false;
   s.box.className = "review-box running";
-  s.box.innerHTML = `<div class="review-head"><span class="thinking-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Second opinion${model ? ` from ${esc(model)}` : ""}: checking for mistakes and missed edge cases…</span></div>`;
+  s.box.innerHTML = `<div class="review-head"><span class="thinking-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Second opinion${model ? ` from ${esc(model)}` : ""}: another AI is checking this change for mistakes before you decide…</span></div>${ABOUT}`;
 }
 
 /** The card was decided or the request ended: no more sending back. */
@@ -57,7 +57,7 @@ export function closeReview(callId: string) {
   if (!s) return;
   slots.delete(callId);
   s.btn.remove();
-  for (const b of Array.from(s.box.querySelectorAll(".review-send"))) b.remove();
+  for (const b of Array.from(s.box.querySelectorAll(".review-send, .review-actions"))) b.remove();
   if (s.box.classList.contains("running")) s.box.hidden = true;
 }
 
@@ -69,6 +69,9 @@ export function closeAllReviews() {
 export function discardReviews() { slots.clear(); }
 
 const LABEL: Record<string, string> = { high: "Serious", medium: "Should fix", low: "Minor" };
+
+/** One plain line on what this box is. */
+const ABOUT = `<div class="review-about">What this is: before you allow a Supabase change, a different AI reads it and looks for mistakes (wrong SQL, security holes, missed cases). It only advises: you still choose Allow or Deny.</div>`;
 
 export function reviewResult(msg: Extract<ToWebview, { type: "reviewResult" }>) {
   const s = slots.get(msg.callId);
@@ -88,22 +91,34 @@ export function reviewResult(msg: Extract<ToWebview, { type: "reviewResult" }>) 
   s.issues = issues;
   s.summary = msg.summary || "";
   const verdict = msg.verdict || "unclear";
-  const head = verdict === "ok" ? "Second opinion: looks right" : verdict === "issues" ? `Second opinion: ${issues.length || "some"} problem${issues.length === 1 ? "" : "s"} found` : "Second opinion: unsure";
+  const head = verdict === "ok" ? "Second opinion: looks right" : verdict === "issues" ? `Second opinion: ${issues.length || "some"} problem${issues.length === 1 ? "" : "s"} found` : "Second opinion: no clear answer";
   s.box.className = `review-box ${verdict}`;
   s.box.innerHTML = `<div class="review-head"><span>${esc(head)}</span>${msg.model ? `<span class="review-model">${esc(msg.model)}</span>` : ""}</div>`
     + (s.summary ? `<div class="review-summary">${renderInline(s.summary)}</div>` : "")
-    + (issues.length ? `<ol class="review-issues">${issues.map((i) => `<li class="sev-${esc(i.severity)}"><span class="review-sev">${esc(LABEL[i.severity] || i.severity)}</span> ${renderInline(i.problem)}${i.fix ? `<div class="review-fix"><b>Fix:</b> ${renderInline(i.fix)}</div>` : ""}</li>`).join("")}</ol>` : "");
-  if (issues.length || verdict === "unclear") {
+    + (issues.length ? `<ol class="review-issues">${issues.map((i) => `<li class="sev-${esc(i.severity)}"><span class="review-sev">${esc(LABEL[i.severity] || i.severity)}</span> ${renderInline(i.problem)}${i.fix ? `<div class="review-fix"><b>Fix:</b> ${renderInline(i.fix)}</div>` : ""}</li>`).join("")}</ol>` : "")
+    + ABOUT;
+  const row = el("div", "review-actions");
+  if (issues.length) {
+    // The fixes go to Kairo: this version is not run, Kairo corrects it and shows you a new card.
     const back = el("button", "btn small primary review-send", "Send fixes to Kairo") as HTMLButtonElement;
     back.type = "button";
     back.title = "Don't run this version: Kairo gets the reviewer's findings, fixes the change and asks you again";
     back.addEventListener("click", () => {
       const cur = slots.get(msg.callId);
       if (!cur) return;
-      cur.sendBack(reviewFeedback(cur.issues, cur.summary || "The reviewer was unsure this is right. Re-check the change against the goal, edge cases and security."));
+      cur.sendBack(reviewFeedback(cur.issues, cur.summary));
     });
-    s.box.appendChild(back);
+    row.appendChild(back);
+    const hint = el("small", "review-hint", "Kairo fixes these and shows you the corrected change. Or Allow / Deny below.");
+    row.appendChild(hint);
+  } else if (verdict === "unclear") {
+    // No findings to send: offer to ask again instead.
+    const again = el("button", "btn small review-send", "Ask again") as HTMLButtonElement;
+    again.type = "button";
+    again.addEventListener("click", () => { again.disabled = true; send({ type: "review", callId: msg.callId }); });
+    row.appendChild(again);
   }
+  if (row.childElementCount) s.box.appendChild(row);
   s.btn.remove();
   scrollDown();
 }

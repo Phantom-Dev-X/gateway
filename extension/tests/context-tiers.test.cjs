@@ -78,6 +78,25 @@ function longRequest(n, size = 2000) {
   return msgs;
 }
 
+test('0.16.30: making room mid-request: 4 latest results whole, then earlier requests too; under the limit nothing changes', () => {
+  const { estimateTokens } = load('src/store/archiveStore.ts', 'tiers-archive-bundle');
+  const msgs = longRequest(8);
+  const before = JSON.stringify(msgs);
+  assert.equal(comp.makeRoom(msgs, 1e9, false, estimateTokens).squeezed, false, 'plenty of room: nothing changes');
+  const r = comp.makeRoom(msgs, 1000, false, estimateTokens);
+  assert.equal(r.squeezed, true);
+  assert.equal(JSON.stringify(msgs), before, 'the stored conversation is not changed');
+  const tool = (id) => r.messages.find((m) => m.tool_call_id === id).content;
+  assert.match(tool('c4'), /^\[Hidden to save room/);
+  assert.match(tool('c5'), /^R+ #5$/, 'the latest 4 (c5–c8) stay whole');
+  assert.match(tool('c2'), /^R+ #2$/, 'answers to ask_question are always kept');
+  assert.match(tool('old1'), /^\[Hidden to save room: a read_file result from an earlier request \(old\.ts\), 5000 characters\. Call read_output with id "old1"/);
+  assert.equal(comp.findHiddenText(msgs, 'old1'), 'O'.repeat(5000), 'read_output brings it back');
+  assert.equal(r.messages.find((m) => m.role === 'user' && m.content === 'earlier request').content, 'earlier request', 'user messages are never touched');
+  const forced = comp.makeRoom(longRequest(3), 1e9, true, estimateTokens);
+  assert.match(forced.messages.find((m) => m.tool_call_id === 'old1').content, /^\[Hidden/, 'after a cut-off reply room is made even under the limit');
+});
+
 test('compaction: only the latest 10 results of the request in progress are sent whole; older ones become notes with their id', () => {
   assert.equal(comp.KEEP_RECENT_RESULTS, 10);
   const few = longRequest(10);

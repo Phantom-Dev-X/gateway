@@ -100,3 +100,46 @@ export function findHiddenText(messages: ChatMessage[], id: string): string | nu
   }
   return null;
 }
+
+/** Results kept word for word when the conversation is close to filling the model's window. */
+export const KEEP_RECENT_WHEN_TIGHT = 4;
+
+/**
+ * Makes room in the middle of a request (the host only archives between requests). When what is
+ * about to be sent is over `limitTokens`, or `force` is set (the last reply ran out of room):
+ *  1. only the latest KEEP_RECENT_WHEN_TIGHT results of the request in progress stay word for word;
+ *  2. if that is still too much, long tool results and long working notes of the EARLIER requests
+ *     become one-line notes too (read_output with the id brings each back word for word).
+ * The user's messages and Kairo's final answers are never touched. Only what is sent changes.
+ */
+export function makeRoom(messages: ChatMessage[], limitTokens: number, force = false, tokens: (m: ChatMessage[]) => number): { messages: ChatMessage[]; squeezed: boolean } {
+  if (!force && tokens(messages) <= limitTokens) return { messages, squeezed: false };
+  let out = compactOlderResults(messages, KEEP_RECENT_WHEN_TIGHT);
+  if (tokens(out) <= limitTokens && !force) return { messages: out, squeezed: out !== messages };
+  const start = currentRequestStart(out);
+  const calls = new Map<string, { name: string; args: string }>();
+  for (let i = 0; i < start; i++) {
+    for (const tc of (out[i] as any).tool_calls || []) calls.set(tc.id, { name: tc.function?.name || "tool", args: tc.function?.arguments || "" });
+  }
+  let changed = false;
+  const squeezed = out.map((m, i) => {
+    if (i >= start) return m;
+    const text = typeof m.content === "string" ? m.content : "";
+    if (m.role === "tool" && text.length >= MIN_HIDE_CHARS && !text.startsWith("[Hidden to save room")) {
+      const id = (m as any).tool_call_id as string | undefined;
+      const call = id ? calls.get(id) : undefined;
+      if (!id || (call && NEVER_HIDE.has(call.name))) return m;
+      const target = call ? actionTarget(call.args) : "";
+      changed = true;
+      return { ...m, content: `[Hidden to save room: a ${call?.name || "tool"} result from an earlier request${target ? ` (${target})` : ""}, ${text.length} characters. Call read_output with id "${id}" to see it again word for word. Run the tool again only if the content may have changed since.]` };
+    }
+    if (m.role === "assistant" && (m as any).tool_calls?.length && text.length > NOTES_HIDE_OVER) {
+      const id = `${NOTES_ID_PREFIX}${(m as any).tool_calls[0].id}`;
+      changed = true;
+      return { ...m, content: `${text.slice(0, NOTES_KEEP_CHARS)}… [The rest of these notes (${text.length - NOTES_KEEP_CHARS} more characters) is hidden to save room; read_output with id "${id}" shows them in full.]` };
+    }
+    return m;
+  });
+  if (changed) out = squeezed;
+  return { messages: out, squeezed: out !== messages };
+}

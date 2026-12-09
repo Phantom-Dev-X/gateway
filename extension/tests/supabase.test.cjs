@@ -81,8 +81,8 @@ test('groups are listed by name until loaded; reads run without asking; changes 
   ], { decide: (m) => { seen.push(m); return { approved: true, scope: 'project' }; } });
   const r = await agent.send('add test orders', [], 'SONNET', { turnId: 'T1' });
   assert.equal(r.error, undefined);
-  // 1st call: no Supabase tool in full, groups offered in load_tools with the project named.
-  assert.ok(!toolNames(bodies[0]).some((n) => n.startsWith('supabase_')));
+  // 1st call: only supabase_map in full (needed before any database work), groups offered in load_tools with the project named.
+  assert.deepEqual(toolNames(bodies[0]).filter((n) => n.startsWith('supabase_')), ['supabase_map']);
   const loader = loaderOf(bodies[0]);
   assert.match(loader.function.description, /supabase:database/);
   assert.match(loader.function.description, /Supabase project "Shop" is connected/);
@@ -92,7 +92,7 @@ test('groups are listed by name until loaded; reads run without asking; changes 
   assert.ok(toolNames(bodies[1]).includes('supabase_overview'));
   assert.ok(!toolNames(bodies[1]).includes('supabase_storage'));
   assert.ok(!loaderOf(bodies[1]).function.parameters.properties.names.items.enum.includes('supabase:database'));
-  assert.match(toolResult(bodies[1], /^Loaded/), /supabase:database \(supabase_overview, /);
+  assert.match(toolResult(bodies[1], /^Loaded/), /supabase:database \(supabase_map, supabase_overview, /);
   // The read ran without a card; the first change asked; "always allow" made the second run without one.
   assert.equal(seen.length, 1);
   assert.equal(seen[0].kind, 'supabase');
@@ -387,26 +387,46 @@ test('second opinion setting off: nothing is reviewed automatically', async () =
   assert.equal(events.filter((e) => e.type === 'reviewResult').length, 0);
 });
 
-test('second opinion on a risky terminal command and on a payment file edit; findings go back as the user\'s instruction', async () => {
-  const review = load('src/agent/review.ts', 'kairo-review-bundle-loop2');
-  const verdict = { verdict: 'issues', summary: 'Risky.', issues: [{ severity: 'high', problem: 'force push rewrites history', fix: 'push without --force' }] };
-  const { agent, events, bodies } = makeLoop([
+test('0.16.30: no second opinion on terminal commands or file edits (Supabase changes only)', async () => {
+  let reviews = 0;
+  const { agent, events } = makeLoop([
     [['run_command', { command: 'git push --force origin main' }]],
     [['write_file', { path: 'src/payments/charge.ts', content: 'export const charge = (amount) => amount;\n' }]],
   ], {
     permissions: { autoEdits: false },
-    decide: () => null,
-    complete: async () => ({ text: JSON.stringify(verdict) }),
-    onEvent: (m, agent) => { if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false, 'once', review.reviewFeedback(m.issues)); },
+    decide: () => ({ approved: false }),
+    complete: async () => { reviews++; return { text: '{"verdict":"ok","issues":[]}' }; },
+    onEvent: (m, agent) => { if (m.type === 'terminalRequest' && m.status === 'pending') agent.approve(m.callId, false); },
   });
   await agent.send('push my work and add a charge helper', [], 'SONNET', { turnId: 'T14' });
   const term = events.find((e) => e.type === 'terminalRequest');
-  assert.equal(term.status, 'pending');
-  assert.equal(term.review, 'auto');
+  assert.equal(term.review, undefined, 'no automatic review for a risky command');
   const file = events.find((e) => e.type === 'approvalRequest');
   assert.equal(file.kind, 'file');
-  assert.equal(file.review, 'auto', 'payment code is reviewed automatically');
-  assert.match(toolResult(bodies[1], /force push rewrites history/), /push without --force/);
-  assert.match(toolResult(bodies[2], /sent this edit of src\/payments\/charge\.ts back/), /force push rewrites history/);
-  assert.ok(!fs.existsSync(path.join(root, 'src/payments/charge.ts')), 'the file was not written');
+  assert.equal(file.review, undefined, 'no automatic review for payment code');
+  assert.equal(reviews, 0, 'the reviewer was never called');
+  await agent.review(term.callId);
+  assert.ok(events.some((e) => e.type === 'reviewResult' && e.callId === term.callId && e.status === 'error'), 'asking anyway is refused');
+});
+
+test('0.16.30: a reviewer that writes notes instead of the verdict gets one short follow-up that turns them into it', async () => {
+  const calls = [];
+  const { agent, events } = makeLoop([
+    [['supabase_execute', { sql: 'delete from public.orders where total = 0', summary: 'Remove empty orders' }]],
+  ], {
+    decide: () => null,
+    complete: async (_g, messages) => {
+      calls.push(messages);
+      return calls.length === 1
+        ? { text: 'We need to review the change: it deletes rows {where total = 0}. Potential issues: no backup… (pages of notes)' }
+        : { text: '{"verdict":"issues","summary":"It deletes orders without a backup.","issues":[{"severity":"high","problem":"No backup","fix":"Copy the rows first"}]}' };
+    },
+    onEvent: (m, agent) => { if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false); },
+  });
+  await agent.send('clean up empty orders', [], 'SONNET', { turnId: 'T15' });
+  const done = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
+  assert.equal(calls.length, 2);
+  assert.match(calls[1][1].content, /The reviewer's notes:/);
+  assert.equal(done.verdict, 'issues');
+  assert.equal(done.summary, 'It deletes orders without a backup.');
 });

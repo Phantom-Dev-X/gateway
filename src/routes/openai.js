@@ -51,7 +51,13 @@ router.post('/chat/completions', async (req, res) => {
   //   once (a Teach chat next to a Build chat), so one shared gateway mode cannot describe them all.
   const clientMode = MODES.includes(body.gateway_mode) ? body.gateway_mode : undefined;
   const modeOverride = stagePlan ? 'build' : clientMode;
-  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, gateway_output_tokens, gateway_mode, ...providerBody } = body;
+  // gateway_min_output_tokens: the least room the reply needs (Kairo: 8192). A model whose context
+  //   window is so full that less would be left is skipped instead of answering with a cut-off reply.
+  const minOutputTokens = Number.isSafeInteger(body.gateway_min_output_tokens) && body.gateway_min_output_tokens > 0 ? Math.min(body.gateway_min_output_tokens, 65536) : undefined;
+  // gateway_retry_cut_off: the last reply in this turn ran out of room before it said anything, so
+  //   the model that wrote it is skipped for the rest of the turn.
+  const avoidLastModel = body.gateway_retry_cut_off === true;
+  const { gateway_plan_stage, gateway_turn_id, gateway_preserve_prompt, gateway_reasoning, gateway_stage_number, gateway_output_tokens, gateway_mode, gateway_min_output_tokens, gateway_retry_cut_off, ...providerBody } = body;
   if (Array.isArray(providerBody.messages)) providerBody.messages = restoreToolCallExtras(providerBody.messages);
   // Images become accurate text descriptions first (the chat models read text only).
   if (hasImageParts(providerBody.messages)) providerBody.messages = (await describeImageParts(providerBody.messages)).messages;
@@ -69,7 +75,7 @@ router.post('/chat/completions', async (req, res) => {
     stream,
     stagePlan,
     turnId,
-    options: { reasoning: wantReasoning, preservePrompt, captureId, stageNumber, outputTokens, modeOverride }
+    options: { reasoning: wantReasoning, preservePrompt, captureId, stageNumber, outputTokens, modeOverride, minOutputTokens, avoidLastModel }
   });
 
   if (!result.ok) {

@@ -1292,6 +1292,21 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         this.pumpQueue();
         break;
       }
+      case "revisePlan": {
+        // "Tell Kairo…" on the plan card / stage plan screen: reopen the plan with its current
+        // content and send the user's instruction straight away, so Kairo revises the plan in one
+        // go and shows the complete revised draft again (no Keep discussing step first).
+        const s = this.cur;
+        const text = String(msg.text ?? "").trim().slice(0, 8000);
+        if (!text) break;
+        if (this.running(s)) { this.post({ type: "toast", text: "Kairo is still working in this chat. Wait until it stops." }); break; }
+        if (!vscode.workspace.workspaceFolders?.length) { this.post({ type: "toast", text: "Open a workspace folder first." }); break; }
+        const result = await s.loop.discussPlan(false, true);
+        if (!result.ok) { this.post({ type: "toast", text: result.message }); break; }
+        this.post({ type: "discussPlanResult", ok: true, message: "", implicit: true });
+        await this.startSend(s, text, [], this.model, "plan");
+        break;
+      }
       case "finalizePlan":
         if (isGatewayModel(msg.model)) this.model = msg.model;
         void this.cur.loop.finalizePlan(this.model);

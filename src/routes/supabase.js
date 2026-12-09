@@ -7,7 +7,7 @@ import { listProjects } from '../supabase/api.js';
 import { listConnections, getConnection, removeConnection } from '../supabase/store.js';
 import { toolDefinitions, describeCall, runTool, checkTarget } from '../supabase/tools.js';
 import { previewUndo, runUndo } from '../supabase/undo.js';
-import { getSchemaMap, formatSchemaMap, invalidateSchemaMap } from '../supabase/schemaMap.js';
+import { getSchemaMap, formatSchemaMap, formatTableNames, invalidateSchemaMap } from '../supabase/schemaMap.js';
 import { signRecord, describeRecord } from '../supabase/track.js';
 import { claudeSettings, saveClaudeSettings, requireClaudeProject, expandFiles, saveChange, listChanges, loadChange, markUndone } from '../supabase/claude.js';
 import { getMode } from '../utils/modeState.js';
@@ -85,13 +85,14 @@ router.post('/call', async (req, res) => {
 });
 
 /** The Supabase map: real tables, columns, keys, functions, enums and buckets as compact text. */
-async function mapText(connection, project, force) {
+async function mapText(connection, project, force, namesOnly = false) {
   checkTarget(connection, project);
   const data = await getSchemaMap(connection, project, { force });
-  return formatSchemaMap(data);
+  return namesOnly ? formatTableNames(data) : formatSchemaMap(data);
 }
+// ?names=1: only the table names (Kairo sends these with every request; the AI asks for the rest).
 router.get('/map', async (req, res) => {
-  try { res.json({ ok: true, text: await mapText(String(req.query.connection || ''), String(req.query.project || ''), req.query.force === '1') }); } catch (err) { fail(res, err); }
+  try { res.json({ ok: true, text: await mapText(String(req.query.connection || ''), String(req.query.project || ''), req.query.force === '1', req.query.names === '1') }); } catch (err) { fail(res, err); }
 });
 
 // Undo a change from its signed backup: preview: true only reports the steps and any conflicts.
@@ -162,7 +163,7 @@ router.post('/claude/call', async (req, res) => {
 });
 
 router.get('/claude/map', async (req, res) => {
-  try { const s = requireClaudeProject(); res.json({ ok: true, text: await mapText(s.connectionId, s.project.ref, req.query.force === '1') }); } catch (err) { fail(res, err); }
+  try { const s = requireClaudeProject(); res.json({ ok: true, text: await mapText(s.connectionId, s.project.ref, req.query.force === '1', req.query.names === '1') }); } catch (err) { fail(res, err); }
 });
 
 router.get('/claude/changes', (req, res) => {
