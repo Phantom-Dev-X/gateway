@@ -20,7 +20,7 @@ const SECTIONS: { label: string; rows: Row[] }[] = [
   ] },
   { label: "Safety controls", rows: [
     { key: "confirmDestructive", title: "Always confirm destructive actions", desc: "Keep a confirmation for deletes, resets and high-impact commands", icon: ICON.shield },
-    { key: "autoReview", title: "Second opinion on important changes", desc: "Another AI checks for mistakes and missed edge cases before you approve: finalized plans (Plan mode) and sensitive Supabase changes are checked automatically. In Build mode, commands and file edits are checked only when you tap “Second opinion” on the card, so Kairo works step by step", icon: ICON.shield },
+    { key: "autoReview", title: "Automatic second opinion", desc: "Build mode: another AI reviews the completed turn in the background. This is advisory and cannot stop actions already run. Normal approvals and the manual pre-change Second opinion button remain. Finalized plans are still reviewed in Plan mode. Context is sent to the reviewer; turn this off to use only the button.", icon: ICON.shield },
   ] },
 ];
 

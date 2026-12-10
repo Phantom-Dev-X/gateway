@@ -465,3 +465,11 @@ test('Kairo terminal: Git Bash path conversion only off for Windows /X switch co
   assert.equal(sh.gitBashEnv({ A: '1' }, 'gitbash', 'taskkill /F /PID 1').MSYS_NO_PATHCONV, '1');
   assert.deepEqual(sh.gitBashEnv({ A: '1', MSYS_NO_PATHCONV: '1' }, 'bash', 'pnpm run build'), { A: '1', MSYS_NO_PATHCONV: '1' }, 'Linux/macOS untouched');
 });
+
+test('Windows pnpm build workaround only selects an exact standalone build command', () => {
+  const sh = load('src/tools/shell.ts', 'kairo-pnpm-build-bundle');
+  assert.equal(sh.windowsPnpmBuild('pnpm run build'), true);
+  assert.equal(sh.windowsPnpmBuild('  PNPM  run  build '), true);
+  for (const cmd of ['pnpm run build && npm publish', 'pnpm run build | head', 'pnpm run build -- --watch', 'pnpm run build\nnpm publish', 'npx pnpm run build']) assert.equal(sh.windowsPnpmBuild(cmd), false, cmd);
+  if (process.platform !== 'win32') assert.equal(sh.shellFor('pnpm run build', root).kind, 'bash');
+});

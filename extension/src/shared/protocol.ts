@@ -75,7 +75,7 @@ export interface Permissions {
   confirmDestructive: boolean;
   /** Build mode: the project's checks (build, type check, lint, tests) run without a card. On by default. */
   autoChecks?: boolean;
-  /** Sensitive changes (security, money, auth, deletes, risky commands) get a second opinion from another model automatically. On by default. */
+  /** Advisory second opinion after Build turns; finalized plans are reviewed before approval. On by default. */
   autoReview?: boolean;
 }
 
@@ -253,6 +253,8 @@ export interface SupabaseApproval {
 /** Second opinion from another model on a pending change. */
 export type ReviewVerdict = "ok" | "issues" | "unclear";
 export interface ReviewIssue { severity: "high" | "medium" | "low"; problem: string; fix: string }
+/** Advisory review of a completed Build turn, independent of approvals. */
+export interface TurnReviewView { turnId: string; status: "running" | "done" | "error"; model?: string; verdict?: ReviewVerdict; summary?: string; issues?: ReviewIssue[]; error?: string }
 
 /** A change's signed backup from the gateway, saved in the workspace (.kairo/db-backups). */
 export interface SupabaseChange { record: any; sig: string; lines?: string[] }
@@ -329,6 +331,7 @@ export type ToWebview =
   | { type: "approvalResult"; callId: string; ok: boolean; text: string }
   /** Second opinion on a card: running, then the verdict (or an error). */
   | { type: "reviewResult"; callId: string; status: "running" | "done" | "error"; model?: string; verdict?: ReviewVerdict; summary?: string; issues?: ReviewIssue[]; error?: string; thinking?: string; asked?: string }
+  | { type: "turnReview"; review: TurnReviewView }
   /**
    * Auto-approve waits a few seconds so you can stop it: `until` (epoch ms) starts the countdown on a
    * card; `held` stops it and says why (you stopped it, the second opinion is checking or found problems).
@@ -364,7 +367,7 @@ export type ToWebview =
   | { type: "discussPlanResult"; implicit?: boolean; ok: boolean; message: string }
   | { type: "planFinished" }
   | { type: "attachedFile"; name: string; path?: string; preview: string; selection: boolean; kind?: "text" | "image" }
-  | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; usage?: UsageTotals; askTaskComplete?: boolean; replay?: { id: string; events: ToWebview[] }; busy?: boolean }
+  | { type: "chatLoaded"; id: string; entries: UiHistEntry[]; turns?: TurnView[]; turnReviews?: TurnReviewView[]; usage?: UsageTotals; askTaskComplete?: boolean; replay?: { id: string; events: ToWebview[] }; busy?: boolean }
   | { type: "turns"; turns: TurnView[] }
   | { type: "turnEnd"; turnId: string; files: number; failed: boolean; askComplete: boolean; usage?: TurnUsage }
   | { type: "resumeStart"; turnId: string; text: string }

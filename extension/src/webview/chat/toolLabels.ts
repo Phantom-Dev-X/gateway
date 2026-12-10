@@ -20,8 +20,11 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "symbol_info": return { label: `Looking up the type of “${short(a.symbol, 40)}”`, detail: short(path) };
     case "package_exports": return { label: `Checking what ${short(a.package, 40) || "a library"} exports`, detail: a.filter ? `names with “${short(a.filter, 30)}”` : "" };
     case "find_edit_match": return { label: `Locating the edit in ${path || "a file"}`, detail: "" };
+    case "save_editor_file": return { label: `Saving unsaved changes in ${path || "a file"}`, detail: "" };
     case "edit_file": return { label: `Editing ${path || "a file"}`, detail: "" };
     case "write_file": return { label: `Writing ${path || "a file"}`, detail: "" };
+    case "draft_file_chunk": return { label: `${a.discard ? "Discarding draft for" : a.inspect ? "Reviewing draft for" : "Drafting"} ${path || "a file"}`, detail: a.chunk_index && a.total_chunks ? `Part ${a.chunk_index} of ${a.total_chunks}` : "" };
+    case "apply_file_draft": return { label: `Applying complete rewrite to ${path || "a file"}`, detail: "" };
     case "save_image": return { label: `Saving image to ${path || "the workspace"}`, detail: "" };
     case "run_command": return { label: "Running a command", detail: short(a.command) };
     case "web_search": return { label: `Searching the web for “${short(a.query, 40)}”`, detail: "" };

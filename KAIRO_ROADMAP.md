@@ -1,5 +1,10 @@
 # Kairo — staged roadmap
 
+## 0.16.39 — after-turn second opinion and Windows pnpm
+- Build turns get one independent advisory review after completion, in the background, using bounded context about the goal, assistant explanations, requested steps and recorded outcomes. It does not approve changes or prevent actions that already ran. Normal approvals and the manual pre-change review button stay; Plan-mode finalized-plan review is unchanged. Read outputs and sensitive-file contents are omitted; redaction is best-effort and context can be incomplete.
+- Review results are kept with their chat and turn; an interrupted or malformed response is not reported as a clean verdict. A concise full-context retry replaces the old attempt to infer a verdict from incomplete notes.
+- On Windows only, a standalone `pnpm run build` uses cmd.exe and the native pnpm launcher rather than Git Bash's shell shim. Other shell commands are unchanged, no failed build is rerun automatically, and this workaround still needs testing in a real Windows VS Code environment.
+
 The source of truth for the UI is `uploads/agent-workbench-chat.html` (Kairo concept). The full requirements are in the user's
 "KAIRO — Final UI & Agent Feature Requirements" brief. Each stage is shippable on its own, and its tests pass before the next stage starts.
 
@@ -269,6 +274,41 @@ Deliverables:
 - **Compact header:** "KAIRO · AI CODING AGENT" sits on one line, with a **+ New session** button next to history and settings (it is still in the ⋯ menu too). The Build/Plan row and the "Plan mode · no files will be changed / model / New session" line are gone. **Build/Plan, the model picker, Attach, Context and Terminal & permissions now sit inside the input box**, and the model menu opens upward. That frees about 110px for messages.
 - **Each answer names the model that wrote it** in its footer ("Kilo Code / particle-ai/particle-1:free"), next to the time and the copy button. It is saved with the chat (`route`), and the model picker's tooltip shows it while the request runs.
 - **Rejected tool calls are corrected instead of ending the turn.** Some providers (Kilo) throw away the whole reply when the model calls a tool that wasn't offered, so the model never sees a normal "unknown tool" result. The gateway now retries **the same model once** with a note saying what was rejected and listing the exact tool names. Only if it fails again does the gateway move to the backup model. Such errors count as model failures, not as "invalid request", which used to stop every model.
+
+## 0.16.38 — deliberate rewrites in chunks
+
+- Build guidance allows full rewrites when they are more appropriate and safer than incremental fixes, after inspecting and preserving required behavior and user changes.
+- `draft_file_chunk` assembles ordered pieces in memory for one chat; it can inspect or discard a draft without changing the real file. `apply_file_draft` writes only when all declared chunks have arrived and the saved file still matches the original baseline. Unsaved editor changes block full rewrites.
+- Applying goes through ordinary Build-mode file approvals, editor diagnostics, verification tracking and write history. Approval cards show up to 20,000 characters of the assembled draft. Drafts are ephemeral and are lost when the chat is reset, rewound, archived or the extension restarts. Chunked rewrites are unavailable inside staged plans, whose checkpoints cannot yet track them safely.
+- Ordered chunks cannot prove that the AI generated correct or complete code. Review, editor checks and project verification are still needed; external processes can race file operations, and VS Code save failures may leave changes in an unsaved buffer.
+- User chose existing tests only: no new automated tests were added for this feature. Existing checks and a manual simulated-editor smoke exercise are recorded in the delivery notes; real VS Code behavior remains unverified.
+
+## 0.16.37 — shorter, structured Build guidance
+
+- Build mode now uses one compact workflow: understand → inspect → plan → change → verify → report, with focused recovery, editor safety, tool use, high-stakes security and truthful completion rules. Project rules, workspace context, image guidance and the project's verification command remain conditional.
+- Build-mode thinking reminders no longer require a four-part template on every call; native reasoning is not duplicated and non-native reasoning is asked to be brief and evidence-focused. Other modes' reminders and model routing are unchanged.
+- The base Build prompt is shorter; tools, conversation history, files and dynamic context still consume additional tokens. Prompt compliance, actual model behavior and real VS Code diagnostics are not guaranteed by these wording changes.
+
+## 0.16.36 — guided work and honest diagnostic reporting
+
+- Give Build-mode agents an evidence-based step-by-step workflow: track completed work and unresolved errors, inspect current files before changing them, preserve user changes, and avoid repeatedly restarting or rewriting files after failed edits.
+- Instruct Build and stage executors to check editor diagnostics for every edited source file after the last edit, report unresolved or unavailable diagnostics, and distinguish proven errors from suspected pre-existing ones. Also check affected open files in normal Build mode.
+- Report build, type check, lint and tests separately and never claim a UI or database operation worked without observing it. The existing final-check reminder reinforces diagnostics and truthful reporting.
+- These are guidance changes, not a hard enforcement mechanism or circuit breaker. Models can still disregard instructions; editor reports can be delayed or unavailable. Real VS Code testing remains necessary.
+
+## 0.16.35 — current editor text and safe saves
+
+- `read_file` reads a dirty VS Code editor by default and labels it UNSAVED; `version:"saved"` explicitly reads disk, including in batched reads. With no unsaved editor text it reads disk as before.
+- A whitespace-only textual difference is identified without claiming that it is semantically harmless. The two versions are not silently merged or discarded.
+- Before a targeted edit, or via the Build-mode `save_editor_file` tool when a saved file is needed, Kairo saves the editor buffer only when it knows a clean baseline, the disk still matches that baseline, and the AI has read the current editor text. Full-file overwrites are blocked while the editor is dirty. It tells both the user and the AI. If the baseline is unknown, a conflict is detected, or the save fails, it stops and asks for manual resolution. Format-on-save can alter the buffer, so re-read as needed.
+- Baselines are recorded for clean documents at extension activation, opening and saving. A document already dirty before Kairo starts is deliberately not auto-saved. Concurrent external changes can still race checks; VS Code's own save conflict handling remains necessary. Staged plans require the user to resolve unsaved files first.
+
+## 0.16.34 — safer VS Code file saves
+
+- Existing files are edited through the VS Code document instead of writing directly to disk behind an open editor.
+- Before applying, Kairo checks for unsaved editor text and disk changes; new files are created exclusively, never overwritten if another process creates them first.
+- A rejected or failed save is reported as a failure, not a successful edit. Edits may remain unsaved in the editor; review and resolve any conflict before retrying.
+- Other programs and editor windows can still change files concurrently, and VS Code can still report conflicts. The fix does not force-overwrite them.
 
 ## 0.16.33 — "Done" means the real build passed; the automatic second opinion moves to plans
 

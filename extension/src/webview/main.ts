@@ -23,6 +23,7 @@ import { addTerminalCard, terminalOutput, terminalEnd, closeOpenTerminals, apply
 import { addApprovalCard, addImageApprovalCard, approvalResult, closeOpenApprovals, applyApproval, discardApprovals, autoApproveCard } from "./cards/approval";
 import { countdownMessage } from "./cards/countdown";
 import { reviewResult } from "./cards/review";
+import { showTurnReview } from "./cards/turnReview";
 import { addPlanProposal, autoApprovePlan, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed, applyPlanDecision, discardPlans } from "./cards/plan";
 import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
 import { initSettings, renderPermissions, renderTextSizes, renderSupabase } from "./views/settings";
@@ -243,12 +244,13 @@ function onHost(msg: ToWebview) {
       chat.toolEnd(msg.callId, msg.name, msg.ok, msg.summary, toolArgs.get(msg.callId) || "");
       toolArgs.delete(msg.callId);
       if (isExecuting() && !msg.ok) execLog(`${msg.name} failed: ${msg.summary.slice(0, 120)}`, "err");
-      if (["edit_file", "write_file", "save_image"].includes(msg.name) && msg.ok) renderFiles();
+      if (["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image"].includes(msg.name) && msg.ok) renderFiles();
       break;
     }
     case "approvalRequest": chat.notesDone(); chat.hideThinking(); addApprovalCard(msg.callId, msg.kind, msg.name, msg.args, msg.path, msg.supabase, msg.review === "auto"); break;
     case "approvalResult": approvalResult(msg.callId, msg.ok, msg.text); break;
     case "reviewResult": reviewResult(msg); break;
+    case "turnReview": showTurnReview(msg.review); break;
     case "approvalCountdown": countdownMessage(msg); break;
     case "autoApproved":
       if (!autoApproveTerminal(msg.callId) && !autoApproveCard(msg.callId)) autoApprovePlan(msg.callId);
@@ -317,6 +319,7 @@ function onHost(msg: ToWebview) {
       renderBusy(false);
       loadChat(msg.id, msg.entries, msg.turns, msg.usage);
       if (msg.replay) playBack(msg.replay.id, msg.replay.events);
+      for (const review of msg.turnReviews || []) showTurnReview(review);
       renderBusy(!!msg.busy);
       if (!msg.busy) chat.hideThinking();
       renderQueue();

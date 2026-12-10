@@ -1,14 +1,7 @@
 /**
- * Second opinion: before a change goes ahead, another model reviews it against what the user asked
- * for and lists real problems and missed edge cases.
- * - Plans: a finalized plan (Plan mode) is reviewed automatically when the "Second opinion"
- *   setting is on; draft plans and Build-mode plans have the button.
- * - Supabase changes: sensitive ones (security, money, auth, deletes) are reviewed automatically
- *   when the setting is on.
- * - Terminal commands and file edits (Build mode): only the button, so Kairo works step by step
- *   without waiting for reviews.
- * The reviewer thinks first; its thinking is shown behind a button, and only its findings go back
- * to Kairo ("Send fixes to Kairo").
+ * Manual pre-change second opinions and automatic Plan-mode plan reviews. Build-mode automatic
+ * reviews are separate, advisory reviews of the completed turn (see turnReview.ts).
+ * Manual reviewers can show their notes; only selected findings go back to Kairo.
  */
 import type { GatewayModel } from "../shared/models";
 import type { ReviewIssue, ReviewVerdict } from "../shared/protocol";
@@ -159,7 +152,9 @@ export function parseReview(text: string): { verdict: ReviewVerdict; summary: st
   if (objects.length) {
     try {
       const j = objects[objects.length - 1];
-      const issues: ReviewIssue[] = (Array.isArray(j.issues) ? j.issues : [])
+      // An unknown verdict or missing list must not silently turn into a successful review.
+      if ((j.verdict !== "ok" && j.verdict !== "issues") || !Array.isArray(j.issues)) throw new Error("Incomplete review");
+      const issues: ReviewIssue[] = j.issues
         .map((i: any) => ({
           severity: (["high", "medium", "low"].includes(String(i?.severity).toLowerCase()) ? String(i.severity).toLowerCase() : "medium") as ReviewIssue["severity"],
           problem: String(i?.problem ?? i?.issue ?? "").trim(),
@@ -167,7 +162,8 @@ export function parseReview(text: string): { verdict: ReviewVerdict; summary: st
         }))
         .filter((i: ReviewIssue) => i.problem)
         .slice(0, 12);
-      const verdict: ReviewVerdict = issues.length ? "issues" : j.verdict === "issues" ? "issues" : "ok";
+      if ((j.verdict === "issues" || j.issues.length > 0) && !issues.length) throw new Error("Review has no readable issues");
+      const verdict: ReviewVerdict = issues.length ? "issues" : "ok";
       return { verdict, summary: String(j.summary ?? "").trim().slice(0, 600) || (issues.length ? `${issues.length} problem${issues.length === 1 ? "" : "s"} found.` : "No problems found."), issues };
     } catch { /* fall through */ }
   }
@@ -191,6 +187,9 @@ export function reviewThinking(thinking: string, text: string): string {
     const tail = rest.slice(i);
     if (/^\{\s*"/.test(tail) && verdictObjects(tail).length) { rest = rest.slice(0, i); break; }
   }
+  // A truncated JSON answer is not thinking. Do not display broken SQL or JSON in the notes panel.
+  const partial = rest.search(/\{\s*"(?:verdict|summary|issues)"\s*:/i);
+  if (partial >= 0) rest = rest.slice(0, partial);
   rest = rest.replace(/```(?:json)?\s*$/i, "").trim();
   const all = [String(thinking || "").trim(), ...inline, rest].filter(Boolean).join("\n\n");
   return all.length > THINKING_MAX ? `${all.slice(0, THINKING_MAX / 2)}\n\n… (${all.length - THINKING_MAX} characters left out) …\n\n${all.slice(-THINKING_MAX / 2)}` : all;

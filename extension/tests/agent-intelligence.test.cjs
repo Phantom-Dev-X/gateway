@@ -202,7 +202,7 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
   assert.match(env, /<environment>[\s\S]*src\/[\s\S]*app\.js[\s\S]*<\/environment>/);
   assert.ok(!env.includes('node_modules'));
   const build = prompts.buildSystemPrompt('proj', 'build', 'Use tabs.', { environment: env });
-  for (const needle of ['# Workflow', '<think>', 'NEVER call read_file on a folder', 'search_files {"query"', 'Never repeat a call', '# Editing standards', 'BUILD MODE', '<environment>', 'Use tabs.']) {
+  for (const needle of ['# Workflow', '<think>', 'NEVER call read_file on a folder', 'search_files', 'Never repeat failed edits blindly', 'CHANGE: read the current file first', 'BUILD MODE', '<environment>', 'Use tabs.']) {
     assert.ok(build.includes(needle), `missing: ${needle}`);
   }
   const plan = prompts.buildSystemPrompt('proj', 'plan', '', {});
@@ -212,7 +212,7 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
   assert.ok(!plan.includes('inspect_image'), 'image guidance only when images are attached');
   // Accuracy comes first (the user's rule): this is only a guard against accidental bloat, not a
   // target to compress the prompt to.
-  assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 20000);
+  assert.ok(prompts.buildSystemPrompt('proj', 'build', '', {}).length < 8000);
   // 0.16.33: Build mode works step by step: no second-opinion rule for Kairo (the button stays).
   for (const m of ['build', 'plan', 'teach']) assert.doesNotMatch(prompts.buildSystemPrompt('proj', m, '', {}), /second_opinion|# Second opinion/);
   // The project's verify command is named in bold (Build only); unknown → Kairo finds one and saves it.
@@ -226,7 +226,7 @@ test('system prompt teaches workflow, tool choice, thinking, and includes the en
 
 test('prompt makes the agent codebase-aware: callers, conventions, checks, evidence, early stop, self-review', () => {
   const build = prompts.buildSystemPrompt('proj', 'build', '', {});
-  for (const needle of ['# Understanding the codebase', 'find every caller', 'match its conventions', 'Ground everything in evidence', '# Context gathering', 'Stop when you can name the exact', '# Verification and self-review', 'never weaken or delete tests', '# Judgment', 'state the assumption', '<example>', 'Keep going until the task is fully resolved']) {
+  for (const needle of ['INSPECT:', 'relevant callers', 'nearby patterns', 'actual tool results', 'Stop exploring once you can name', 'VERIFY:', 'never weaken or delete tests', 'consequential decision is unclear, ask', 'state low-risk assumptions', 'no safe next step is clear']) {
     assert.ok(build.includes(needle), `missing: ${needle}`);
   }
   const plan = prompts.buildSystemPrompt('proj', 'plan', '', {});
@@ -235,7 +235,7 @@ test('prompt makes the agent codebase-aware: callers, conventions, checks, evide
   assert.ok(!plan.includes('propose_plan'), 'the example adapts to plan mode');
   // Per-turn data comes after the stable instructions, project rules before the environment.
   const withData = prompts.buildSystemPrompt('proj', 'build', 'Use tabs.', { projectRules: '<project_rules>\nR\n</project_rules>', environment: '<environment>\nE\n</environment>' });
-  assert.ok(withData.indexOf('# Gateway memory') < withData.indexOf('<project_rules>'));
+  assert.ok(withData.indexOf('# Tools and evidence') < withData.indexOf('<project_rules>'));
   assert.ok(withData.indexOf('<project_rules>') < withData.indexOf('<environment>\nE'));
   assert.ok(withData.indexOf('<environment>\nE') < withData.indexOf('Use tabs.'));
 });
@@ -263,14 +263,11 @@ test('project rules: AGENTS.md / CLAUDE.md / .kairo/rules are loaded, deduplicat
 
 /* ---------------- mandatory thinking ---------------- */
 
-test('prompt makes thinking mandatory, adaptive (no double thinking) and uncapped', () => {
+test('build prompt asks for evidence-based thinking without duplicating native reasoning', () => {
   const p = prompts.buildSystemPrompt('proj', 'build', '', {});
-  assert.match(p, /Response format \(MANDATORY for every response\)/);
-  assert.match(p, /including responses that only call tools/);
-  assert.match(p, /Goal:[\s\S]*Known:[\s\S]*Missing:[\s\S]*Next:/);
-  assert.match(p, /built-in reasoning\/thinking channel, that IS your thinking[\s\S]*do NOT repeat it in a <think> block/);
-  assert.match(p, /Think as much as the step needs/);
-  assert.ok(!/2-8 lines/.test(p), 'no length cap on thinking');
+  assert.match(p, /For each response, think before acting/);
+  assert.match(p, /use native reasoning if available, otherwise start with a brief <think> about the evidence and next action/);
+  assert.match(p, /Keep routine thinking concise, update it with tool evidence, and do not repeat task history/);
 });
 
 test('native reasoning and <think> text form ONE continuous thought before the answer', async () => {
@@ -308,7 +305,7 @@ test('tool-call-only responses with a thought show no stray label text', async (
   } finally { global.fetch = realFetch; }
 });
 
-test('think reminder is added to the outgoing request only, and escalates after a skipped thought', async () => {
+test('build thinking reminder is concise and added only to outgoing requests', async () => {
   const loopMod = load('src/agent/loop.ts', 'intel-loop-bundle');
   setup();
   const bodies = [];
@@ -327,10 +324,10 @@ test('think reminder is added to the outgoing request only, and escalates after 
   const result = await agent.send('Read app.js', [], 'SONNET');
   assert.equal(result.error, undefined);
   const firstLast = bodies[0].messages.at(-1);
-  assert.match(firstLast.content, /^Read app\.js\n\n<system-reminder>Think first — in your built-in reasoning if you have it, otherwise in a <think> block/);
+  assert.match(firstLast.content, /^Read app\.js\n\n<system-reminder>Think briefly using native reasoning, or a <think> block if unavailable/);
   const secondLast = bodies[1].messages.at(-1);
   assert.equal(secondLast.role, 'tool');
-  assert.match(secondLast.content, /skipped the mandatory thinking. Start THIS response with a <think> block/);
+  assert.match(secondLast.content, /Use a brief <think> about the evidence and next action/);
   const history = agent.conversationSnapshot().messages;
   assert.ok(!JSON.stringify(history).includes('system-reminder'), 'reminders never persist in history');
   assert.ok(events.some(e => e.type === 'thinkingDelta') && events.some(e => e.type === 'thinkingDone'));
@@ -551,4 +548,61 @@ test('propose_plan arguments from weak models are repaired; bad plans get action
   assert.match(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: [], files: [] })).error, /1-30 concrete steps/);
   assert.match(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: ['a'], files: ['src/*.ts'] })).error, /no wildcards/);
   assert.deepEqual(loopMod.parsePlanProposal(JSON.stringify({ summary: 'x', steps: ['a'], files: ['./src\\a.ts'] })).plan.files, ['src/a.ts']);
+});
+
+test('build guidance follows evidence and checks edited files again before claiming completion', () => {
+  for (const planFirst of [false, true]) {
+    const p = prompts.buildSystemPrompt('proj', 'build', '', { planFirst });
+    for (const rule of [
+      'brief task ledger', 'rather than restarting',
+      'Never repeat failed edits blindly', 'rewrite/delete a file simply because it is messy',
+      'check each edited source file with get_problems', 'no report is not proof of no errors',
+      'do not call them pre-existing or unrelated without evidence',
+      'what actually passed/failed/skipped/was unavailable', 'a type check alone does not prove the rest',
+      'Never claim a build, UI action, database update or fix worked without observing it',
+      'Ask before writing NEW tests',
+    ]) assert.ok(p.toLowerCase().includes(rule.toLowerCase()), `missing: ${rule}`);
+  }
+  const getProblems = tools.TOOLS.find(t => t.function.name === 'get_problems').function.description;
+  assert.match(getProblems, /Check each edited source file at the end/);
+  assert.match(getProblems, /not proof the file is clean/);
+});
+
+test('staged executor guidance checks diagnostics, preserves work and reports verification honestly', () => {
+  const p = prompts.buildSystemPrompt('proj', 'build', '', { stage: true });
+  for (const rule of ['Track what the tools actually completed', 'Preserve user edits and unsaved work',
+    'check get_problems for each edited source file', 'diagnostics do not report',
+    'Record the actual result of each check separately', 'never imply that a passing type check means the build',
+    'BLOCKED:', 'Edit only this stage\'s approved files']) assert.ok(p.includes(rule), `missing: ${rule}`);
+});
+
+test('compact build prompt retains high-stakes security, safeguards and conditional context', () => {
+  const p = prompts.buildSystemPrompt('proj', 'build', 'Use tabs.', {
+    planFirst: true, autoPlans: false, hasImages: true, verify: ['npm run build'],
+    projectRules: '<project_rules>Follow project conventions.</project_rules>',
+    environment: '<environment>Sample project tree</environment>', contextNotes: 'Earlier in this chat: prior context',
+  });
+  for (const rule of ['propose_plan', 'Wait for acceptance', 'preserve user work', 'Ask before writing NEW tests',
+    'get_problems', 'diagnostics can arrive late', 'no report is not proof', 'RLS', 'SECURITY INVOKER',
+    'SECURITY DEFINER', "SET search_path = ''", 'Revoke PUBLIC/anon execution', 'concurrent',
+    'version:"saved"', 'never claim success without evidence', 'actual tool results', 'node_modules',
+    'inspect_image', 'recall_history', 'load_tools', 'npm run build', 'Follow project conventions.',
+    'Sample project tree', 'Earlier in this chat', 'Use tabs.']) assert.ok(p.toLowerCase().includes(rule.toLowerCase()), rule);
+  assert.ok(p.length < 8500, `conditional build prompt too large: ${p.length}`);
+  const withoutImages = prompts.buildSystemPrompt('proj', 'build', '', {});
+  assert.doesNotMatch(withoutImages, /inspect_image/);
+  assert.doesNotMatch(withoutImages, /propose_plan/);
+});
+
+test('compact reminders avoid repeated templates without changing native or non-build guidance', () => {
+  const loop = load('src/agent/loop.ts', 'compact-reminder-bundle');
+  const messages = [{ role: 'user', content: 'Inspect' }];
+  const compact = loop.withThinkReminder(messages, 'none', '', true).at(-1).content;
+  assert.match(compact, /brief <think> about the evidence and next action/);
+  assert.doesNotMatch(compact, /Goal \/ Known \/ Missing \/ Next/);
+  const native = loop.withThinkReminder(messages, 'native', '', true).at(-1).content;
+  assert.match(native, /do not duplicate it in <think>/);
+  const unchanged = loop.withThinkReminder(messages, 'none').at(-1).content;
+  assert.match(unchanged, /Goal \/ Known \/ Missing \/ Next/);
+  assert.equal(messages[0].content, 'Inspect');
 });

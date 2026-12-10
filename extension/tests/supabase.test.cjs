@@ -14,8 +14,23 @@ function load(entry, name) {
   return m.exports;
 }
 
-let root;
-const vscode = { workspace: { isTrusted: true, get workspaceFolders() { return [{ uri: { fsPath: root } }]; }, textDocuments: [], getConfiguration: () => ({ get: (_k, d) => d }) }, Uri: { file: (p) => ({ fsPath: p }) } };
+let root, active;
+const vscode = {
+  Uri: { file: (p) => ({ fsPath: p }) },
+  Range: class { constructor(start, end) { this.start = start; this.end = end; } },
+  WorkspaceEdit: class { replace(uri, range, text) { this.uri = uri; this.text = text; } },
+  workspace: {
+    isTrusted: true, get workspaceFolders() { return [{ uri: { fsPath: root } }]; }, textDocuments: [],
+    getConfiguration: () => ({ get: (_k, d) => d }),
+    async openTextDocument(uri) {
+      let content = fs.readFileSync(uri.fsPath, 'utf8');
+      active = { uri, isDirty: false, getText: () => content, positionAt: n => n,
+        setText(value) { content = value; }, async save() { fs.writeFileSync(uri.fsPath, content); return true; } };
+      return active;
+    },
+    async applyEdit(edit) { active.setText(edit.text); return true; },
+  },
+};
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) { if (request === 'vscode') return vscode; return originalLoad.call(this, request, parent, isMain); };
 const { AgentLoop, prepareSupabaseCall } = load('src/agent/loop.ts', 'kairo-loop-supabase-bundle');
@@ -317,44 +332,26 @@ test('a later change after a success is not marked as a retry', async () => {
   assert.equal(cards[2].supabase.retry, undefined, 'the try after a success starts fresh');
 });
 
-test('second opinion: sensitive SQL is reviewed by another model automatically; "send fixes" returns the findings to Kairo and nothing runs', async () => {
-  const sql = "create or replace function public.get_seller_bank_accounts(p_seller_id uuid) returns setof public.seller_bank_accounts language sql security definer as $$ select * from public.seller_bank_accounts where seller_id = p_seller_id $$;";
-  const asked = [];
-  const verdict = { verdict: 'issues', summary: 'Anyone can read any seller\'s bank accounts.', issues: [{ severity: 'high', problem: 'SECURITY DEFINER trusts p_seller_id', fix: 'Use SECURITY INVOKER or check auth.uid()' }, { severity: 'medium', problem: 'PUBLIC can execute it', fix: 'REVOKE EXECUTE ... FROM PUBLIC, anon' }] };
-  const { agent, events, bodies, sbCalls } = makeLoop([
+test('sensitive SQL keeps approval and gets one background review only after the completed turn', async () => {
+  const sql = 'create function public.f() returns int language sql security definer as $$ select 1 $$';
+  const calls = [];
+  const { agent, events, sbCalls } = makeLoop([
     [['load_tools', { names: ['supabase:database'] }]],
-    [['supabase_execute', { sql, summary: 'Add get_seller_bank_accounts' }]],
+    [['supabase_execute', { sql, summary: 'Add function' }]],
   ], {
-    decide: () => null,
-    complete: async (model, messages, opts) => { asked.push({ model, messages, opts }); return { text: '```json\n' + JSON.stringify(verdict) + '\n```', model: 'reviewer-x' }; },
-    onEvent: (m, agent) => {
-      if (m.type === 'reviewResult' && m.status === 'done') {
-        const review = load('src/agent/review.ts', 'kairo-review-bundle-loop');
-        agent.approve(m.callId, false, 'once', review.reviewFeedback(m.issues, m.summary));
-      }
-    },
+    decide: () => ({ approved: true }),
+    complete: async (model, messages) => { calls.push({ model, messages }); return { text: '{"verdict":"issues","summary":"Check caller authorization.","issues":[{"severity":"high","problem":"Definer has no caller check","fix":"Verify auth.uid()"}]}' }; },
   });
-  const r = await agent.send('add functions to read and change seller bank accounts', [], 'OPUS', { turnId: 'T11' });
-  assert.equal(r.error, undefined);
+  await agent.send('add function safely', [], 'OPUS', { turnId: 'T11' });
+  await new Promise((r) => setImmediate(r));
   const card = events.find((e) => e.type === 'approvalRequest');
-  assert.equal(card.review, 'auto', 'sensitive change: reviewed without asking');
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].model, 'SONNET', 'another model than the one doing the work');
-  const prompt = asked[0].messages.map((x) => x.content).join('\n');
-  assert.match(prompt, /seller bank accounts/, 'the reviewer knows the goal');
-  assert.match(prompt, /security definer/i, 'and sees the change');
-  assert.match(prompt, /PUBLIC/, 'and gets the SQL checklist');
-  const done = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
-  assert.equal(done.verdict, 'issues');
-  assert.equal(done.issues.length, 2);
-  assert.match(done.model, /reviewer-x/);
-  assert.ok(events.findIndex((e) => e.type === 'reviewResult' && e.status === 'running') < events.indexOf(done));
-  assert.ok(!sbCalls.some((c) => c.path === '/call'), 'nothing ran');
-  const back = toolResult(bodies[2], /sent this change back/);
-  assert.ok(back, 'the model gets the findings');
-  assert.match(back, /SECURITY DEFINER trusts p_seller_id/);
-  assert.match(back, /REVOKE EXECUTE/);
-  assert.equal(events.filter((e) => e.type === 'approvalResult').length, 0, 'a declined card has no run result');
+  assert.equal(card.review, undefined);
+  assert.ok(sbCalls.some((c) => c.path === '/call'), 'approval remains required and the approved action ran');
+  assert.equal(calls.length, 1); assert.equal(calls[0].model, 'SONNET');
+  assert.match(calls[0].messages[1].content, /security definer/i);
+  assert.ok(events.findIndex((e) => e.type === 'chatEnd') < events.findIndex((e) => e.type === 'turnReview' && e.review.status === 'running'));
+  assert.equal(events.find((e) => e.type === 'turnReview' && e.review.status === 'done').review.verdict, 'issues');
+  assert.ok(!events.some((e) => e.type === 'reviewResult'), 'no automatic per-step review');
 });
 
 test('second opinion: off for ordinary changes, on demand from the button, errors are shown, finished cards refuse', async () => {
@@ -363,6 +360,7 @@ test('second opinion: off for ordinary changes, on demand from the button, error
     [['load_tools', { names: ['supabase:database'] }]],
     [['supabase_execute', { sql: "insert into public.orders(total) values (10)", summary: 'Add a test order' }]],
   ], {
+    permissions: { autoReview: false },
     decide: () => null,
     complete: async () => { reviewed++; if (reviewed === 1) throw new Error('all models failed'); return { text: '{"verdict":"ok","summary":"Fine.","issues":[]}' }; },
     onEvent: async (m, agent) => {
@@ -398,7 +396,7 @@ test('0.16.31: no review starts by itself unless Kairo asks; the Second opinion 
     [['run_command', { command: 'git push --force origin main' }]],
     [['write_file', { path: 'src/payments/charge.ts', content: 'export const charge = (amount) => amount;\n' }]],
   ], {
-    permissions: { autoEdits: false },
+    permissions: { autoEdits: false, autoReview: false },
     decide: () => null,
     complete: async () => { reviews++; return { text: '{"verdict":"ok","issues":[]}' }; },
     onEvent: (m, agent) => {
@@ -424,6 +422,7 @@ test('0.16.33: Build mode works step by step: "second_opinion" from Kairo is ign
   const { agent, events, bodies } = makeLoop([
     [['run_command', { command: 'npm run migrate', second_opinion: true, second_opinion_focus: 'does it drop the old column?' }]],
   ], {
+    permissions: { autoReview: false },
     decide: () => null,
     complete: async (_g, messages, opts) => {
       calls.push({ messages, opts });
@@ -465,8 +464,9 @@ test('0.16.33: auto-approve terminal just counts down: "second_opinion" no longe
   assert.equal(one.status, 'countdown'); assert.equal(two.status, 'countdown');
   assert.ok(events.some((e) => e.type === 'autoApproved' && e.callId === one.callId));
   assert.ok(events.some((e) => e.type === 'autoApproved' && e.callId === two.callId));
-  assert.equal(reviews, 0, 'no review started by itself');
+  assert.equal(reviews, 1, 'one review starts after the completed turn');
   assert.ok(!events.some((e) => e.type === 'reviewResult'));
+  assert.ok(events.findIndex((e) => e.type === 'chatEnd') < events.findIndex((e) => e.type === 'turnReview'));
 });
 
 test('0.16.33: plans get the second opinion: a finalized plan is reviewed by itself (setting on); re-shown or paused plans are not', async () => {
@@ -538,11 +538,12 @@ test('0.16.31: Stop during a countdown: nothing is approved afterwards', async (
   assert.ok(!fs.existsSync(path.join(root, 'src', 'stop.js')));
 });
 
-test('0.16.30: a reviewer that writes notes instead of the verdict gets one short follow-up that turns them into it', async () => {
+test('an incomplete review gets a fresh, concise review of the original change', async () => {
   const calls = [];
   const { agent, events } = makeLoop([
     [['supabase_execute', { sql: 'delete from public.orders where total = 0', summary: 'Remove empty orders' }]],
   ], {
+    permissions: { autoReview: false },
     decide: () => null,
     complete: async (_g, messages) => {
       calls.push(messages);
@@ -550,12 +551,86 @@ test('0.16.30: a reviewer that writes notes instead of the verdict gets one shor
         ? { text: 'We need to review the change: it deletes rows {where total = 0}. Potential issues: no backup… (pages of notes)' }
         : { text: '{"verdict":"issues","summary":"It deletes orders without a backup.","issues":[{"severity":"high","problem":"No backup","fix":"Copy the rows first"}]}' };
     },
-    onEvent: (m, agent) => { if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false); },
+    onEvent: (m, agent) => { if (m.type === 'approvalRequest') void agent.review(m.callId); if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false); },
   });
   await agent.send('clean up empty orders', [], 'SONNET', { turnId: 'T15' });
   const done = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
   assert.equal(calls.length, 2);
-  assert.match(calls[1][1].content, /The reviewer's notes:/);
+  assert.match(calls[1][1].content, /delete from public.orders/);
+  assert.doesNotMatch(calls[1][1].content, /pages of notes/);
   assert.equal(done.verdict, 'issues');
   assert.equal(done.summary, 'It deletes orders without a backup.');
+});
+
+test('incomplete second opinion retries the original change; a second cutoff remains unclear and holds the countdown', async () => {
+  const requests = [];
+  const { agent, events, sbCalls } = makeLoop([
+    [['supabase_execute', { sql: 'create function public.f() returns int language sql security definer as $$ select 1 $$', summary: 'Create function' }]],
+  ], {
+    choice: { connectionId: 'sb_1', project: PROJECT, autoAllow: true },
+    permissions: { confirmDestructive: false, autoReview: false },
+    decide: () => null,
+    complete: async (model, messages) => {
+      requests.push(messages);
+      return { text: '{"verdict":"ok","issues":[]}', finishReason: 'length' };
+    },
+    onEvent: (m, agent) => { if (m.type === 'approvalRequest') void agent.review(m.callId); if (m.type === 'reviewResult' && m.status === 'done') agent.approve(m.callId, false); },
+  });
+  await agent.send('create function safely', [], 'SONNET', { turnId: 'incomplete-review' });
+  assert.equal(requests.length, 2);
+  assert.match(requests[1][1].content, /security definer/i);
+  const result = events.find((e) => e.type === 'reviewResult' && e.status === 'done');
+  assert.equal(result.verdict, 'unclear');
+  assert.doesNotMatch(result.thinking || '', /"verdict"/);
+  assert.ok(!events.some((e) => e.type === 'autoApproved'));
+  assert.ok(!sbCalls.some((c) => c.path === '/call'));
+});
+
+test('after-turn review does not block the next Build turn and keeps each turn isolated', async () => {
+  let resolveFirst;
+  const requests = [];
+  const { agent, events } = makeLoop([], {
+    complete: async (_model, messages) => {
+      requests.push(messages);
+      if (requests.length === 1) return new Promise((r) => { resolveFirst = r; });
+      return { text: '{"verdict":"ok","summary":"Limited context.","issues":[]}' };
+    },
+  });
+  await agent.send('first task', [], 'SONNET', { turnId: 'first' });
+  assert.equal(agent.isBusy, false);
+  await agent.send('second task', [], 'OPUS', { turnId: 'second' });
+  assert.equal(agent.isBusy, false);
+  assert.equal(requests.length, 2);
+  assert.match(requests[0][1].content, /first task/);
+  assert.doesNotMatch(requests[0][1].content, /second task/);
+  resolveFirst({ text: '{"verdict":"ok","summary":"First review.","issues":[]}' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(events.filter((e) => e.type === 'turnReview' && e.review.status === 'done').length, 2);
+  assert.equal(events.find((e) => e.type === 'turnReview' && e.review.turnId === 'first' && e.review.status === 'done').review.summary, 'First review.');
+});
+
+test('after-turn review retries truncated JSON but never turns two cutoffs into OK', async () => {
+  let count = 0;
+  const { agent, events } = makeLoop([], { complete: async () => { count++; return { text: '{"verdict":"ok","issues":[]}', finishReason: 'length' }; } });
+  await agent.send('task', [], 'SONNET', { turnId: 'cutoff' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(count, 2);
+  const review = events.find((e) => e.type === 'turnReview' && e.review.status === 'done').review;
+  assert.equal(review.verdict, 'unclear');
+  assert.doesNotMatch(review.summary, /"verdict"/);
+});
+
+test('stopped or Plan-mode requests do not start a Build after-turn review', async () => {
+  let count = 0;
+  const plan = makeLoop([], { mode: 'plan', complete: async () => { count++; return { text: '{}' }; } });
+  await plan.agent.send('plan only', [], 'SONNET', { turnId: 'plan' });
+  assert.ok(!plan.events.some((e) => e.type === 'turnReview'));
+  const stopped = makeLoop([[['supabase_execute', { sql: 'delete from orders', summary: 'delete' }]]], {
+    decide: () => null,
+    complete: async () => { count++; return { text: '{}' }; },
+    onEvent: (m, agent) => { if (m.type === 'approvalRequest') agent.stop(); },
+  });
+  await stopped.agent.send('delete', [], 'SONNET', { turnId: 'stopped' });
+  assert.ok(!stopped.events.some((e) => e.type === 'turnReview'));
+  assert.equal(count, 0);
 });

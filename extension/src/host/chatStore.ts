@@ -1,5 +1,5 @@
 import type { Memento } from "vscode";
-import type { ChatMessage, ChatSummary, ToWebview, UiHistEntry } from "../shared/protocol";
+import type { ChatMessage, ChatSummary, ToWebview, TurnReviewView, UiHistEntry } from "../shared/protocol";
 import { randomUUID } from "crypto";
 import type { TurnInfo, ChatUsage } from "./turns";
 
@@ -13,6 +13,8 @@ export interface SavedChat {
   /** Requests whose messages were archived. */
   archivedTurns?: number;
   usage?: ChatUsage;
+  /** Independent after-turn reviews, saved separately from live transcript replay. */
+  turnReviews?: TurnReviewView[];
   /** Summary of the previous task, added to the system prompt of this chat. */
   carryover?: string;
   /** When the user marked the task complete. */
@@ -39,6 +41,7 @@ export class ChatStore {
     // First run after the Kairo rename: carry the old chats over (the old key is left untouched).
     const saved = state.get<{ activeId?: string; chats?: SavedChat[] }>(CHATS_KEY) ?? state.get<{ activeId?: string; chats?: SavedChat[] }>(LEGACY_CHATS_KEY, {}) ?? {};
     this.chats = Array.isArray(saved.chats) ? saved.chats.filter(c => typeof c?.id === "string" && Array.isArray(c.entries) && Array.isArray(c.messages)) : [];
+    for (const chat of this.chats) if (Array.isArray(chat.turnReviews)) chat.turnReviews = chat.turnReviews.map(r => r.status === "running" ? { ...r, status: "error", error: "Review was interrupted by a restart. Ask Kairo to review the turn again." } : r);
     this.activeId = this.chats.some(c => c.id === saved.activeId) ? saved.activeId! : (this.chats[0]?.id || "");
     if (!this.activeId) this.create();
   }

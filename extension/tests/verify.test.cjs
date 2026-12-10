@@ -130,3 +130,13 @@ test('agent: a bot with nothing to build: Kairo picks a check with "verify": tru
   // Next request: the saved check is the verify command.
   assert.deepEqual(verify.loadVerify(root).commands, ['node --check bot.js']);
 });
+
+test('final check reminders guide the model to inspect editor diagnostics and report checks separately', () => {
+  for (const [state, verify] of [['needed', undefined], ['needed', []], ['needed', ['npm run build']], ['failed', ['npm run build']]]) {
+    const note = finalCheckPrompt(state, verify, 'npm run build');
+    assert.match(note, /get_problems on each edited source file/);
+    assert.match(note, /report remaining errors or unavailable reports honestly/);
+    assert.match(note, /Report each check's actual status separately/);
+    assert.match(note, /do not infer build, UI, lint or test success from a type check/);
+  }
+});

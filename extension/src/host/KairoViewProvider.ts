@@ -218,6 +218,19 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
    */
   private postFrom(s: ChatSession, msg: ToWebview, opts: { keepOnly?: boolean } = {}) {
     const chat = this.chats.get(s.chatId);
+    if (msg.type === "turnReview") {
+      if (!chat) return;
+      const list = chat.turnReviews ||= [];
+      const review = msg.review;
+      const i = list.findIndex((r) => r.turnId === review.turnId);
+      // Ignore late results for a deleted/rewound turn.
+      if (i < 0 && msg.review.status !== "running") return;
+      if (i < 0) list.push(msg.review); else list[i] = msg.review;
+      if (list.length > 100) list.splice(0, list.length - 100);
+      this.saveChats();
+      if (this.isOpen(s)) this.post(msg);
+      return;
+    }
     if (msg.type === "chatEnd") {
       const snapshot = s.loop.conversationSnapshot();
       if (chat) this.chats.setConversation(s.chatId, snapshot.messages, snapshot.imageRefs);
@@ -491,7 +504,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       entries = current.entries.slice(0, current.pending.from);
       replay = { id: current.pending.id, events: current.pending.events };
     }
-    this.post({ type: "chatLoaded", id: current.id, entries, turns: this.turnViews(current), usage: current.usage || emptyUsage(), askTaskComplete: config.historySettings().askTaskComplete, ...(replay ? { replay } : {}), busy: this.running(s) });
+    this.post({ type: "chatLoaded", id: current.id, entries, turns: this.turnViews(current), turnReviews: current.turnReviews || [], usage: current.usage || emptyUsage(), askTaskComplete: config.historySettings().askTaskComplete, ...(replay ? { replay } : {}), busy: this.running(s) });
     // A finalized plan lives in the chat's agent, not in the transcript: show it again.
     const plan = s.loop.plan;
     if (plan && !s.loop.isBusy) {
@@ -914,6 +927,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     loop.restoreConversation(messages, snap.imageRefs);
     this.chats.setConversation(chat.id, messages, snap.imageRefs);
     chat.turns = (chat.turns || []).filter((t) => (point === "before" ? t.n < turn.n : t.n <= turn.n));
+    const retained = new Set(chat.turns.map((t) => t.id));
+    chat.turnReviews = (chat.turnReviews || []).filter((r) => retained.has(r.turnId));
     const entries = cutEntries(chat.entries, turn.id, point);
     if (entries) this.chats.setEntries(chat.id, entries);
   }

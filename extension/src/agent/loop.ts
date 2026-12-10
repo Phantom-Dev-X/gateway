@@ -14,7 +14,7 @@ import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gatew
 export { GatewayChatError, IncompleteStreamError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
-import { executeTool, isMutating, prepareToolCall, TOOLS } from "../tools";
+import { clearFileDrafts, executeTool, fileDraftApprovalArgs, isMutating, prepareToolCall, TOOLS } from "../tools";
 import { dropSeenScope, newSeenScope, runWithContext, type RunContext } from "../tools/runContext";
 import { buildSystemPrompt, collectEnvironment } from "./prompts";
 import { loadProjectRules } from "./projectRules";
@@ -27,7 +27,8 @@ import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseMap, loadSupabaseToolset, supabaseLoaderText, supabaseMapSection, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
-import { draftPlanSubject, isSensitive, parseReview, proposalSubject, repairMessages, reviewerModel, reviewMessages, reviewSubject, ReviewSubject, reviewThinking, stagePlanSubject } from "./review";
+import { draftPlanSubject, parseReview, proposalSubject, reviewerModel, reviewMessages, reviewSubject, ReviewSubject, reviewThinking, stagePlanSubject } from "./review";
+import { turnReviewMessages } from "./turnReview";
 import { isTrivialCheck, loadVerify, saveVerify, verifyHits, VERIFY_FILE, VerifyInfo } from "./verify";
 import { modelLabel } from "../shared/models";
 import { DiagnosticsApi, EditProblemTracker } from "../tools/problems";
@@ -88,7 +89,7 @@ export type ThinkState = "unknown" | "native" | "tags" | "none";
  * same way). The reminder is added only to the outgoing request — never stored in history.
  * Models with built-in reasoning are not asked for a second <think> block (no double thinking).
  */
-export function withThinkReminder(messages: ChatMessage[], state: ThinkState | boolean, extra = ""): ChatMessage[] {
+export function withThinkReminder(messages: ChatMessage[], state: ThinkState | boolean, extra = "", compact = false): ChatMessage[] {
   const last = messages[messages.length - 1];
   if (!last || (last.role !== "user" && last.role !== "tool") || typeof last.content !== "string") return messages;
   const st: ThinkState = state === true ? "none" : state === false ? "tags" : state;
@@ -98,7 +99,13 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
     tags: "Start your response with the <think> block (Goal / Known / Missing / Next), then respond or call tools.",
     none: "Your previous response skipped the mandatory thinking. Start THIS response with a <think> block (Goal / Known / Missing / Next), then respond or call tools.",
   };
-  const note = notes[st] + (extra ? ` ${extra}` : "");
+  const concise: Record<ThinkState, string> = {
+    unknown: "Think briefly using native reasoning, or a <think> block if unavailable; then act.",
+    native: "Think using native reasoning; do not duplicate it in <think>.",
+    tags: "Use a brief <think> about the evidence and next action; then act.",
+    none: "Use a brief <think> about the evidence and next action; then act.",
+  };
+  const note = (compact ? concise[st] : notes[st]) + (extra ? ` ${extra}` : "");
   return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n<system-reminder>${note}</system-reminder>` }];
 }
 
@@ -160,19 +167,20 @@ function planCommandCheck(rawArgs: string): PlanCommandCheck {
 }
 
 const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan", "run_command"]);
-const FILE_WRITE_TOOLS = ["edit_file", "write_file", "save_image"];
+const FILE_WRITE_TOOLS = ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image"];
 /** Edits whose result gets the editor's error list for the file. */
-const CODE_EDIT_TOOLS = new Set(["edit_file", "write_file"]);
+const CODE_EDIT_TOOLS = new Set(["edit_file", "write_file", "apply_file_draft"]);
 /** Edits to these files need no build / test run afterwards. */
 const NOT_CODE = /\.(md|mdx|markdown|txt|rst|adoc|png|jpe?g|gif|webp|svg|ico|bmp|pdf|log|csv)$|(^|\/)(LICENSE|CHANGELOG|\.gitignore|\.gitattributes)$/i;
 
 /** Hidden reminder when a Build reply ends without checking its code changes (sent at most twice per request). */
 export function finalCheckPrompt(state: "needed" | "failed", verify?: string[], lastCheck = ""): string {
   const named = verify?.length ? verify.map((c) => `\`${c}\``).join(" and ") : "";
-  if (state === "failed") return `[Kairo: final check] The last check${lastCheck ? ` (\`${lastCheck.slice(0, 120)}\`)` : ""} failed. Fix the cause and run it again until it passes (never weaken or delete tests to make them pass).${named ? ` This project's verify command ${named} must pass before you say the work is done.` : ""} If you are truly stuck after several different fixes, stop and tell the user exactly what still fails and what you tried.`;
-  if (named) return `[Kairo: final check] You changed code, but this project's verify command has not passed since your last edit: ${named} (saved in .kairo/verify.txt). Run it now with run_command, fix anything that fails and run it again until it passes. Other checks (lint, a bare tsc) do not replace it. Do not write new tests without asking the user. If it truly cannot run here (a tool is missing), say exactly why in one line and what the user should run.`;
-  if (verify) return "[Kairo: final check] You changed code but nothing has checked it since your last edit, and this project has no saved verify command (no build script found, e.g. a bot or scripts). Work out the most reliable check that proves your change works cleanly and exits by itself: the tests, a type check, `node --check` on the changed files, or importing/starting the program in a mode that stops on its own (never a server or bot that keeps running). Run it with run_command and \"verify\": true (Kairo saves it for next time), fix anything that fails and run it again until it passes. If truly nothing can be run, say exactly why in one line.";
-  return "[Kairo: final check] You changed code but have not run a check since your last edit. Run the project's existing checks now with run_command (see the package.json scripts or equivalent: build, type check, lint, tests; they run without asking), fix anything that fails and run them again until they pass. Do not write new tests without asking the user. If no check applies to this project, or you already ran one under another name, say so in one line and finish.";
+  const diagnostics = " Also check current editor diagnostics with get_problems on each edited source file; report remaining errors or unavailable reports honestly. Report each check's actual status separately and do not infer build, UI, lint or test success from a type check.";
+  if (state === "failed") return `[Kairo: final check] The last check${lastCheck ? ` (\`${lastCheck.slice(0, 120)}\`)` : ""} failed. Fix the cause and run it again until it passes (never weaken or delete tests to make them pass).${named ? ` This project's verify command ${named} must pass before you say the work is done.` : ""} If you are truly stuck after several different fixes, stop and tell the user exactly what still fails and what you tried.${diagnostics}`;
+  if (named) return `[Kairo: final check] You changed code, but this project's verify command has not passed since your last edit: ${named} (saved in .kairo/verify.txt). Run it now with run_command, fix anything that fails and run it again until it passes. Other checks (lint, a bare tsc) do not replace it. Do not write new tests without asking the user. If it truly cannot run here (a tool is missing), say exactly why in one line and what the user should run.${diagnostics}`;
+  if (verify) return "[Kairo: final check] You changed code but nothing has checked it since your last edit, and this project has no saved verify command (no build script found, e.g. a bot or scripts). Work out the most reliable check that proves your change works cleanly and exits by itself: the tests, a type check, `node --check` on the changed files, or importing/starting the program in a mode that stops on its own (never a server or bot that keeps running). Run it with run_command and \"verify\": true (Kairo saves it for next time), fix anything that fails and run it again until it passes. If truly nothing can be run, say exactly why in one line." + diagnostics;
+  return "[Kairo: final check] You changed code but have not run a check since your last edit. Run the project's existing checks now with run_command (see the package.json scripts or equivalent: build, type check, lint, tests; they run without asking), fix anything that fails and run them again until they pass. Do not write new tests without asking the user. If no check applies to this project, or you already ran one under another name, say so in one line and finish." + diagnostics;
 }
 
 /**
@@ -396,18 +404,14 @@ export class AgentLoop {
     return [...users.slice(-2).map((u) => u.slice(-3000)), ...answers.slice(-3)].join("\n\n");
   }
 
-  /**
-   * Remember what a card would do so it can get a second opinion (the button); true when it should
-   * get one now: Kairo asked for it (terminal commands and file edits), or a sensitive Supabase change.
-   * The "Second opinion" setting off means none starts by itself.
-   */
+  /** Remember a pending change for its manual pre-change Second opinion button. */
   private prepareReview(callId: string, name: string, rawArgs: string, supabase?: SupabaseApproval, asked?: { asked: boolean; focus?: string }): boolean {
     const subject = reviewSubject(name, rawArgs, supabase);
     const notes = (this.lastRunLog?.notes || "").slice(-3000);
     this.reviewInfo.set(callId, { subject, notes, ...(supabase?.retry ? { earlierFailure: supabase.retry.error } : {}), ...(asked?.asked ? { asked: true, ...(asked.focus ? { focus: asked.focus } : {}) } : {}) });
-    if (this.getPermissions().autoReview === false) return false;
-    if (asked?.asked) return true;
-    return !!supabase && isSensitive(subject, supabase.risks || []);
+    // Build changes are reviewed after the complete turn, not before individual steps.
+    // This still registers the subject for the user's manual pre-change review button.
+    return false;
   }
 
   /** Start (or restart) the auto-approve countdown of a waiting card. */
@@ -449,9 +453,9 @@ export class AgentLoop {
 
   /**
    * "Second opinion": another model reviews a pending change; the verdict appears on its card.
-   * `auto`: started by Kairo (it asked, or a sensitive Supabase change), not by the button. A card
-   * counting down to auto-approve waits for it; only "looks right" from an automatic review lets
-   * the countdown go on.
+   * `auto`: started automatically for a finalized Plan-mode plan, not by the button. A card
+   * counting down to auto-approve waits for an automatic review; only a clear "looks right" verdict
+   * lets that countdown go on.
    */
   async review(callId: string, auto = false): Promise<void> {
     const info = this.reviewInfo.get(callId);
@@ -477,13 +481,21 @@ export class AgentLoop {
     this.post({ type: "reviewResult", callId, status: "running", model: modelLabel(group), ...(asked ? { asked } : {}) });
     try {
       const signal = AbortSignal.timeout(180_000);
-      const r = await this.gateway.complete(group, reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure, focus: info.focus }), { signal, maxTokens: 12000, reasoning: true });
-      let parsed = parseReview(r.text);
-      const thinking = reviewThinking(r.thinking || "", r.text);
-      // The reviewer ran out or wrote only notes: one short request turns its thinking into the verdict.
-      if (parsed.verdict === "unclear" && thinking.trim()) {
-        try { const fixed = parseReview((await this.gateway.complete(group, repairMessages(thinking), { signal, maxTokens: 2000 })).text); if (fixed.verdict !== "unclear") parsed = fixed; }
-        catch { /* keep "unclear" */ }
+      const messages = reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure, focus: info.focus });
+      let r = await this.gateway.complete(group, messages, { signal, maxTokens: 12000, reasoning: true });
+      let parsed = r.finishReason === "length" ? parseReview("") : parseReview(r.text);
+      let thinking = reviewThinking(r.thinking || "", r.text);
+      // Retry the full review, not a guess based on cut-off notes. An incomplete review cannot certify safety.
+      if (parsed.verdict === "unclear") {
+        try {
+          const retry = await this.gateway.complete(group, [
+            { role: "system", content: messages[0].content.split("\n").filter((line) => !line.startsWith("First THINK") && !line.startsWith("Never stop before")).join("\n") + '\nReview the supplied change again. Return ONLY concise, complete JSON: {"verdict":"ok"|"issues","summary":"one sentence","issues":[{"severity":"high"|"medium"|"low","problem":"plain words","fix":"brief fix"}]}. Report only substantiated problems; never invent missing information. Use an empty issues list for ok.' },
+            messages[1],
+          ], { signal, maxTokens: 4000 });
+          const fixed = retry.finishReason === "length" ? parseReview("") : parseReview(retry.text);
+          if (fixed.verdict !== "unclear") { parsed = fixed; r = retry; thinking = reviewThinking(retry.thinking || "", retry.text); }
+        } catch { /* keep the unclear result */ }
+        if (parsed.verdict === "unclear") parsed = { verdict: "unclear", summary: "The reviewer did not finish with a clear verdict, so there is no result. Nothing was decided for you: Allow, Deny, or ask again.", issues: [] };
       }
       this.post({ type: "reviewResult", callId, status: "done", model: r.model ? `${modelLabel(group)} · ${r.model}` : modelLabel(group), ...parsed, ...(thinking ? { thinking } : {}), ...(asked ? { asked } : {}) });
       afterReview(parsed.verdict);
@@ -494,6 +506,24 @@ export class AgentLoop {
     } finally {
       this.reviewsRunning.delete(callId);
     }
+  }
+
+  /** Advisory background review; it never gates a completed turn or runs tools. */
+  private startTurnReview(turnId: string, model: GatewayModel, messages: ReturnType<typeof turnReviewMessages>): void {
+    const group = reviewerModel(model);
+    this.post({ type: "turnReview", review: { turnId, status: "running", model: modelLabel(group) } });
+    void (async () => {
+      if (typeof this.gateway.complete !== "function") throw new Error("The gateway does not support reviews.");
+      const signal = AbortSignal.timeout(180_000);
+      let result = await this.gateway.complete(group, messages, { signal, maxTokens: 4000 });
+      let parsed = result.finishReason === "length" ? parseReview("") : parseReview(result.text);
+      if (parsed.verdict === "unclear") {
+        result = await this.gateway.complete(group, [...messages, { role: "user", content: "Your previous answer was incomplete. Review the original context again and return only short, complete JSON; do not guess from partial notes." }], { signal, maxTokens: 4000 });
+        parsed = result.finishReason === "length" ? parseReview("") : parseReview(result.text);
+      }
+      if (parsed.verdict === "unclear") parsed = { verdict: "unclear", summary: "The review did not finish with a readable verdict. Ask Kairo to review this turn again; no safety conclusion was reached.", issues: [] };
+      this.post({ type: "turnReview", review: { turnId, status: "done", model: result.model ? `${modelLabel(group)} · ${result.model}` : modelLabel(group), ...parsed } });
+    })().catch((err: any) => this.post({ type: "turnReview", review: { turnId, status: "error", model: modelLabel(group), error: /timeout|aborted/i.test(String(err?.message || err)) ? "Review timed out. Ask Kairo to review this turn again." : "Review could not be completed. Ask Kairo to review this turn again." } }));
   }
 
   private async showPageImages(callId: string, args: string, output: string, signal?: AbortSignal) {
@@ -526,7 +556,7 @@ export class AgentLoop {
   }
 
   /** The chat is gone: stop and forget what it read. */
-  dispose() { this.stop(); dropSeenScope(this.seen); }
+  dispose() { this.stop(); clearFileDrafts(this.seen); dropSeenScope(this.seen); }
 
   /** An approval, a question or a plan proposal waits for the user's answer right now. */
   get waitingForUser(): boolean { return !!(this.pendingApproval || this.pendingQuestion || this.pendingPlan); }
@@ -553,7 +583,7 @@ export class AgentLoop {
   dropOldest(count: number) {
     if (this.busy) throw new Error("Cannot archive while the agent is working.");
     this.history = this.history.slice(count);
-    this.seen.clear(); // archived reads are out of context: whole-file overwrites need a fresh read
+    this.seen.clear(); clearFileDrafts(this.seen); // archived reads and drafts are out of context
   }
 
   private getAutoApproveShellCommands(): boolean { return this.getPermissions().autoTerminal; }
@@ -589,7 +619,7 @@ export class AgentLoop {
   restoreConversation(messages: ChatMessage[], imageRefs: [string, string][]) {
     if (this.busy || this.planRunning) throw new Error("Stop the current operation before switching chats.");
     this.history = JSON.parse(JSON.stringify(messages || []));
-    this.seen.clear(); // a different (or rewound) conversation has not necessarily read the current files
+    this.seen.clear(); clearFileDrafts(this.seen); // a different or rewound conversation must not inherit drafts
     this.planBasis = 0;
     this.imageRefs = new Map(Array.isArray(imageRefs) ? imageRefs : []);
     this.executedToolCallIdsByTurn.clear();
@@ -601,7 +631,7 @@ export class AgentLoop {
   clear() {
     this.stop();
     this.history = [];
-    this.seen.clear();
+    this.seen.clear(); clearFileDrafts(this.seen);
     this.planBasis = 0;
     this.finalizedPlan = null;
     this.stageCheckpoint = null;
@@ -936,6 +966,7 @@ export class AgentLoop {
   ): Promise<{ output: string; error?: string; failed: boolean; touched: string[]; reads: number; rateLimited?: boolean }> {
     if (this.busy && !opts?.internal) return { output: "", error: "Agent is busy", failed: true, touched: [], reads: 0 };
     const turnId = opts?.turnId || randomUUID();
+    const reviewHistoryStart = opts?.resume ? currentRequestStart(this.history) : this.history.length;
     this.busy = true;
     this.turnModel = model;
     if (!opts?.internal) { this.reviewInfo.clear(); this.approvalCards.clear(); }
@@ -1176,7 +1207,7 @@ export class AgentLoop {
         // copy, so nothing added below (retry hints) ends up in the stored conversation.
         let outgoing = [...compactOlderResults(opts?.stage && !opts.reviewOnly
           ? withReminder(messages, STAGE_REMINDER)
-          : withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : ""))];
+          : withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "", mode === "build" && !opts?.reviewOnly))];
         const toolsForTurn = toolsNow();
         // Close to filling the model's window (or the last reply ran out of room): move older steps
         // out of what is sent now, instead of waiting for the end of the request. read_output brings
@@ -1541,9 +1572,13 @@ export class AgentLoop {
             toolOk = res.ok; toolOutput = res.output; userRejected = !!res.rejected;
           } else if (redirect) {
             toolOk = false; toolOutput = redirect;
+          } else if (opts?.stage && ["draft_file_chunk", "apply_file_draft"].includes(tc.name)) {
+            toolOk = false; toolOutput = "Chunked rewrites are unavailable inside a staged plan because the stage checkpoint cannot safely track them. Pause the stage and handle this rewrite in Build mode.";
+          } else if (opts?.stage && tc.name === "save_editor_file") {
+            toolOk = false; toolOutput = "Saving unsaved editor changes is unavailable inside a staged plan. Pause and ask the user to resolve and save the file before continuing.";
           } else if (outsideScope) {
             toolOk = false; toolOutput = `Edit blocked: file is outside the approved scope for this stage. Approved files: ${(opts?.allowedPaths || []).map(p => { try { return toWorkspaceRelative(p); } catch { return p; } }).join(", ")}`;
-          } else if ((planFirst || askPerFile) && FILE_WRITE_TOOLS.includes(tc.name) && (fileBlock = await fileGate(tc.id, tc.name, tc.arguments))) {
+          } else if ((planFirst || askPerFile) && FILE_WRITE_TOOLS.includes(tc.name) && (fileBlock = await fileGate(tc.id, tc.name, tc.name === "apply_file_draft" ? runWithContext(this.runCtx, () => fileDraftApprovalArgs(tc.arguments)) : tc.arguments))) {
             toolOk = false; toolOutput = fileBlock;
           } else if (tc.name === "propose_plan") {
             const res = await this.handlePlanProposal(tc.id, tc.arguments, planFirst, signal);
@@ -1658,8 +1693,8 @@ export class AgentLoop {
             if (!recoverableEdit) failed = true;
           }
           if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code", "get_problems", "find_references", "symbol_info", "package_exports"].includes(tc.name)) reads++;
-          if (toolOk && ["edit_file", "write_file", "save_image", "undo_changes"].includes(tc.name)) fileChanges++;
-          if (toolOk && ["edit_file", "write_file", "save_image"].includes(tc.name)) {
+          if (toolOk && ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image", "undo_changes"].includes(tc.name)) fileChanges++;
+          if (toolOk && ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image"].includes(tc.name)) {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && !NOT_CODE.test(args.path)) { checkState = "needed"; verifyPassed.clear(); if (verify.source === "detected" && verifyRoot && saveVerify(verifyRoot, verify.commands, `Found by Kairo from this project's files on ${new Date().toISOString().slice(0, 10)}.`)) verify = { ...verify, source: "file" }; } } }
             catch { failed = true; }
           }
@@ -1772,8 +1807,11 @@ export class AgentLoop {
       if ((error || signal.aborted) && !opts?.quiet && !opts?.internal) { this.resumePlanFiles = acceptedPlanFiles; this.resumeAllowedFiles = [...allowedFiles]; }
       if (!opts?.internal) {
         const stopped = signal.aborted && !error;
+        const afterTurnReview = mode === "build" && !opts?.quiet && !opts?.reviewOnly && !opts?.stage && !error && !stopped && this.getPermissions().autoReview !== false
+          ? turnReviewMessages(userText || this.reviewGoal(), this.history.slice(reviewHistoryStart), runLog.notes, runLog.actions) : null;
         this.post({ type: "chatEnd", error, ...(stopped ? { stopped } : {}), ...((error || stopped) && !opts?.quiet && !this.capturingPlan ? { resumable: true } : {}) });
         this.post({ type: "busy", busy: false });
+        if (afterTurnReview) this.startTurnReview(turnId, model, afterTurnReview);
         if (!error && !signal.aborted && offeredDraft && !opts?.quiet) {
           // Keep the earliest start of this planning round: files changed after it may not be reflected in the plan.
           if (!this.planBasis) this.planBasis = this.requestStartedAt || Date.now();

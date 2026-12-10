@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.33",
+  "version": "0.16.39",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -149,7 +149,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Second opinion: another model (Optus, or Sonnet when Optus is working) checks a change for mistakes and missed edge cases before it goes ahead. It runs by itself on sensitive Supabase changes (security, money, auth, deleting data) and whenever Kairo asks for one on a terminal command or file edit. Supabase, terminal and file cards also have a Second opinion button. Off: only the button. With auto-approve on, a review that finds problems stops the countdown."
+          "description": "Automatic second opinion: in Build mode another model reviews the completed turn in the background, using limited context about its goal, steps and outcomes. This is advisory and cannot prevent changes that already ran. Normal approvals and the manual pre-change Second opinion button remain. Finalized Plan-mode plans are still reviewed before approval. Off: only manual reviews."
         },
         "kairo.confirmDestructive": {
           "type": "boolean",

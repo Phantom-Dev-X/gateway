@@ -536,3 +536,10 @@ body.kairo .micbtn { width: 26px; height: 26px; position: relative; }
 .review-thinking summary::-webkit-details-marker { display: none; }
 .review-thinking summary:hover { color: #e1dcff; border-color: rgba(152,136,255,.5); }
 .review-thinking-text { margin: 5px 0 0; max-height: 260px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: #070a11; color: #9aa6b9; font: 7.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.turn-review { margin: 8px 0 12px 32px; padding: 10px 12px; border: 1px solid rgba(138,157,201,.3); border-radius: 9px; background: rgba(138,157,201,.07); color: var(--vscode-foreground); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.turn-review-title { font-weight: 600; margin-bottom: 4px; }
+.turn-review-title span, .turn-review-note { opacity: .75; font-weight: 400; }
+.turn-review ul { padding-left: 18px; margin: 6px 0; }
+.turn-review li { margin: 5px 0; }
+.turn-review-note { margin-top: 6px; }

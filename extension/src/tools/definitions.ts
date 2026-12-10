@@ -31,6 +31,7 @@ export const TOOL_DEFS: ToolDef[] = [
     "read_file",
     "Read the contents of ONE FILE with line numbers. Files up to 400 lines are returned whole; longer files return the first 250 lines plus an outline (functions/classes with line ranges) so you can request exactly what you need: " +
       "any interval (start_line/end_line), N lines around a line (start_line + before/after), the whole function/class around a line (start_line + expand:\"function\" or \"class\"), a definition by name (symbol), or the whole file (expand:\"file\"). " +
+      "By default reads unsaved editor content when present, otherwise the saved file. Results label unsaved content; use version:\"saved\" to see the disk version, or version:\"editor\" for the current editor. Whitespace-only textual differences may still change meaning. " +
       "Use when you need to see code you will change or must understand. " +
       "Do NOT use on a directory (use list_files) or to find where something is (use search_files first). " +
       "Do NOT re-read a file you already read unless it changed. Read SEVERAL files, ranges or symbols in ONE call with `files` (up to 10): {\"files\":[{\"path\":\"src/a.ts\"},{\"path\":\"src/b.ts\",\"symbol\":\"Foo\"},{\"path\":\"src/c.ts\",\"start_line\":120,\"end_line\":180}]}. " +
@@ -38,6 +39,7 @@ export const TOOL_DEFS: ToolDef[] = [
       "Example: {\"path\":\"src/server.js\"}, {\"path\":\"src/big.ts\",\"start_line\":300,\"end_line\":420}, {\"path\":\"src/big.ts\",\"start_line\":812,\"before\":40,\"after\":80}, {\"path\":\"src/big.ts\",\"start_line\":812,\"expand\":\"function\"} or {\"path\":\"src/App.tsx\",\"symbol\":\"LoginForm\"}",
     {
       path: { ...PATH, description: "Workspace-relative path of a FILE (not a folder), e.g. \"src/app.ts\"." },
+      version: { type: "string", enum: ["editor", "saved"], description: "Default: unsaved editor content if present, else disk. 'saved' reads disk; 'editor' reads the editor when dirty." },
       start_line: { type: "integer", description: "Optional 1-based first line (or the line to read around with before/after/expand). Omit to start at line 1." },
       end_line: { type: "integer", description: "Optional 1-based last line (inclusive)." },
       before: { type: "integer", description: "Lines to include before start_line (or before the symbol)." },
@@ -50,7 +52,7 @@ export const TOOL_DEFS: ToolDef[] = [
         items: {
           type: "object",
           properties: {
-            path: { type: "string" }, start_line: { type: "integer" }, end_line: { type: "integer" },
+            path: { type: "string" }, version: { type: "string", enum: ["editor", "saved"] }, start_line: { type: "integer" }, end_line: { type: "integer" },
             before: { type: "integer" }, after: { type: "integer" }, expand: { type: "string", enum: ["function", "class", "file"] }, symbol: { type: "string" },
           },
           required: ["path"],
@@ -119,8 +121,8 @@ export const TOOL_DEFS: ToolDef[] = [
   fn(
     "get_problems",
     "The editor's error list (the red squiggles / Problems panel) from the language servers (TypeScript, ESLint, Python, …), with the code line of each error. Much faster than a full build. " +
-      "Use it to see errors in a file or folder before and while fixing them, and after changes. After every edit_file/write_file the result already lists that file's errors, so call this for OTHER files (e.g. the files that import what you changed) or a whole folder. " +
-      "With a path it opens and checks those files (a folder: up to 40 source files); without a path it lists what the editor knows now (open or edited files only). The build/type check is still the final word for the whole project. " +
+      "Check each edited source file at the end as well as affected files: diagnostics can change after later edits, and a per-edit note may be delayed or unavailable. " +
+      "With a path it opens and checks those files (a folder: up to 40 source files); without a path it lists what the editor knows now (open or edited files only). If the language server has not reported, the result is not proof the file is clean. Run the project's build and type check as well: editor diagnostics do not cover the whole project. " +
       "Example: {\"path\":\"src/components/DashboardSettings.tsx\"} or {\"path\":\"src/services\"} or {}",
     {
       path: { type: "string", description: "Optional workspace-relative file or folder to check." },
@@ -166,8 +168,15 @@ export const TOOL_DEFS: ToolDef[] = [
     ["package"]
   ),
   fn(
+    "save_editor_file",
+    "Save the user's unsaved editor changes only when needed (for example before a build) and only in Build mode. First read_file the current editor version. Kairo saves only if it knows the unchanged disk baseline and the editor has not changed since that read; otherwise it asks the user to resolve the conflict manually. Never discard or overwrite conflicting versions. Saving may run format-on-save; re-read afterwards.",
+    { path: PATH },
+    ["path"]
+  ),
+  fn(
     "edit_file",
     "Replace one exact piece of text in an existing file (search-and-replace). " +
+      "If the user has unsaved changes, read the current editor version first. Kairo safely saves it before editing only if the saved baseline is known and unchanged; otherwise stop and ask the user to resolve the conflict. " +
       "`target` must be copied EXACTLY from the current file (same whitespace/indentation, WITHOUT the line-number prefixes from read_file) and must occur exactly once — include 2-5 surrounding lines to make it unique. " +
       "To make several changes, call edit_file several times (in one response if they don't overlap). To insert code, use a nearby existing line as target and put it plus the new code in replacement. To delete code, use an empty replacement. " +
       "If the target appears several times, either add more context or pass start_line, end_line and expected_sha256 from a fresh read_file. " +
@@ -183,8 +192,28 @@ export const TOOL_DEFS: ToolDef[] = [
     ["path", "target", "replacement"]
   ),
   fn(
+    "draft_file_chunk",
+    "Prepare a large new file or full rewrite in numbered chunks stored only in this chat's memory; the workspace file is not changed. First read any existing file. Choose total_chunks, then send each chunk in order (chunk_index starts at 1); chunks concatenate exactly, so include all needed line breaks. Maximum 16KB per chunk, 128 chunks and 2MB total. Duplicate identical chunks are harmless. Set inspect:true to inspect the assembled draft, paging with inspect_start; use discard:true to discard it. After every chunk has been supplied and checked, call apply_file_draft. Verify imports, callers and project checks. Drafts do not survive a restart.",
+    {
+      path: PATH,
+      chunk_index: { type: "integer", description: "1-based chunk number; required unless discard is true." },
+      total_chunks: { type: "integer", description: "Total number of chunks, fixed for this draft; required unless discard is true." },
+      content: { type: "string", description: "Exact next part including line breaks; required unless discard is true." },
+      discard: { type: "boolean", description: "Discard this in-memory draft without changing the file." },
+      inspect: { type: "boolean", description: "Read a section of the in-memory draft without changing it." },
+      inspect_start: { type: "integer", description: "0-based character offset for inspecting a long draft (default 0)." },
+    },
+    ["path"]
+  ),
+  fn(
+    "apply_file_draft",
+    "Apply a complete in-memory draft as one full-file write, under normal file approvals and safety checks. The file must still match the version it had when drafting began and must have no unsaved editor changes. Never use on an incomplete draft. Run editor diagnostics and applicable project checks afterwards. Draft chunks being present does not prove the code is correct.",
+    { path: PATH, total_chunks: { type: "integer", description: "The total number of chunks sent for this completed draft." } },
+    ["path", "total_chunks"]
+  ),
+  fn(
     "write_file",
-    "Create a NEW file, or completely replace a small file, with the full content you provide (parent folders are created). " +
+    "Create a NEW file, or completely replace a file when a considered rewrite is more appropriate, with the full content you provide (parent folders are created). For a large replacement use draft_file_chunk and apply_file_draft. A full overwrite is blocked while the editor has unsaved changes. " +
       "Use edit_file instead for changing part of an existing file. Never write partial content or placeholders like \"// ...rest unchanged\" — the file will contain exactly `content`. " +
       "Example: {\"path\":\"src/utils/slugify.ts\",\"content\":\"export function slugify(s: string) {\\n  return s.toLowerCase().replace(/\\\\s+/g, '-');\\n}\\n\"}",
     {
@@ -397,6 +426,8 @@ export const TOOL_DEFS: ToolDef[] = [
  * searching, editing, commands, questions) are always sent in full.
  */
 export const LAZY_TOOLS: Record<string, string> = {
+  draft_file_chunk: "prepare and inspect a large file rewrite in ordered in-memory chunks",
+  apply_file_draft: "apply a complete chunked file draft with normal safety and approval checks",
   git_info: "read-only git facts: status, tracked/ignored files, log, diff, show, branches",
   get_diff: "the unified diff of recorded file changes (by change id, this request, this chat or a file)",
   list_changes: "recorded file changes: what you or the user changed, when, and in which request",
@@ -537,8 +568,8 @@ const ALIASES: Record<string, Record<string, string[]>> = {
   },
 };
 
-const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results", "limit", "before", "after", "context"]);
-const BOOL_FIELDS = new Set(["regex", "case_sensitive", "screenshot", "force_google", "include_code", "second_opinion", "verify"]);
+const INT_FIELDS = new Set(["start_line", "end_line", "depth", "candidate", "max_results", "limit", "before", "after", "context", "chunk_index", "total_chunks", "inspect_start"]);
+const BOOL_FIELDS = new Set(["regex", "case_sensitive", "screenshot", "force_google", "include_code", "second_opinion", "verify", "inspect", "discard"]);
 
 /**
  * Repair common argument mistakes: alias keys, numbers sent as strings, booleans as strings,
@@ -548,7 +579,7 @@ export function normalizeToolArgs(name: string, args: any): { args: any; notes: 
   const notes: string[] = [];
   if (!args || typeof args !== "object" || Array.isArray(args)) return { args: args ?? {}, notes };
   const out: any = { ...args };
-  const usesPath = ["read_file", "edit_file", "write_file", "find_edit_match", "save_image"].includes(name);
+  const usesPath = ["read_file", "edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "find_edit_match", "save_image"].includes(name);
   const maps = [...(usesPath ? [ALIASES._path] : []), ALIASES[name] || {}];
   for (const map of maps) {
     for (const [canonical, aliases] of Object.entries(map)) {

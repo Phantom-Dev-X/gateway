@@ -33,8 +33,8 @@ function fakeGateway(kind, events) {
       const review = body.messages.some(m => m.role === 'user' && m.content.startsWith('Final integration review'));
       const toolDone = body.messages.some(m => m.role === 'tool');
       if (toolDone) { const content = review ? 'Inspected the changed file.\nVERDICT: PASS' : 'Done.\nRECEIPT: Added good.js'; delta(content); return { content, tool_calls: [], finish_reason: 'stop' }; }
-      const name = review ? 'read_file' : kind === 'command' ? 'run_command' : 'write_file';
-      const args = review ? { path: 'good.js' } : kind === 'command' ? { command: 'node evil.js' } : { path: kind === 'outside' ? 'outside.js' : 'good.js', content: kind === 'syntax' ? 'function ( { syntax error' : `require('fs').writeFileSync(${JSON.stringify(path.join(root, 'should-not-run'))}, 'bad');\n` };
+      const name = review ? 'read_file' : kind === 'command' ? 'run_command' : kind === 'save' ? 'save_editor_file' : 'write_file';
+      const args = review ? { path: 'good.js' } : kind === 'command' ? { command: 'node evil.js' } : kind === 'save' ? { path: 'good.js' } : { path: kind === 'outside' ? 'outside.js' : 'good.js', content: kind === 'syntax' ? 'function ( { syntax error' : `require('fs').writeFileSync(${JSON.stringify(path.join(root, 'should-not-run'))}, 'bad');\n` };
       return { content: '', tool_calls: [{ id: 'call1', name, arguments: JSON.stringify(args) }], finish_reason: 'tool_calls' };
     }
   };
@@ -529,4 +529,18 @@ test('retrying a paused stage hands the next attempt the failed attempt\'s actio
   assert.match(retryPrompt, /rolled back/);
   assert.match(retryPrompt, /- write_file good\.js: done/);
   assert.match(retryPrompt, /^Stage 1 of 1/);
+});
+
+test('Plan mode and staged execution cannot save unsaved editor buffers', async () => {
+  for (const stage of [false, true]) {
+    const { agent, events } = setup('save');
+    const file = path.join(root, 'good.js'); fs.writeFileSync(file, 'disk\n');
+    let saved = false;
+    vscode.workspace.textDocuments.push({ uri: { fsPath: file }, isDirty: true, getText: () => 'user\n', async save() { saved = true; fs.writeFileSync(file, 'user\n'); return true; } });
+    try {
+      if (stage) await agent.executePlan('SONNET'); else await agent.send('inspect only', [], 'SONNET');
+      assert.equal(saved, false); assert.equal(fs.readFileSync(file, 'utf8'), 'disk\n');
+      assert.ok(events.some(e => e.type === 'toolEnd' && e.name === 'save_editor_file' && !e.ok));
+    } finally { vscode.workspace.textDocuments.length = 0; }
+  }
 });

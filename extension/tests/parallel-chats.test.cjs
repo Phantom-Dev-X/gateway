@@ -9,9 +9,21 @@ const Module = require('node:module');
 const esbuild = require('esbuild');
 
 let root = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-chats-'));
+let active;
 const vscode = {
   Uri: { file: p => ({ fsPath: p }) },
-  workspace: { get workspaceFolders() { return [{ uri: { fsPath: root } }]; }, textDocuments: [] },
+  Range: class { constructor(start, end) { this.start = start; this.end = end; } },
+  WorkspaceEdit: class { replace(uri, range, text) { this.uri = uri; this.text = text; } },
+  workspace: {
+    get workspaceFolders() { return [{ uri: { fsPath: root } }]; }, textDocuments: [],
+    async openTextDocument(uri) {
+      let content = fs.readFileSync(uri.fsPath, 'utf8');
+      active = { uri, isDirty: false, getText: () => content, positionAt: n => n,
+        setText(value) { content = value; }, async save() { fs.writeFileSync(uri.fsPath, content); return true; } };
+      return active;
+    },
+    async applyEdit(edit) { active.setText(edit.text); return true; },
+  },
 };
 const old = Module._load; Module._load = function (r, p, i) { return r === 'vscode' ? vscode : old.call(this, r, p, i); };
 function bundle(contents, name) {
@@ -129,4 +141,16 @@ test('chat list keeps empty chats only while something runs or waits in them; le
   const bg = s.createDetached('Background');
   bg.pending = { id: 'r1', from: 0, events: [{ type: 'assistantDelta', text: 'hi' }] };
   assert.ok(s.list().some(c => c.id === bg.id));
+});
+
+test('saved after-turn reviews stay per-chat, and unfinished reviews are marked interrupted after restart', () => {
+  const saved = { activeId: 'A', chats: [
+    { id: 'A', title: 'one', updatedAt: 1, entries: [], messages: [], turnReviews: [{ turnId: 'ta', status: 'running' }] },
+    { id: 'B', title: 'two', updatedAt: 1, entries: [], messages: [], turnReviews: [{ turnId: 'tb', status: 'done', verdict: 'ok', summary: 'Limited context.', issues: [] }] },
+  ] };
+  const store = new ChatStore({ get: () => structuredClone(saved), update: async () => {} });
+  assert.equal(store.get('A').turnReviews[0].status, 'error');
+  assert.match(store.get('A').turnReviews[0].error, /interrupted/);
+  assert.equal(store.get('B').turnReviews[0].verdict, 'ok');
+  assert.equal(store.get('B').turnReviews[0].turnId, 'tb');
 });

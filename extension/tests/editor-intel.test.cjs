@@ -395,13 +395,13 @@ test('the new tools are read tools, offered everywhere a read tool is, with alia
   assert.match(labels.describeTool('package_exports', JSON.stringify({ package: '@phosphor-icons/react', filter: 'spin' })).label, /what @phosphor-icons\/react exports/);
 });
 
-test('build prompt has the error-fixing rules and stays under 20k characters', () => {
+test('build prompt has compact error-fixing and safe editing rules', () => {
   const build = prompts.buildSystemPrompt('proj', 'build', '', {});
-  assert.match(build, /# Fixing errors/);
-  assert.match(build, /before find_references/);
-  assert.match(build, /undo it \(edit the text back\)/);
+  assert.match(build, /# Recovery and editor safety/);
+  assert.match(build, /Use find_references before removing, renaming or changing signatures/);
+  assert.match(build, /Never discard user changes; reverse only your own changes when safe/);
   assert.match(build, /package_exports/);
-  assert.ok(build.length < 20000, `build prompt ${build.length}`);
+  assert.ok(build.length < 8000, `build prompt ${build.length}`);
   const plan = prompts.buildSystemPrompt('proj', 'plan', '', {});
   assert.doesNotMatch(plan, /# Fixing errors/);
   assert.match(plan, /find_references/, 'plan mode still learns the lookup tools');

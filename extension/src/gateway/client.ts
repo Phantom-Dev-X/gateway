@@ -400,7 +400,7 @@ export class GatewayClient {
    * One reply without streaming. `reasoning`: ask the provider to return its thinking too; it comes
    * back as `thinking` (with any <think> text), never inside `text`.
    */
-  async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number; reasoning?: boolean } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage; thinking?: string }> {
+  async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number; reasoning?: boolean } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage; thinking?: string; finishReason?: string }> {
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -423,6 +423,7 @@ export class GatewayClient {
     return {
       text,
       ...(thinking ? { thinking } : {}),
+      ...(typeof data?.choices?.[0]?.finish_reason === "string" ? { finishReason: data.choices[0].finish_reason } : {}),
       model: res.headers.get("x-gateway-model") || route?.label,
       usage: readUsage(u),
     };

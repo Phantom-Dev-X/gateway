@@ -18,6 +18,7 @@ import { ALWAYS_SKIP, SKIP_DIRS, insideSkippedDir } from "../workspace/files";
 import { extractSymbols } from "../codeindex/symbols";
 import { formatOutline } from "../codeindex/format";
 import { findReferences, getProblems, packageExportsTool, symbolInfo } from "./editorTools";
+import { rememberClean, saveDirtyEditor } from "./editorBuffers";
 export { assessCommandRisk } from "./shell";
 export { setRipgrepPath } from "./ripgrep";
 
@@ -59,7 +60,7 @@ export const TOOLS = TOOL_DEFS;
 export { canonicalToolName } from "./definitions";
 
 /** Tools that mutate files or run commands (Plan mode allows run_command only for commands that change nothing). */
-export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "run_command", "save_image"]);
+export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "save_editor_file", "run_command", "save_image"]);
 
 export function isMutating(name: string): boolean {
   return MUTATING_TOOLS.has(name) || name === "undo_changes";
@@ -119,6 +120,92 @@ export function rememberSeen(abs: string, content: string | Buffer | null) {
 export function forgetSeen(abs?: string) {
   if (abs) { globalSeen.delete(abs); for (const m of allSeenScopes()) m.delete(abs); return; }
   seenMap().clear();
+}
+
+type FileDraft = { baseHash: string | null; total: number; chunks: string[]; bytes: number };
+// Drafts are isolated by the per-chat seen map, exist only in memory and disappear with the chat.
+const fileDrafts = new WeakMap<Map<string, string>, Map<string, FileDraft>>();
+/** Clear drafts when their chat is rewound, archived, reset or disposed. */
+export function clearFileDrafts(scope: Map<string, string>): void { fileDrafts.delete(scope); }
+function draftsForCurrentChat(): Map<string, FileDraft> {
+  const seen = seenMap();
+  let drafts = fileDrafts.get(seen);
+  if (!drafts) { drafts = new Map(); fileDrafts.set(seen, drafts); }
+  return drafts;
+}
+const MAX_DRAFT_CHUNKS = 128, MAX_CHUNK_BYTES = 16 * 1024, MAX_DRAFTS = 4;
+
+/** Preview assembled draft for the existing file approval card; never changes the file. */
+export function fileDraftApprovalArgs(raw: string): string {
+  try {
+    const args = JSON.parse(raw || "{}");
+    const abs = resolveWorkspacePath(args.path);
+    const draft = draftsForCurrentChat().get(abs);
+    if (!draft || draft.total !== args.total_chunks || draft.chunks.length !== draft.total) return raw;
+    return JSON.stringify({ ...args, content: draft.chunks.join("") });
+  } catch { return raw; }
+}
+
+async function draft_file_chunk(args: any): Promise<ToolResult> {
+  const abs = resolveWorkspacePath(args.path);
+  const drafts = draftsForCurrentChat();
+  if (args.discard === true) {
+    const existed = drafts.delete(abs);
+    return { ok: true, output: existed ? "Discarded the in-memory draft. The workspace file was not changed." : "There was no draft to discard. The workspace file was not changed." };
+  }
+  if (args.inspect === true) {
+    const draft = drafts.get(abs);
+    if (!draft) return { ok: false, output: "No draft exists for this file in this chat." };
+    const text = draft.chunks.join("");
+    const start = args.inspect_start ?? 0;
+    if (!Number.isInteger(start) || start < 0 || start > text.length) return { ok: false, output: "inspect_start must be a valid 0-based character offset." };
+    const end = Math.min(start + 12000, text.length);
+    return { ok: true, output: `Draft only; workspace file unchanged. Chunks ${draft.chunks.length}/${draft.total}; SHA-256 ${sha(text)}; characters ${start}-${end} of ${text.length}.\n${text.slice(start, end)}${end < text.length ? `\n[Continue with inspect:true, inspect_start:${end}]` : ""}` };
+  }
+  const index = args.chunk_index, total = args.total_chunks, content = args.content;
+  if (!Number.isInteger(total) || total < 1 || total > MAX_DRAFT_CHUNKS || !Number.isInteger(index) || index < 1 || index > total || typeof content !== "string" || !content.length) {
+    return { ok: false, output: "Provide a non-empty content string, chunk_index from 1 to total_chunks, and total_chunks from 1 to 128. To discard a draft use discard:true." };
+  }
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes > MAX_CHUNK_BYTES) return { ok: false, output: "Chunk exceeds 16KB; split it into smaller chunks." };
+  let draft = drafts.get(abs);
+  if (!draft) {
+    if (index !== 1) return { ok: false, output: "Start a draft with chunk_index:1." };
+    if (drafts.size >= MAX_DRAFTS) return { ok: false, output: "This chat already has four drafts. Finish or discard one first." };
+    if (vscode.workspace.textDocuments.some(d => d.uri.fsPath === abs && d.isDirty)) return { ok: false, output: "The editor has unsaved changes. Compare and resolve them before drafting a full rewrite; neither version was changed." };
+    let data: Buffer | null;
+    try { data = await fs.readFile(abs); } catch (e: any) { if (e?.code === "ENOENT") data = null; else throw e; }
+    if (data && data.length > MAX_FILE_BYTES) return { ok: false, output: "The existing file exceeds the 2MB safety limit." };
+    if (data && seenMap().get(abs) !== sha(data)) return { ok: false, output: "Read the current saved file first; it is missing from your current read or changed since then." };
+    if (!data && vscode.workspace.textDocuments.some(d => d.uri.fsPath === abs)) return { ok: false, output: "This path is open in the editor. Resolve and save it before creating the file." };
+    draft = { baseHash: data ? sha(data) : null, total, chunks: [], bytes: 0 };
+    drafts.set(abs, draft);
+  }
+  if (draft.total !== total) return { ok: false, output: "The draft's total_chunks cannot change. Discard the draft explicitly to start over." };
+  if (index <= draft.chunks.length) {
+    if (draft.chunks[index - 1] === content) return { ok: true, output: `Chunk ${index}/${total} was already stored; no duplicate was added. The workspace file was not changed.` };
+    return { ok: false, output: "That chunk number already contains different content. Discard the draft explicitly to start over; the workspace file was not changed." };
+  }
+  if (index !== draft.chunks.length + 1) return { ok: false, output: `Chunks must be sent in order; next is ${draft.chunks.length + 1}/${total}.` };
+  if (draft.bytes + bytes > MAX_FILE_BYTES) return { ok: false, output: "Draft exceeds the 2MB safety limit; the workspace file was not changed." };
+  draft.chunks.push(content); draft.bytes += bytes;
+  return { ok: true, output: `Stored chunk ${index}/${total} in memory (${draft.bytes} bytes). The workspace file has not changed.${index === total ? " All chunks received; review the complete draft and call apply_file_draft to apply it." : ` Next: chunk ${index + 1}/${total}.`}` };
+}
+
+async function apply_file_draft(args: any): Promise<ToolResult> {
+  const abs = resolveWorkspacePath(args.path);
+  const drafts = draftsForCurrentChat();
+  const draft = drafts.get(abs);
+  if (!draft) return { ok: false, output: "No draft exists for this file in this chat. The workspace file was not changed." };
+  if (args.total_chunks !== draft.total || draft.chunks.length !== draft.total) return { ok: false, output: `Draft is incomplete or total_chunks does not match: ${draft.chunks.length}/${draft.total} chunks. The workspace file was not changed.` };
+  if (vscode.workspace.textDocuments.some(d => d.uri.fsPath === abs && d.isDirty)) return { ok: false, output: "The editor has unsaved changes. Compare and resolve them before applying this full rewrite; neither version was changed." };
+  let data: Buffer | null;
+  try { data = await fs.readFile(abs); } catch (e: any) { if (e?.code === "ENOENT") data = null; else throw e; }
+  if ((data ? sha(data) : null) !== draft.baseHash) return { ok: false, output: "The saved file changed since drafting started. The draft was not applied; compare both versions and resolve the conflict." };
+  if (draft.baseHash !== null && seenMap().get(abs) !== draft.baseHash) return { ok: false, output: "The saved baseline is no longer the version last read by this chat. Compare the saved file and draft; do not overwrite either." };
+  const result = await write_file({ path: args.path, content: draft.chunks.join("") }, draft.baseHash);
+  if (result.ok) drafts.delete(abs);
+  return result.ok ? { ok: true, output: `Applied the complete ${draft.total}-chunk draft. ${result.output} Check editor diagnostics and run the project's checks.` } : result;
 }
 
 async function observedWrite<T extends ToolResult>(abs: string, tool: string, before: Buffer | null, run: () => Promise<T>): Promise<T> {
@@ -186,11 +273,28 @@ async function read_one(args: any): Promise<ToolResult> {
     const listing = await list_files({ dir: args.path, depth: 1 });
     return { ok: true, output: `"${args.path}" is a DIRECTORY, not a file — read_file only reads files. Use list_files for folders. Its contents:\n${listing.output}\nNow call read_file on one of these files.` };
   }
-  if (!stat || !stat.isFile()) return { ok: false, output: `File not found: ${args.path}.${await suggestPaths(args.path)}` };
-  if (stat.size > MAX_FILE_BYTES) return { ok: false, output: "File too large (>2MB). Use search_files to find the relevant lines, then read_file with start_line/end_line." };
+  if (args.version !== undefined && !["editor", "saved"].includes(args.version)) return { ok: false, output: 'version must be "editor" or "saved".' };
+  const doc = vscode.workspace.textDocuments.find(d => d.uri.fsPath === abs);
+  if (doc && !doc.isDirty) rememberClean(doc);
+  const useEditor = !!doc?.isDirty && args.version !== "saved";
+  if ((!stat || !stat.isFile()) && !useEditor) return { ok: false, output: `File not found on disk: ${args.path}.${await suggestPaths(args.path)}` };
   if (BINARY_EXT.test(abs)) return { ok: false, output: `${args.path} is a binary file and cannot be read as text.` };
-  const text = await fs.readFile(abs, "utf8");
+  if (!useEditor && stat && stat.size > MAX_FILE_BYTES) return { ok: false, output: "File too large (>2MB). Use search_files to find the relevant lines, then read_file with start_line/end_line." };
+  const bytes = useEditor ? null : await fs.readFile(abs);
+  const text = useEditor ? doc!.getText() : bytes!.toString("utf8");
+  if (bytes && !Buffer.from(text, "utf8").equals(bytes)) return { ok: false, output: `${args.path} is not valid UTF-8 text; cannot safely read or edit it with this tool.` };
+  if (Buffer.byteLength(text, "utf8") > MAX_FILE_BYTES) return { ok: false, output: "File too large (>2MB). Use a smaller file." };
   if (text.includes("\0")) return { ok: false, output: `${args.path} looks like a binary file and cannot be read as text.` };
+  let versionNote = "";
+  if (doc?.isDirty) {
+    const saved = stat?.isFile() && stat.size <= MAX_FILE_BYTES ? await fs.readFile(abs, "utf8").catch(() => null) : null;
+    // Ignoring whitespace can identify a textual difference, but not whether it is semantically safe.
+    const whitespace = saved !== null && saved !== doc.getText() && saved.replace(/\s/g, "") === doc.getText().replace(/\s/g, "");
+    versionNote = useEditor
+      ? `[UNSAVED editor version. The saved disk version may differ${saved === null ? " or be absent" : ""}. To read it, call read_file with version:"saved". Read the editor again before saving or editing if it changes.]`
+      : `[SAVED disk version. There are unsaved changes in the editor; use version:"editor" to inspect them before editing or saving.]`;
+    if (whitespace) versionNote += " [The text differs only in whitespace characters; this can still change code or string values, so do not discard either version.]";
+  }
   rememberSeen(abs, text);
   const rel = toWorkspaceRelative(abs);
   const lines = text.split(/\r?\n/);
@@ -253,12 +357,12 @@ async function read_one(args: any): Promise<ToolResult> {
 
   // Any interval the model asks for, up to the output budget; a cut says where to continue.
   const sha = crypto.createHash("sha256").update(text).digest("hex");
-  const head = `File: ${rel} (lines ${start}-${end} of ${total})${what ? `\nShowing: ${what}` : ""}\nSHA-256: ${sha}\n`;
+  const head = `File: ${rel} (lines ${start}-${end} of ${total})${what ? `\nShowing: ${what}` : ""}${versionNote ? `\n${versionNote}` : ""}\nSHA-256: ${sha}\n`;
   const budget = { left: OUTPUT_BUDGET - head.length };
   const shown = renderRange(lines, { start, end }, budget);
   let footer = "";
   if (shown.cutAt) {
-    footer = `\n[Output limit reached at line ${shown.cutAt - 1} (about ${Math.round(OUTPUT_BUDGET / 1000)}k characters per read). Continue with {"path":"${rel}","start_line":${shown.cutAt},"end_line":${end}}.]`;
+    footer = `\n[Output limit reached at line ${shown.cutAt - 1} (about ${Math.round(OUTPUT_BUDGET / 1000)}k characters per read). Continue with {"path":"${rel}","start_line":${shown.cutAt},"end_line":${end}${args.version ? `,"version":"${args.version}"` : ""}}.]`;
   } else if (end < total) {
     let rest = "";
     try { rest = formatOutline(syms(), end + 1); } catch { /* fall back below */ }
@@ -410,6 +514,32 @@ function looseLineMatch(text: string, target: string): { start: number; end: num
   return found < 0 ? null : { start: found + 1, end: found + want.length, count };
 }
 
+/** Replace a clean existing document through VS Code, without writing behind its editor buffer. */
+async function saveEditorText(abs: string, expected: string, next: string): Promise<ToolResult | null> {
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
+  // Opening a document and reading the disk are asynchronous: recheck both immediately before
+  // applying. VS Code still owns conflict detection if another process races us after this check.
+  const disk = await fs.readFile(abs, "utf8").catch(() => null);
+  if (doc.isDirty || doc.getText() !== expected || disk !== expected) {
+    return { ok: false, output: "Editor or file changed since read; no edit was applied. Preserve your changes, resolve any VS Code conflict, then save and re-read before editing." };
+  }
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), next);
+  if (!await vscode.workspace.applyEdit(edit)) return { ok: false, output: "VS Code could not apply the edit; check the file before retrying." };
+  // Someone may have typed during applyEdit. Do not save or discard their work.
+  if (doc.getText() !== next) {
+    return { ok: false, output: "The editor changed while applying the edit. Changes may be unsaved; review and save them before Kairo retries." };
+  }
+  try {
+    if (!await doc.save() || doc.isDirty) {
+      return { ok: false, output: "VS Code could not safely save the edit, or new unsaved changes appeared. Review and resolve the editor's save conflict; the edit may remain in the editor. Do not overwrite either version blindly." };
+    }
+  } catch (e: any) {
+    return { ok: false, output: `VS Code could not save the edit (${String(e?.message || e)}). The edit may remain in the editor; review and resolve the conflict before retrying.` };
+  }
+  return null;
+}
+
 async function edit_file(args: any): Promise<ToolResult> {
   if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: `edit_file needs "path", "target" and "replacement". Example: ${TOOL_EXAMPLES.edit_file}` };
   const abs = resolveWorkspacePath(args.path);
@@ -485,24 +615,17 @@ async function edit_file(args: any): Promise<ToolResult> {
   const second = text.indexOf(target, first + 1);
   if (second !== -1 && second + target.length <= until) return { ok: false, output: `target is not unique. ${describeEditCandidates(text, target, 0, text.length)}` };
   const next = text.slice(0, first) + replacement + text.slice(first + target.length);
-  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs));
-  if (doc.isDirty || doc.getText() !== text) return { ok: false, output: "Editor or file changed since read; save and re-read before editing." };
   // Only the target is replaced, so edits made since Kairo's last read are kept — but say so.
   const seen = seenMap().get(abs);
   const changedSinceRead = seen !== undefined && seen !== sha(text);
   return observedWrite(abs, "edit_file", Buffer.from(text, "utf8"), async () => {
-    const edit = new vscode.WorkspaceEdit();
-    // Full-document replace keeps applyEdit reliable across line endings.
-    const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
-    edit.replace(doc.uri, fullRange, next);
-    const applied = await vscode.workspace.applyEdit(edit);
-    if (!applied) return { ok: false, output: "applyEdit failed" };
-    await doc.save();
+    const failure = await saveEditorText(abs, text, next);
+    if (failure) { forgetSeen(abs); return failure; }
     return { ok: true, output: `Edited ${toWorkspaceRelative(abs)} (${target.length} → ${replacement.length} chars)${changedSinceRead ? ". Note: this file was changed (probably by the user) after you last read it; their changes were kept. Re-read it before further edits." : ""}` };
   });
 }
 
-async function write_file(args: any): Promise<ToolResult> {
+async function write_file(args: any, draftBaseline?: string | null): Promise<ToolResult> {
   if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: `write_file needs "path" and "content". Example: ${TOOL_EXAMPLES.write_file}` };
   if (typeof args.content !== "string") return { ok: false, output: `write_file needs "content" as a string with the complete file. Example: ${TOOL_EXAMPLES.write_file}` };
   const abs = resolveWorkspacePath(args.path);
@@ -512,23 +635,29 @@ async function write_file(args: any): Promise<ToolResult> {
   if (opened?.isDirty) return { ok: false, output: "File has unsaved editor changes. Save or revert them before writing." };
   // Overwriting an existing file replaces everything, so never do it blind: the model must have
   // seen the current version, or edits made since then (usually the user's) would be lost.
-  const existing = await fs.readFile(abs).catch(() => null);
-  if (existing) {
+  let existing: Buffer | null;
+  try { existing = await fs.readFile(abs); }
+  catch (e: any) { if (e?.code === "ENOENT") existing = null; else throw e; }
+  if (draftBaseline !== undefined && (existing ? sha(existing) : null) !== draftBaseline) return { ok: false, output: "The saved file changed while applying the draft. The draft was not applied; compare both versions and resolve the conflict." };
+  if (existing !== null) {
     const seen = seenMap().get(abs);
     if (seen === undefined) return { ok: false, output: `${toWorkspaceRelative(abs)} already exists. Read it first (read_file), then use edit_file for changes — write_file would replace the whole file.` };
     if (seen !== sha(existing)) return { ok: false, output: `${toWorkspaceRelative(abs)} changed after you last read it (probably edited by the user). Re-read it and keep their changes; prefer edit_file.` };
   }
   return observedWrite(abs, "write_file", existing, async () => {
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, content, "utf8");
-    // Refresh open editors if any
-    const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === abs);
-    if (doc) {
-      const edit = new vscode.WorkspaceEdit();
-      const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
-      edit.replace(doc.uri, fullRange, content);
-      await vscode.workspace.applyEdit(edit);
-      await doc.save();
+    if (existing !== null) {
+      // Never write behind an open editor: it can produce VS Code's "content is newer" conflict.
+      const failure = await saveEditorText(abs, existing.toString("utf8"), content);
+      if (failure) { forgetSeen(abs); return failure; }
+    } else {
+      // A new file must not overwrite something created while this request was in progress.
+      if (vscode.workspace.textDocuments.some(d => d.uri.fsPath === abs)) return { ok: false, output: "This new path is already open in the editor. Resolve and save it there before retrying." };
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      try { await fs.writeFile(abs, content, { encoding: "utf8", flag: "wx" }); }
+      catch (e: any) {
+        if (e?.code === "EEXIST") return { ok: false, output: "File appeared during creation; it was not overwritten. Re-read it before editing." };
+        throw e;
+      }
     }
     return { ok: true, output: `Wrote ${toWorkspaceRelative(abs)} (${content.length} chars)` };
   });
@@ -853,10 +982,30 @@ export async function executeTool(
         return await read_file(args);
       case "find_edit_match":
         return await find_edit_match(args);
+      case "draft_file_chunk":
+        return await draft_file_chunk(args);
+      case "apply_file_draft":
+        return await apply_file_draft(args);
+      case "save_editor_file": {
+        if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: "save_editor_file needs a file path." };
+        const abs = resolveWorkspacePath(args.path);
+        const result = await saveDirtyEditor(abs, seenMap().get(abs), sha);
+        if (result.saved) codeIntel?.touched(abs);
+        return { ok: result.ok, output: result.output };
+      }
       case "edit_file":
-        return await edit_file(args);
-      case "write_file":
-        return await write_file(args);
+      case "write_file": {
+        if (typeof args.path !== "string" || !args.path.trim()) return name === "edit_file" ? await edit_file(args) : await write_file(args);
+        const abs = resolveWorkspacePath(args.path);
+        if (name === "write_file" && vscode.workspace.textDocuments.some(d => d.uri.fsPath === abs && d.isDirty)) {
+          return { ok: false, output: "A full-file overwrite is blocked while this file has unsaved editor changes. Read the editor and saved versions, then use a targeted edit if appropriate or ask the user to resolve and save manually; do not discard either version." };
+        }
+        const saved = await saveDirtyEditor(abs, seenMap().get(abs), sha);
+        if (!saved.ok) return { ok: false, output: saved.output };
+        if (saved.saved) codeIntel?.touched(abs);
+        const result = name === "edit_file" ? await edit_file(args) : await write_file(args);
+        return saved.saved ? { ...result, output: `${saved.output}\n${result.output}` } : result;
+      }
       case "list_files":
         return await list_files(args);
       case "git_info":

@@ -120,9 +120,15 @@ export function gitBashEnv(base: NodeJS.ProcessEnv, kind: string, command: strin
   return env;
 }
 
+/** A standalone pnpm build uses the native Windows launcher, not Git Bash's pnpm shell shim. */
+export function windowsPnpmBuild(command: string): boolean {
+  return /^[ \t]*pnpm[ \t]+run[ \t]+build[ \t]*$/i.test(command);
+}
+
 /** The program that runs run_command, and its arguments. */
 export function shellFor(command: string, workspaceRoot: string): { file: string; args: string[]; kind: "gitbash" | "cmd" | "bash"; verbatim?: boolean } {
   if (process.platform !== "win32") return { file: "/bin/bash", args: ["-c", command], kind: "bash" };
+  if (windowsPnpmBuild(command)) return { file: "cmd.exe", args: ["/d", "/s", "/c", `"${command}"`], kind: "cmd", verbatim: true };
   const bash = windowsGitBash(workspaceRoot);
   if (bash) return { file: bash, args: ["-c", command], kind: "gitbash" };
   // cmd.exe does not understand the \" escaping Node adds around arguments: `findstr /V "a b"` arrived as
@@ -133,7 +139,7 @@ export function shellFor(command: string, workspaceRoot: string): { file: string
 /** How the prompt describes the run_command shell to the model. */
 export function shellDescription(workspaceRoot: string): string {
   const kind = shellFor("", workspaceRoot).kind;
-  if (kind === "gitbash") return "bash (Git Bash on Windows): Linux commands (rm, mv, head, pipes) work; use / in paths";
+  if (kind === "gitbash") return "bash (Git Bash on Windows): Linux commands (rm, mv, head, pipes) work; use / in paths. A standalone pnpm run build uses cmd.exe and the native Windows pnpm launcher.";
   if (kind === "cmd") return "cmd.exe (Windows, Git Bash not installed): head, tail, grep, rm and mv do not exist here; use del / move, and Kairo's search_files / list_files / read_file to look at files";
   return "/bin/bash";
 }

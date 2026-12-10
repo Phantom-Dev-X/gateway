@@ -83,7 +83,7 @@ function editPreview(name: string, args: string): string {
   let a: any = {};
   try { a = JSON.parse(args || "{}"); } catch { return ""; }
   const cap = (t: unknown) => { const s = String(t ?? ""); return s.length > 20000 ? `${s.slice(0, 20000)}\n… (${s.length - 20000} more characters)` : s; };
-  if (name === "write_file" && typeof a.content === "string") return `${a.path || ""}\n\nNew content:\n${cap(a.content)}`;
+  if ((name === "write_file" || name === "apply_file_draft") && typeof a.content === "string") return `${a.path || ""}\n\n${name === "apply_file_draft" ? "Assembled draft (preview):" : "New content:"}\n${cap(a.content)}`;
   if (name === "edit_file") {
     const where = a.start_line ? ` (lines ${a.start_line}${a.end_line ? `–${a.end_line}` : ""})` : "";
     const parts = [`${a.path || ""}${where}`];
@@ -136,7 +136,7 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
     return;
   }
   if (kind === "file" || kind === "planFile") {
-    const verb = name === "write_file" ? "create or overwrite" : name === "save_image" ? "save an image to" : "edit";
+    const verb = name === "write_file" || name === "apply_file_draft" ? "create or overwrite" : name === "save_editor_file" ? "save your unsaved changes in" : name === "save_image" ? "save an image to" : "edit";
     const desc = kind === "planFile"
       ? `This file is not in the approved plan. Kairo wants to ${verb} it too.`
       : `Kairo wants to ${verb} this file. Allowing it covers more edits to this file in this request.`;

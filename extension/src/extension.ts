@@ -1,11 +1,13 @@
 import * as vscode from "vscode";
 import { KairoViewProvider } from "./host/KairoViewProvider";
+import { watchEditorBuffers } from "./tools/editorBuffers";
 
 let provider: KairoViewProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
   provider = new KairoViewProvider(context.extensionUri, context.globalState, context.workspaceState, context.storageUri);
   context.subscriptions.push(
+    watchEditorBuffers(),
     vscode.window.registerWebviewViewProvider(KairoViewProvider.viewType, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand("kairo.open", () => vscode.commands.executeCommand(`${KairoViewProvider.viewType}.focus`)),
     vscode.commands.registerCommand("kairo.newChat", () => provider?.newChat()),

@@ -186,3 +186,31 @@ test('step notes panel: formatted lines and code with Copy', () => {
   assert.match(html, /<strong>Next:<\/strong> read <code><span class="fileref" data-file="schema.sql"[^>]*>schema.sql<\/span><\/code>/, 'file names stay tappable');
   assert.match(html, /data-copy>Copy<\/button><\/div><pre><code>select &lt;1&gt;<\/code>/);
 });
+
+test('unfinished or invalid reviews never become an OK verdict or display raw partial JSON', () => {
+  for (const raw of [
+    '{"verdict":"issues","summary":"SQL problem","issues":[{"problem":"unsafe","fix":"SELECT',
+    '{"verdict":"maybe","issues":[]}',
+    '{"verdict":"ok"}',
+    '{"verdict":"issues","issues":[]}',
+  ]) assert.equal(review.parseReview(raw).verdict, 'unclear');
+  assert.equal(review.reviewThinking('', '{"verdict":"issues","summary":"SQL problem","issues":[{"fix":"SELECT'), '');
+  assert.equal(review.reviewThinking('prior thoughts', '```json\n{"verdict":"issues","issues":['), 'prior thoughts');
+});
+
+test('after-turn context preserves intent and ordered changes while omitting read data and sensitive files', () => {
+  const turn = load('src/agent/turnReview.ts', 'turn-review-context');
+  const history = [
+    { role: 'assistant', content: 'First prepare migration, then verify it.', tool_calls: [{ function: { name: 'supabase_execute', arguments: JSON.stringify({ sql: 'alter table orders add column total int' }) } }] },
+    { role: 'tool', content: 'private row data MUST_NOT_FORWARD' },
+    { role: 'assistant', content: 'Now test the change.', tool_calls: [{ function: { name: 'run_command', arguments: '{"command":"pnpm run build"}' } }, { function: { name: 'read_file', arguments: '{"path":".env.local","content":"SECRET_CONTENT"}' } }] },
+  ];
+  const messages = turn.turnReviewMessages('update orders', history, 'prepare then verify', ['supabase_execute: done', 'run_command: done']);
+  const context = messages[1].content;
+  assert.match(context, /First prepare migration/); assert.match(context, /alter table orders/);
+  assert.match(context, /Now test/); assert.match(context, /pnpm run build/);
+  assert.ok(context.indexOf('alter table') < context.indexOf('pnpm run build'));
+  assert.doesNotMatch(context, /MUST_NOT_FORWARD|SECRET_CONTENT/);
+  assert.match(context, /independent workspace diffs are omitted/);
+  assert.match(messages[0].content, /AFTER/);
+});
