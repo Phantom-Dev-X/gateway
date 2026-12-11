@@ -1,5 +1,19 @@
 # Kairo — staged roadmap
 
+## 0.16.42 — clearer staged-plan finalization
+- Plan validation distinguishes an invalid group, an empty prompt, an overlength prompt, malformed JSON and invalid file lists. Exactly 10,000 prompt characters are accepted; no generated operations are silently trimmed or dropped.
+- On a model-generated validation failure, finalization asks for one corrected complete plan with the specific error. No stage or tool runs during this correction. If it still fails, is blocked, or stops, the original draft remains available. Direct Supabase stage execution is still unsupported; the existing Build-mode handoff remains.
+
+## 0.16.41 — evidence-aware second opinions
+- Manual and Plan-mode reviewers receive a small, bounded subset of Supabase function signatures read in the current request, when available, not function bodies, database rows, arbitrary query results or workspace file reads. Metadata can be stale or incomplete; a signature does not prove how a function is called. No extra read or database change is performed for the reviewer.
+- Review prompts distinguish evidence from assumptions, preserve user requirements and request source citations. Findings can include model-reported evidence; the UI labels it as unverified. A clean verdict remains limited-context advice, not proof.
+- Feedback to Kairo asks it to verify each finding as valid, invalid or unverified before revising either a plan or a proposed change. Existing approval behavior and after-turn Build reviews are preserved. These are model instructions, not a guarantee of correct classification.
+
+## 0.16.40 — evidence-based Plan mode and Supabase guidance
+- For requested fixes, Plan mode is prompted to call the draft-plan tool when it has enough evidence, instead of ending with a long explanation or an offer to write the plan later. An outgoing Plan-mode reminder reinforces this without forcing a plan, blocking ordinary answers, or preventing questions about missing evidence or decisions.
+- Connected Supabase read-only discovery guidance emphasizes exact table and function definitions, trigger conditions, update paths, RLS and authorization; avoid guessing causes or removing access controls. Database-only drafts can name verified objects without invented file paths.
+- Draft cards explain that direct Supabase tools are unavailable to staged executors and that database changes need normal Build mode and configured approvals. The finalizer is instructed not to silently omit database changes or substitute shell commands; a model-reported BLOCKED result is shown while preserving the draft. This is prompt guidance, not a guarantee that a model will comply.
+
 ## 0.16.39 — after-turn second opinion and Windows pnpm
 - Build turns get one independent advisory review after completion, in the background, using bounded context about the goal, assistant explanations, requested steps and recorded outcomes. It does not approve changes or prevent actions that already ran. Normal approvals and the manual pre-change review button stay; Plan-mode finalized-plan review is unchanged. Read outputs and sensitive-file contents are omitted; redaction is best-effort and context can be incomplete.
 - Review results are kept with their chat and turn; an interrupted or malformed response is not reported as a clean verdict. A concise full-context retry replaces the old attempt to infer a verdict from incomplete notes.

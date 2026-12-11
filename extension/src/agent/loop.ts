@@ -7,7 +7,7 @@ import { planModeCommandCheck, PlanCommandCheck, searchCommandRedirect } from ".
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
-import { parsePlan, parseReceipt, parseDraft } from "./plan";
+import { parsePlan, parseReceipt, parseDraft, PlanValidationError } from "./plan";
 import { gateTool, isCheckCommand, READ_TOOLS } from "./permissions";
 const execFileAsync = promisify(execFile);
 import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gateway/client";
@@ -27,7 +27,7 @@ import { LAZY_TOOLS, loadToolsDef } from "../tools/definitions";
 import { expandSupabaseFiles, isSupabaseName, loadedSupabaseDefs, loadSupabaseMap, loadSupabaseToolset, supabaseLoaderText, supabaseMapSection, SupabaseToolset } from "./supabaseTools";
 import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
-import { draftPlanSubject, parseReview, proposalSubject, reviewerModel, reviewMessages, reviewSubject, ReviewSubject, reviewThinking, stagePlanSubject } from "./review";
+import { draftPlanSubject, parseReview, proposalSubject, reviewerModel, reviewMessages, reviewSchemaEvidence, reviewSubject, ReviewSubject, reviewThinking, stagePlanSubject } from "./review";
 import { turnReviewMessages } from "./turnReview";
 import { isTrivialCheck, loadVerify, saveVerify, verifyHits, VERIFY_FILE, VerifyInfo } from "./verify";
 import { modelLabel } from "../shared/models";
@@ -48,6 +48,7 @@ function buildAttachmentBlock(a: Attachment): string {
 export const FINALIZE_PLAN_PROMPT = `Turn the agreed draft into a staged execution plan for the user's actual request. Return only valid JSON:
 {"title":"short title","stages":[{"title":"short stage name","summary":"one sentence the user reads","group":"HAIKU|SONNET|OPUS","files":["exact/workspace-relative-file.ts"],"prompt":"the exact operations, in the format below"}]}
 Fast executor models carry out the stages. They do NOT research, search, read around or make design decisions: they apply what you write, literally, with no earlier chat. You already did the research, so every stage prompt must be precise enough to apply without thinking.
+Direct Supabase tools are unavailable to staged executors. If the agreed task needs a direct Supabase change, do not silently omit it or substitute a shell command: reply only BLOCKED: Direct Supabase changes require a normal Build-mode request and the configured approvals. The user can keep the draft and switch to Build. Do not claim the task is complete.
 Write each stage prompt as numbered operations, one per change. Each says exactly where (quoted code) and exactly what:
 UPDATE <path>
 FIND: <exact current code, copied verbatim from the file as you read it: a few lines, unique in that file>
@@ -112,6 +113,8 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
 /** Tools a stage executor gets: apply edits, run the plan's checks, read its own files as a fallback. */
 export const STAGE_TOOLS = new Set(["edit_file", "write_file", "find_edit_match", "run_command", "read_file", "recall_memory", "save_image", "read_output", "get_problems", "find_references", "symbol_info", "package_exports"]);
 export const STAGE_REMINDER = "Apply the next operation now with a tool call: no long reasoning, the plan already did the thinking. When all operations are done, finish with the RECEIPT line (or BLOCKED: reason).";
+/** Prompt guidance only: never force a plan or prevent a legitimate answer or clarification. */
+export const PLAN_DRAFT_REMINDER = "Plan mode: for a requested fix, once you have enough verified evidence, call offer_plan_finalization for the complete draft in this turn; a long explanation or 'shall I write a plan?' is not the plan card. If a material decision or evidence is missing, ask or explain the blocker. Ordinary questions get an answer. Inspect connected Supabase with read-only tools as needed; database changes use normal Build mode and configured approvals, not staged Supabase tools.";
 
 /** Append a reminder to the last user/tool message of the outgoing request only (never stored). */
 export function withReminder(messages: ChatMessage[], note: string): ChatMessage[] {
@@ -401,7 +404,8 @@ export class AgentLoop {
       for (const tc of m.tool_calls || []) if (tc.function?.name === "ask_question") { try { questionOf.set(tc.id, String(JSON.parse(tc.function.arguments || "{}").question || "")); } catch { /* ignore */ } }
       if (m.role === "tool" && questionOf.has(m.tool_call_id)) answers.push(`Kairo asked: ${questionOf.get(m.tool_call_id)!.slice(0, 600)}\nUser answered: ${String(m.content).slice(0, 600)}`);
     }
-    return [...users.slice(-2).map((u) => u.slice(-3000)), ...answers.slice(-3)].join("\n\n");
+    const bounded = (s: string, n: number) => s.length <= n ? s : `${s.slice(0, Math.floor(n / 2))}\n[... omitted ...]\n${s.slice(-Math.floor(n / 2))}`;
+    return [...users.slice(-3).map((u) => bounded(u, 850)), ...answers.slice(-2).map((a) => bounded(a, 550))].join("\n\n");
   }
 
   /** Remember a pending change for its manual pre-change Second opinion button. */
@@ -481,7 +485,7 @@ export class AgentLoop {
     this.post({ type: "reviewResult", callId, status: "running", model: modelLabel(group), ...(asked ? { asked } : {}) });
     try {
       const signal = AbortSignal.timeout(180_000);
-      const messages = reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure, focus: info.focus });
+      const messages = reviewMessages(info.subject, { goal: this.reviewGoal(), notes: info.notes, earlierFailure: info.earlierFailure, focus: info.focus, schemaEvidence: reviewSchemaEvidence(this.history) });
       let r = await this.gateway.complete(group, messages, { signal, maxTokens: 12000, reasoning: true });
       let parsed = r.finishReason === "length" ? parseReview("") : parseReview(r.text);
       let thinking = reviewThinking(r.thinking || "", r.text);
@@ -1071,7 +1075,7 @@ export class AgentLoop {
       const approved = await this.waitApproval(callId, name, rawArgs, undefined, planFirst && !inPlan ? "planFile" : "file", rel, undefined, { countdown, secondOpinion });
       const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
       if (signal.aborted) return "The user stopped the agent before deciding on this file.";
-      if (!approved && feedback) return `Not applied: the user sent this edit of ${rel} back:\n${feedback}\nFix the edit accordingly and make it again (the user approves the corrected version).`;
+      if (!approved && feedback) return `Not applied: the user sent this edit of ${rel} back:\n${feedback}\nAssess the feedback against current evidence; address justified points and explain rejected or unverified ones. Propose the edit again for approval.`;
       if (!approved) return planFirst
         ? `The user did not allow editing ${rel} (it is not in the approved plan). Continue the plan without changing it; if the task cannot be finished without it, say why in your reply.`
         : `The user did not allow editing ${rel}. Continue without changing it; if the task cannot be finished without it, say why in your reply.`;
@@ -1173,6 +1177,7 @@ export class AgentLoop {
       }
 
       let streamRetries = 0;
+      let finalizationRepairAttempts = 0;
       let retryHint = "";
       /** Reply cut off at the output limit: the text so far, where the continuation exchange starts, and how often. */
       let cutText = ""; let cutStart = -1; let cutoffs = 0; let cutRetries = 0; let quietToolRetries = 0; let interruptions = 0;
@@ -1207,7 +1212,7 @@ export class AgentLoop {
         // copy, so nothing added below (retry hints) ends up in the stored conversation.
         let outgoing = [...compactOlderResults(opts?.stage && !opts.reviewOnly
           ? withReminder(messages, STAGE_REMINDER)
-          : withThinkReminder(messages, thinkState, planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "", mode === "build" && !opts?.reviewOnly))];
+          : withThinkReminder(messages, thinkState, mode === "plan" && !opts?.quiet && !opts?.reviewOnly && !offeredDraft ? PLAN_DRAFT_REMINDER : planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "", mode === "build" && !opts?.reviewOnly))];
         const toolsForTurn = toolsNow();
         // Close to filling the model's window (or the last reply ran out of room): move older steps
         // out of what is sent now, instead of waiting for the end of the request. read_output brings
@@ -1359,7 +1364,7 @@ export class AgentLoop {
           } else {
             if (cutStart >= 0) { messages.length = cutStart; cutText = ""; cutStart = -1; }
             error = this.capturingPlan
-              ? "The plan was too long for the models' room. Press Try again, or Keep discussing and ask for fewer or smaller stages."
+              ? "The plan was too long for the models' room. Press Try again, or Keep discussing and ask for smaller stages without omitting work."
               : opts?.stage ? "The model ran out of room in this stage; the stage is paused. Press Retry stage."
               : OUT_OF_ROOM_MESSAGE;
             failed = true; break;
@@ -1392,7 +1397,19 @@ export class AgentLoop {
                 const plan = parsePlan(finalContent);
                 this.finalizedPlan = JSON.stringify(plan, null, 2);
                 this.postPlanReady(plan, false, true);
-              } catch (e: any) { error = String(e.message || e); failed = true; }
+              } catch (e: any) {
+                const blocked = stageBlocked(finalContent);
+                if (!blocked && e instanceof PlanValidationError && finalizationRepairAttempts < 1 && !signal.aborted) {
+                  finalizationRepairAttempts++;
+                  this.capturingPlan = true;
+                  const correction: ChatMessage = { role: "user", content: `The previous staged plan failed validation: ${e.message} Return the COMPLETE corrected JSON plan. Preserve all agreed requirements and operations; do not truncate, omit work, invent file paths or execute tools. If direct Supabase changes are required, follow the BLOCKED instruction instead.` };
+                  messages.push(correction);
+                  this.history.push(correction);
+                  this.post({ type: "notice", text: "The generated stages needed a format correction. Kairo is trying once more; your draft is unchanged.", caption: "Correcting plan" });
+                  continue;
+                }
+                error = blocked || String(e.message || e); failed = true;
+              }
             }
             else if (mode === "plan" && !opts?.quiet && !opts?.stage) {
               // The model wrote a staged plan as JSON in a normal reply: show the stage plan card instead.
@@ -1937,7 +1954,7 @@ export class AgentLoop {
         const approved = await this.waitApproval(callId, name, rawArgs, undefined, "supabase", undefined, { title: String(plan.title || name), detail, risks, project: choice.project.name, undoable: plan.undoable === true, ...(retry ? { retry } : {}) }, { countdown: !mustAsk });
         const feedback = this.approvalFeedback; this.approvalFeedback = undefined;
         if (signal.aborted) return { ok: false, rejected: true, output: "The user stopped the agent before deciding on this Supabase change. Nothing was changed." };
-        if (!approved && feedback) return { ok: false, rejected: true, output: `Not run, nothing was changed. The user sent this change back:\n${feedback}\nFix the change accordingly and call ${name} again with the corrected version (the user approves it again).` };
+        if (!approved && feedback) return { ok: false, rejected: true, output: `Not run, nothing was changed. The user sent this change back:\n${feedback}\nAssess the feedback against current evidence; address justified points and explain rejected or unverified ones. Call ${name} again only when ready to propose it for approval.` };
         if (!approved) return { ok: false, rejected: true, output: "The user did not allow this Supabase change. Nothing was changed. Ask what they would like instead, or continue without it." };
       }
     }

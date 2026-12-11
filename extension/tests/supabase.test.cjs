@@ -634,3 +634,51 @@ test('stopped or Plan-mode requests do not start a Build after-turn review', asy
   assert.ok(!stopped.events.some((e) => e.type === 'turnReview'));
   assert.equal(count, 0);
 });
+
+test('Plan mode can inspect Supabase and show a database-only draft without executing a change', async () => {
+  const draft = {
+    title: 'Fix order status trigger',
+    overview: 'Inspect the update path and fix the verified trigger safely.',
+    findings: ['public.protect_order_status references an unresolved relation.'],
+    risks: ['Confirm who may change order_status and whether the save changes it.'],
+    steps: [{ title: 'Verify and repair the trigger', detail: 'Inspect public.orders and public.protect_order_status; preserve the intended authorization. Use normal Build mode and configured approval for any database migration.' }],
+  };
+  const { agent, events, bodies, sbCalls } = makeLoop([
+    [['load_tools', { names: ['supabase:database'] }]],
+    [['supabase_describe', { name: 'public.orders' }]],
+    [['offer_plan_finalization', draft]],
+  ], { mode: 'plan' });
+  await agent.send('Please fix the order error', [], 'SONNET', { turnId: 'plan-db' });
+  assert.ok(sbCalls.some((c) => c.path === '/call' && c.body.tool === 'supabase_describe'));
+  assert.ok(!sbCalls.some((c) => c.path === '/call' && /execute|migration/.test(c.body.tool)));
+  assert.equal(events.find((e) => e.type === 'draftPlan').draft.title, draft.title);
+  const firstText = bodies[0].messages.map((m) => m.content || '').join('\n');
+  assert.match(firstText, /once you have enough verified evidence, call offer_plan_finalization/);
+  assert.match(firstText, /database changes use normal Build mode/);
+  const description = bodies[0].tools.find((t) => t.function.name === 'offer_plan_finalization').function.description;
+  assert.match(description, /Database-only plans may name verified database objects/);
+  const last = bodies.at(-1).messages.at(-1).content;
+  assert.doesNotMatch(last, /once you have enough verified evidence, call offer_plan_finalization/, 'do not ask for the card again after it was offered');
+});
+
+test('manual draft review carries actual function signatures without private results or new database calls', async () => {
+  const received = [];
+  const draft = { title:'Fix anonymous orders', overview:'Keep seller ownership', findings:['Inspect customer trigger'], risks:[], steps:[{title:'Update trigger',detail:'Handle blank phone'}] };
+  const { agent, events, sbCalls } = makeLoop([
+    [['load_tools', {names:['supabase:database']}]],
+    [['supabase_describe',{name:'public.recalculate_seller_customer'}]],
+    [['supabase_query',{sql:'select customer_phone from public.orders'}]],
+    [['offer_plan_finalization',draft]],
+  ], { mode:'plan', call: async body => ({output: body.tool === 'supabase_describe' ? JSON.stringify([{name:'public.recalculate_seller_customer',args:'p_seller_id uuid, p_phone_number text',returns:'void',definition:'PRIVATE FUNCTION BODY'}]) : 'PRIVATE CUSTOMER RECORD'}),
+    complete: async (_group,messages) => {received.push(messages);return {text:JSON.stringify({verdict:'issues',summary:'Verify the caller',issues:[{severity:'medium',problem:'Caller needs inspection',fix:'Inspect trigger',evidence:'Signature metadata only'}]})};} });
+  await agent.send('Keep anonymous orders and seller ID', [], 'SONNET', {turnId:'review-evidence'});
+  const card = events.find(e => e.type === 'draftPlan'); assert.ok(card);
+  const before = sbCalls.filter(c=>c.path==='/call').length;
+  await agent.review(card.reviewId);
+  assert.equal(sbCalls.filter(c=>c.path==='/call').length,before,'review does not make more database calls');
+  assert.match(received[0][1].content,/p_seller_id uuid, p_phone_number text/);
+  assert.doesNotMatch(received[0][1].content,/PRIVATE FUNCTION BODY|PRIVATE CUSTOMER RECORD/);
+  assert.match(received[0][0].content,/omission is not proof/);
+  const result = events.find(e=>e.type==='reviewResult' && e.status==='done');
+  assert.equal(result.issues[0].evidence,'Signature metadata only');
+});

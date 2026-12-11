@@ -9,7 +9,7 @@ import type { ReviewIssue, ToWebview } from "../../shared/protocol";
  * "Second opinion" on a pending card (Supabase change, terminal command, file edit): a button that
  * asks another model to check it, and the verdict shown in the card before you decide. Kairo can
  * also start one itself. The reviewer's thinking sits behind "Show thinking". With issues found,
- * "Send fixes to Kairo" declines the change and gives Kairo only the findings, so it proposes a
+ * "Check findings with Kairo" declines the change and gives Kairo only the findings, so it proposes a
  * corrected version (which asks again).
  */
 interface ReviewSlot { card: HTMLElement; box: HTMLElement; btn: HTMLButtonElement; sendBack: (feedback: string) => void; issues: ReviewIssue[]; summary: string; kind: "change" | "plan"; actions: HTMLElement }
@@ -95,7 +95,7 @@ export function discardReviews() { slots.clear(); }
 const LABEL: Record<string, string> = { high: "Serious", medium: "Should fix", low: "Minor" };
 
 /** One plain line on what this box is. */
-const ABOUT = `<div class="review-about">What this is: before this goes ahead, a different AI reads it and looks for mistakes (bugs, wrong SQL, security holes, missed cases). It only advises: you still decide.</div>`;
+const ABOUT = `<div class="review-about">What this is: before this goes ahead, a different AI reads it and looks for mistakes (bugs, wrong SQL, security holes, missed cases). It uses limited context and can be wrong; citations are reviewer claims, not independently verified. You decide.</div>`;
 
 export function reviewResult(msg: Extract<ToWebview, { type: "reviewResult" }>) {
   const s = slots.get(msg.callId);
@@ -115,29 +115,29 @@ export function reviewResult(msg: Extract<ToWebview, { type: "reviewResult" }>) 
   s.issues = issues;
   s.summary = msg.summary || "";
   const verdict = msg.verdict || "unclear";
-  const head = verdict === "ok" ? "Second opinion: looks right" : verdict === "issues" ? `Second opinion: ${issues.length || "some"} problem${issues.length === 1 ? "" : "s"} found` : "Second opinion: no clear answer";
+  const head = verdict === "ok" ? "Second opinion: no issues found in limited context" : verdict === "issues" ? `Second opinion: ${issues.length || "some"} possible problem${issues.length === 1 ? "" : "s"} found` : "Second opinion: no clear answer";
   s.box.className = `review-box ${verdict}`;
   s.box.innerHTML = `<div class="review-head"><span>${esc(head)}</span>${msg.model ? `<span class="review-model">${esc(msg.model)}</span>` : ""}</div>`
     + (s.summary ? `<div class="review-summary">${renderInline(s.summary)}</div>` : "")
     + askedLine(msg.asked)
-    + (issues.length ? `<ol class="review-issues">${issues.map((i) => `<li class="sev-${esc(i.severity)}"><span class="review-sev">${esc(LABEL[i.severity] || i.severity)}</span> ${renderInline(i.problem)}${i.fix ? `<div class="review-fix"><b>Fix:</b> ${renderInline(i.fix)}</div>` : ""}</li>`).join("")}</ol>` : "")
+    + (issues.length ? `<ol class="review-issues">${issues.map((i) => `<li class="sev-${esc(i.severity)}"><span class="review-sev">${esc(LABEL[i.severity] || i.severity)}</span> ${renderInline(i.problem)}${i.evidence ? `<div class="review-fix"><b>Reviewer evidence:</b> ${renderInline(i.evidence)}</div>` : `<div class="review-fix">Evidence not supplied; verify before acting.</div>`}${i.fix ? `<div class="review-fix"><b>Suggested fix:</b> ${renderInline(i.fix)}</div>` : ""}</li>`).join("")}</ol>` : "")
     + ABOUT;
   if (msg.thinking) s.box.appendChild(thinkingBox(msg.thinking));
   const row = el("div", "review-actions");
   if (issues.length) {
     // The fixes go to Kairo: this version is not run, Kairo corrects it and shows you a new card.
-    const back = el("button", "btn small primary review-send", "Send fixes to Kairo") as HTMLButtonElement;
+    const back = el("button", "btn small primary review-send", "Check findings with Kairo") as HTMLButtonElement;
     back.type = "button";
     back.title = s.kind === "plan"
       ? "Kairo gets only the reviewer's findings (not its thinking), checks each against the code, revises the plan and shows it again"
-      : "Don't run this version: Kairo gets only the reviewer's findings (not its thinking), fixes the change and asks you again";
+      : "Don't run this version: Kairo gets only the reviewer's findings (not its thinking), checks each finding, then proposes the change again";
     back.addEventListener("click", () => {
       const cur = slots.get(msg.callId);
       if (!cur) return;
       cur.sendBack(reviewFeedback(cur.issues, cur.summary, cur.kind));
     });
     row.appendChild(back);
-    const hint = el("small", "review-hint", s.kind === "plan" ? "Kairo revises the plan with the points that are right and shows it again. Or decide yourself." : "Kairo fixes these and shows you the corrected version. Or decide below.");
+    const hint = el("small", "review-hint", s.kind === "plan" ? "Kairo revises the plan with the points that are right and shows it again. Or decide yourself." : "Kairo checks these findings and proposes the change again. Or decide below.");
     row.appendChild(hint);
   } else if (verdict === "unclear") {
     // No findings to send: offer to ask again instead.

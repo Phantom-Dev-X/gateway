@@ -606,3 +606,15 @@ test('compact reminders avoid repeated templates without changing native or non-
   assert.match(unchanged, /Goal \/ Known \/ Missing \/ Next/);
   assert.equal(messages[0].content, 'Inspect');
 });
+
+test('Plan mode makes a draft when a fix is understood, while preserving questions and read-only database safety', () => {
+  const plan = prompts.buildSystemPrompt('proj', 'plan', '', {});
+  assert.match(plan, /CALL offer_plan_finalization in this turn when you have sufficient evidence/);
+  assert.match(plan, /important decision or necessary evidence is missing/);
+  assert.match(plan, /For ordinary informational questions, just answer/);
+  assert.match(plan, /trigger firing does not mean every branch/);
+  assert.match(plan, /schema-qualified objects/);
+  assert.match(plan, /Plan mode never changes the database/);
+  assert.match(plan, /Supabase tools are not available to finalized stage executors/);
+  assert.doesNotMatch(prompts.buildSystemPrompt('proj', 'build', '', {}), /CALL offer_plan_finalization in this turn/);
+});

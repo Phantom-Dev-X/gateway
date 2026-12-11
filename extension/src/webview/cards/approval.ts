@@ -40,7 +40,7 @@ function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts
     const st = $(".approval-state", c) as HTMLElement;
     st.textContent = approved ? "APPROVED" : feedback ? "SENT BACK" : "DENIED";
     st.style.color = approved ? "var(--green)" : feedback ? "var(--amber)" : "var(--red)";
-    actions.innerHTML = `<span class="answer-sent"${approved ? "" : feedback ? ' style="color:var(--amber)"' : ' style="color:#f3b3ba"'}>${approved ? "Approved." : feedback ? "Not run. Kairo got the reviewer's findings and will propose a fixed version." : "Denied — Kairo will continue without it."}</span>`;
+    actions.innerHTML = `<span class="answer-sent"${approved ? "" : feedback ? ' style="color:var(--amber)"' : ' style="color:#f3b3ba"'}>${approved ? "Approved." : feedback ? "Not run. Kairo got the reviewer's findings and will check them before proposing again." : "Denied — Kairo will continue without it."}</span>`;
     if (approved) ran.set(callId, c);
     if (silent) return;
     send({ type: "approve", callId, approved, ...(scope ? { scope } : {}), ...(feedback ? { feedback } : {}) });

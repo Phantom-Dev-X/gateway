@@ -252,7 +252,7 @@ export interface SupabaseApproval {
 
 /** Second opinion from another model on a pending change. */
 export type ReviewVerdict = "ok" | "issues" | "unclear";
-export interface ReviewIssue { severity: "high" | "medium" | "low"; problem: string; fix: string }
+export interface ReviewIssue { severity: "high" | "medium" | "low"; problem: string; fix: string; evidence?: string }
 /** Advisory review of a completed Build turn, independent of approvals. */
 export interface TurnReviewView { turnId: string; status: "running" | "done" | "error"; model?: string; verdict?: ReviewVerdict; summary?: string; issues?: ReviewIssue[]; error?: string }
 

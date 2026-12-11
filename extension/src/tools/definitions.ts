@@ -298,16 +298,16 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   fn(
     "offer_plan_finalization",
-    "Plan mode only. After researching, present what you found and a concrete draft plan; the user sees an overview card and a draft plan card with a Finalize Plan button. Never use for ordinary questions or discussion. It does not execute anything.",
+    "Plan mode only. For a requested fix or change, call this once you have enough evidence for a concrete draft; explaining options in chat is not a substitute. The user sees an overview and draft plan card; this does not execute or approve anything. Database-only plans may name verified database objects rather than files. Direct Supabase changes require normal Build mode and configured approval; staged executors cannot use Supabase tools. For ordinary informational questions answer normally; if a material decision or evidence is missing, ask or explain the blocker instead of guessing.",
     {
       title: { type: "string", description: "Short plan title." },
       overview: { type: "string", description: "2-5 sentences: what you found in the workspace and the recommended approach." },
-      findings: { type: "array", items: { type: "string" }, description: "Key findings, each citing files (path:line where useful)." },
+      findings: { type: "array", items: { type: "string" }, description: "Key verified findings, citing files or exact database objects; distinguish unknowns from evidence." },
       risks: { type: "array", items: { type: "string" }, description: "Risks or open questions (may be empty)." },
       steps: {
         type: "array",
         description: "Ordered steps.",
-        items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string", description: "Exact files and changes." } }, required: ["title", "detail"] },
+        items: { type: "object", properties: { title: { type: "string" }, detail: { type: "string", description: "Affected files or verified database objects, action and verification; state unknowns." } }, required: ["title", "detail"] },
       },
     },
     ["title", "overview", "steps"]

@@ -12,7 +12,7 @@ export function showTurnReview(review: TurnReviewView) {
     if (footer) footer.insertAdjacentElement("afterend", card); else append(card);
   }
   const title = review.status === "running" ? "Reviewing completed turn…" : review.status === "error" ? "Second opinion unavailable" : review.verdict === "issues" ? "Second opinion: issues found" : review.verdict === "unclear" ? "Second opinion incomplete" : "Second opinion: no issues found in limited context";
-  const issues = (review.issues || []).map((i) => `<li><strong>${esc(i.severity)}:</strong> ${esc(i.problem)}${i.fix ? `<br>Suggested next step: ${esc(i.fix)}` : ""}</li>`).join("");
+  const issues = (review.issues || []).map((i) => `<li><strong>${esc(i.severity)}:</strong> ${esc(i.problem)}${i.evidence ? `<br>Reviewer evidence: ${esc(i.evidence)}` : "<br>Evidence not supplied; verify before acting."}${i.fix ? `<br>Suggested next step: ${esc(i.fix)}` : ""}</li>`).join("");
   card.innerHTML = `<div class="turn-review-title">${esc(title)}${review.model ? ` <span>· ${esc(review.model)}</span>` : ""}</div>` +
     (review.summary || review.error ? `<div>${esc(review.summary || review.error)}</div>` : "") +
     (issues ? `<ul>${issues}</ul>` : "") +

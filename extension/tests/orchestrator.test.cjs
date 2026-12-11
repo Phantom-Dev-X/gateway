@@ -544,3 +544,70 @@ test('Plan mode and staged execution cannot save unsaved editor buffers', async 
     } finally { vscode.workspace.textDocuments.length = 0; }
   }
 });
+
+test('finalizer reports a database stage limitation without discarding the draft or executing it', async () => {
+  const { agent, gateway, events } = setup('normal');
+  agent.finalizedPlan = null;
+  agent.hasDraftPlan = true;
+  agent.history = [{ role: 'user', content: 'Fix the database trigger' }];
+  gateway.chatStream = async (_body, delta) => {
+    const text = 'BLOCKED: Direct Supabase changes require a normal Build-mode request and the configured approvals.';
+    delta(text);
+    return { content: text, tool_calls: [], finish_reason: 'stop' };
+  };
+  await agent.finalizePlan('SONNET');
+  assert.match(events.find(e => e.type === 'finalizeFailed').error, /Direct Supabase changes require a normal Build-mode request/);
+  assert.equal(agent.hasDraft, true);
+  assert.ok(!events.some(e => e.type === 'planReady'));
+  assert.equal(gateway.calls.some(c => c.complete), false);
+});
+
+test('finalization repairs an invalid model group once without running a stage or losing the draft', async () => {
+  const { agent, gateway, events } = setup('normal');
+  agent.finalizedPlan = null; agent.hasDraftPlan = true;
+  agent.history = [{role:'user',content:'Keep all features'}];
+  const prompts = [];
+  gateway.chatStream = async (body, delta) => {
+    prompts.push(body.messages.map(m=>m.content || '').join('\n'));
+    const text = JSON.stringify({title:'Test',stages:[{group:prompts.length === 1 ? 'UNKNOWN' : 'SONNET',prompt:'Implement the agreed code',files:['good.js']}]});
+    delta(text); return {content:text,tool_calls:[],finish_reason:'stop'};
+  };
+  await agent.finalizePlan('SONNET');
+  assert.equal(prompts.length,2);
+  assert.match(prompts[1],/Stage 1 has a missing or invalid group/);
+  assert.match(prompts[1],/COMPLETE corrected JSON plan/);
+  assert.match(prompts[1],/do not truncate, omit work/);
+  assert.equal(events.find(e=>e.type==='planReady').plan.stages[0].group,'SONNET');
+  assert.equal(events.some(e=>e.type==='finalizeFailed'),false);
+  assert.equal(gateway.calls.some(c=>c.complete),false);
+  assert.equal(fs.existsSync(path.join(root,'good.js')),false);
+  assert.ok(!agent.history.some(m => (m.content||'').includes('failed validation')), 'hidden correction not retained in chat');
+});
+
+test('finalization preserves the draft and reports exact error if corrected plan is still too long', async () => {
+  const { agent, gateway, events } = setup('normal');
+  agent.finalizedPlan = null; agent.hasDraftPlan = true;
+  agent.history = [{role:'user',content:'Do not lose my plan'}];
+  let count = 0;
+  gateway.chatStream = async (_body, delta) => {
+    count++;
+    const text = JSON.stringify({title:'Test',stages:[{group:'OPUS',prompt:'x'.repeat(10001),files:['good.js']}]});
+    delta(text); return {content:text,tool_calls:[],finish_reason:'stop'};
+  };
+  await agent.finalizePlan('SONNET');
+  assert.equal(count,2);
+  assert.match(events.find(e=>e.type==='finalizeFailed').error,/10001 characters; the maximum is 10000/);
+  assert.equal(agent.hasDraft,true);
+  assert.equal(events.some(e=>e.type==='planReady'),false);
+  assert.equal(fs.existsSync(path.join(root,'good.js')),false);
+});
+
+test('plan stage validation distinguishes invalid groups, empty and oversized prompts without truncation', () => {
+  const code = esbuild.buildSync({entryPoints:[path.resolve('src/agent/plan.ts')],bundle:true,write:false,platform:'node',format:'cjs'}).outputFiles[0].text;
+  const m = new Module(path.resolve('tests/plan-validate-bundle.cjs'),module); m.filename=path.resolve('tests/plan-validate-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+  const plan = (group,prompt) => JSON.stringify({stages:[{group,prompt,files:['good.js']}]});
+  assert.throws(()=>m.exports.parsePlan(plan('', 'do')),/invalid group/);
+  assert.throws(()=>m.exports.parsePlan(plan('OPUS', '  ')),/empty prompt/);
+  assert.throws(()=>m.exports.parsePlan(plan('OPUS', 'x'.repeat(10001))),/10001 characters/);
+  assert.equal(m.exports.parsePlan(plan(' opus ', 'x'.repeat(10000))).stages[0].prompt.length,10000);
+});

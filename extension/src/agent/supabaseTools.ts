@@ -65,7 +65,7 @@ export async function loadSupabaseMap(gateway: GatewayClient, connectionId: stri
 export function supabaseMapSection(projectName: string, names: string): string {
   return `# Supabase database (project "${projectName}")
 ${names}
-Before you write SQL or app code that reads or writes the database, call supabase_map (every table with its real columns, keys and relations, functions, enums, buckets) or supabase_describe for one table, and use exactly those names: never guess a column name. If what you need is missing, say so and ask the user before adding a column or table.`;
+Before you write SQL or app code that reads or writes the database, call supabase_map (tables, columns, relations, functions, enums, buckets) or supabase_describe for a specific object; use verified schema-qualified names and never invent a column or table. For an error, inspect the relevant table, triggers, function bodies, policies and actual conditions, not just object names; distinguish a plausible cause from one proven by the observed request. Verify authorization and existing behavior before proposing changes. If information is missing, say so and ask before adding a column or table.`;
 }
 
 /** Supabase tools that are always offered (small, and needed before any database work). */
@@ -77,7 +77,7 @@ export function supabaseLoaderText(set: SupabaseToolset, readOnly: boolean): { e
   for (const g of set.groups) extra[g.key] = `Supabase ${g.about} (${g.tools.join(", ")})`;
   const note = `Supabase project "${set.project.name}" is connected for this workspace: load a supabase:<group> to use its tools (several groups in one call is fine). ` +
     (readOnly
-      ? "This mode is read-only: you can read the database, but changes run only in Build mode."
+      ? "This mode is read-only: load supabase:database and use supabase_describe or supabase_query to inspect relevant metadata; do not change data. Direct database changes need a normal Build-mode request; staged executors do not have Supabase tools."
       : "Every change shows the user its SQL or details and waits for approval unless they allowed changes for this project. Read before you change (supabase_map, supabase_describe).");
   return { extra, note };
 }

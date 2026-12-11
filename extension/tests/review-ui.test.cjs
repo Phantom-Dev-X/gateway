@@ -138,12 +138,12 @@ test('0.16.33: plan subjects and plan feedback for the reviewer', () => {
   assert.match(msgs[0].content, /SECOND OPINION on a plan/); assert.match(msgs[0].content, /changed export breaks the files that import it/);
   assert.match(msgs[1].content, /The plan \(plan\): Fix tags/);
   const fb = review.reviewFeedback([{ severity: 'high', problem: 'p', fix: 'f' }], '', 'plan');
-  assert.match(fb, /^A second reviewer checked this plan/); assert.match(fb, /which points you left out and why/); assert.doesNotMatch(fb, /Fix ALL/);
-  assert.match(review.reviewFeedback([{ severity: 'low', problem: 'p' }]), /Fix ALL/, 'changes keep their wording');
+  assert.match(fb, /^A second reviewer checked this plan/); assert.match(fb, /valid, invalid, or unverified/); assert.doesNotMatch(fb, /Fix ALL/);
+  assert.match(review.reviewFeedback([{ severity: 'low', problem: 'p' }]), /valid, invalid, or unverified/, 'change feedback is also checked');
 });
 test('feedback for Kairo lists every issue with its fix', () => {
   const t = review.reviewFeedback([{ severity: 'high', problem: 'A', fix: 'B' }, { severity: 'low', problem: 'C', fix: '' }]);
-  assert.match(t, /1\. \[high\] A Fix: B/); assert.match(t, /2\. \[low\] C$/m); assert.match(t, /Fix ALL of them/);
+  assert.match(t, /1\. \[high\] A Suggested fix: B/); assert.match(t, /2\. \[low\] C/); assert.match(t, /valid, invalid, or unverified/);
   assert.match(review.reviewFeedback([], 'unsure'), /unsure/);
 });
 
@@ -213,4 +213,38 @@ test('after-turn context preserves intent and ordered changes while omitting rea
   assert.doesNotMatch(context, /MUST_NOT_FORWARD|SECRET_CONTENT/);
   assert.match(context, /independent workspace diffs are omitted/);
   assert.match(messages[0].content, /AFTER/);
+});
+
+
+test('review schema evidence includes bounded signatures, never definitions or query results', () => {
+  const messages = [
+    {role:'assistant',tool_calls:[{id:'a',function:{name:'supabase_describe',arguments:'{"name":"recalculate_seller_customer"}'}},{id:'b',function:{name:'supabase_query',arguments:'{}'}},{id:'c',function:{name:'supabase_describe',arguments:'{"name":"orders"}'}}]},
+    {role:'tool',tool_call_id:'a',content:JSON.stringify([{name:'public.recalculate_seller_customer',args:'p_seller_id uuid, p_phone_number text',returns:'void',definition:'SECRET_BODY',callable_by:['private_role']}])},
+    {role:'tool',tool_call_id:'b',content:'PRIVATE_CUSTOMER_ROW'},
+    {role:'tool',tool_call_id:'c',content:JSON.stringify({name:'orders',rows:'PRIVATE_ROW'})},
+  ];
+  const evidence = review.reviewSchemaEvidence(messages);
+  assert.match(evidence, /recalculate_seller_customer\(p_seller_id uuid, p_phone_number text\)/);
+  assert.doesNotMatch(evidence, /SECRET_BODY|PRIVATE_CUSTOMER_ROW|PRIVATE_ROW|private_role/);
+  const msgs = review.reviewMessages(review.draftPlanSubject({title:'fix',steps:[]}), {goal:'anonymous orders',schemaEvidence:evidence});
+  assert.match(msgs[1].content, /p_seller_id uuid/);
+  assert.match(msgs[1].content, /not function bodies or proof of callers/);
+  assert.match(msgs[0].content, /omission is not proof/);
+  assert.match(msgs[0].content, /unverified/);
+  assert.match(msgs[0].content, /Preserve explicit user requirements/);
+});
+
+test('evidence metadata is optional, bounded, escaped on display and included in feedback', () => {
+  const r = review.parseReview(JSON.stringify({verdict:'issues',issues:[{severity:'high',problem:'p',fix:'f',evidence:'supabase_describe: signature'}]}));
+  assert.equal(r.issues[0].evidence, 'supabase_describe: signature');
+  assert.match(review.reviewFeedback(r.issues, '', 'plan'), /Reviewer-cited evidence: supabase_describe: signature/);
+  assert.match(review.reviewFeedback([{severity:'medium',problem:'unknown',fix:'check'}]), /did not cite evidence/);
+  assert.equal(review.reviewSchemaEvidence([{role:'tool',tool_call_id:'x',content:'sensitive'}]), '');
+});
+
+
+test('schema evidence never crosses into an earlier user request', () => {
+  const call = {role:'assistant', tool_calls:[{id:'old',function:{name:'supabase_describe',arguments:'{"name":"private_fn"}'}}]};
+  const result = {role:'tool',tool_call_id:'old',content:JSON.stringify([{name:'public.private_fn',args:'user_id uuid',returns:'void'}])};
+  assert.equal(review.reviewSchemaEvidence([{role:'user',content:'old'},call,result,{role:'user',content:'new project'}]), '');
 });
