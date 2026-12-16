@@ -1,0 +1,6 @@
+# Kairo: how to check a change in this project.
+# After Kairo changes code, every command below must pass before it may say the work is done.
+# One command per line; lines starting with # are ignored. Edit this file to change the check.
+# Found by the workspace map on 2026-12-15. Edit it if your project checks changes another way.
+
+npx tsc --noEmit

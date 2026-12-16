@@ -1,0 +1,147 @@
+import http from 'node:http'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+
+const MAX_BODY_BYTES = 16 * 1024
+const MAX_MESSAGE_LENGTH = 8000
+const MAX_REQUESTS = 20
+const RETENTION_MS = 5 * 60 * 1000
+
+export function bridgeConfigFromEnv(env = process.env) {
+    if (!env.KAIRO_BRIDGE_ENABLED || env.KAIRO_BRIDGE_ENABLED === 'false') return null
+    if (env.KAIRO_BRIDGE_ENABLED !== 'true') throw new Error('KAIRO_BRIDGE_ENABLED must be true or false')
+    const token = env.KAIRO_BRIDGE_TOKEN
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) {
+        throw new Error('KAIRO_BRIDGE_TOKEN must be a 43–128 character base64url token')
+    }
+    const rawPort = env.KAIRO_BRIDGE_PORT ?? '4318'
+    if (!/^[0-9]+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) {
+        throw new Error('KAIRO_BRIDGE_PORT must be a port from 1 to 65535')
+    }
+    return { token, port: Number(rawPort) }
+}
+
+function hash(value) {
+    return createHash('sha256').update(value).digest()
+}
+
+function writeJson(res, status, data) {
+    if (res.destroyed || res.writableEnded) return
+    res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+    })
+    res.end(JSON.stringify(data))
+}
+
+// This is only an in-memory inbox. There is deliberately no WhatsApp/Meta AI
+// transport: accepting a message must not pretend that Meta AI received it.
+export function createKairoBridge({ token, getSessionStatus = () => 'unknown', now = Date.now }) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) {
+        throw new Error('Invalid bridge token')
+    }
+    const tokenHash = hash(token)
+    const requests = new Map()
+    function prune() {
+        const cutoff = now() - RETENTION_MS
+        for (const [id, item] of requests) {
+            if (item.createdAt <= cutoff) requests.delete(id)
+        }
+    }
+    const timer = setInterval(prune, 30_000)
+    timer.unref()
+    const server = http.createServer((req, res) => {
+        // Browser origins are not needed by Kairo's local backend. Do not add CORS.
+        if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] !== undefined) {
+            writeJson(res, 403, { error: 'Browser requests are not allowed' })
+            req.resume()
+            return
+        }
+        const match = /^Bearer ([A-Za-z0-9_-]{43,128})$/.exec(req.headers.authorization ?? '')
+        if (!match || !timingSafeEqual(tokenHash, hash(match[1]))) {
+            writeJson(res, 401, { error: 'Unauthorized' })
+            req.resume()
+            return
+        }
+        prune()
+        const path = req.url
+        if (req.method === 'GET' && path === '/v1/status') {
+            let sessionStatus = 'unknown'
+            try { sessionStatus = getSessionStatus() } catch { /* do not expose internal errors */ }
+            writeJson(res, 200, { sessionStatus, metaAiTransport: 'unavailable', pendingRequests: requests.size })
+            return
+        }
+        const requestMatch = /^\/v1\/requests\/([0-9a-f-]{36})$/.exec(path ?? '')
+        if (requestMatch && (req.method === 'GET' || req.method === 'DELETE')) {
+            const item = requests.get(requestMatch[1])
+            if (!item) return writeJson(res, 404, { error: 'Request not found or expired' })
+            if (req.method === 'DELETE') {
+                requests.delete(requestMatch[1])
+                return writeJson(res, 200, { id: requestMatch[1], status: 'cancelled' })
+            }
+            return writeJson(res, 200, { id: requestMatch[1], status: 'waiting_for_transport', createdAt: new Date(item.createdAt).toISOString() })
+        }
+        if (req.method !== 'POST' || path !== '/v1/requests') {
+            req.resume()
+            return writeJson(res, 404, { error: 'Not found' })
+        }
+        if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) {
+            req.resume()
+            return writeJson(res, 415, { error: 'Content-Type must be application/json' })
+        }
+        if (Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES) {
+            req.resume()
+            return writeJson(res, 413, { error: 'Request too large' })
+        }
+        let size = 0
+        const chunks = []
+        let rejected = false
+        req.on('data', chunk => {
+            size += chunk.length
+            if (size > MAX_BODY_BYTES) {
+                rejected = true
+                chunks.length = 0
+                writeJson(res, 413, { error: 'Request too large' })
+                req.resume()
+            } else if (!rejected) chunks.push(chunk)
+        })
+        req.on('end', () => {
+            if (rejected || res.destroyed) return
+            let body
+            try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch {
+                return writeJson(res, 400, { error: 'Invalid JSON' })
+            }
+            if (!body || typeof body !== 'object' || Array.isArray(body) ||
+                Object.keys(body).length !== 1 || typeof body.message !== 'string' ||
+                !body.message.trim() || body.message.length > MAX_MESSAGE_LENGTH) {
+                return writeJson(res, 400, { error: 'Expected a nonempty message of at most 8000 characters' })
+            }
+            prune()
+            if (requests.size >= MAX_REQUESTS) return writeJson(res, 503, { error: 'Inbox is full' })
+            const id = randomUUID()
+            const createdAt = now()
+            requests.set(id, { message: body.message, createdAt })
+            writeJson(res, 202, { id, status: 'waiting_for_transport', expiresAt: new Date(createdAt + RETENTION_MS).toISOString() })
+        })
+        req.on('error', () => { /* connection closed; never log request contents */ })
+    })
+    server.maxConnections = 32
+    server.timeout = 15_000
+    server.headersTimeout = 10_000
+    server.requestTimeout = 15_000
+    server.on('close', () => { clearInterval(timer); requests.clear() })
+    return server
+}
+
+export function startKairoBridge(config, getSessionStatus) {
+    const server = createKairoBridge({ token: config.token, getSessionStatus })
+    return new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(config.port, '127.0.0.1', () => {
+            server.removeListener('error', reject)
+            // Avoid unhandled server errors after startup; no request data is logged.
+            server.on('error', () => console.error('Kairo bridge server error.'))
+            resolve(server)
+        })
+    })
+}
