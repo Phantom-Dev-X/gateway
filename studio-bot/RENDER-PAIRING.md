@@ -13,9 +13,9 @@ This website only pairs your WhatsApp account. It does not have a page for sendi
 
 Create a **Web Service** from the Gateway GitHub repository. Set the Render **Root Directory** to `studio-bot` so Render builds this bot without replacing or changing the existing Kairo Gateway service.
 
-- Runtime: Node.js **22.18 or later** (the bot imports TypeScript directly; Node 20 is not sufficient).
+- Runtime: Node.js **22.24.0**, pinned in `.node-version` (Node 20 cannot run the bot’s TypeScript imports directly).
 - Build command: `corepack pnpm install --frozen-lockfile`
-- Start command: `npm start`
+- Start command: `node web.js`
 - Environment variable: `DATABASE_URL` = connection URL for your new PostgreSQL database.
 - Render supplies `PORT` automatically. Run **one instance** only; multiple instances can conflict over the same WhatsApp session.
 
