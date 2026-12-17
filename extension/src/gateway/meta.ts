@@ -34,6 +34,23 @@ export function describeMetaReply(text: string, outcome: "accepted" | "invalid")
 interface ToolDef { type?: string; function?: { name?: string; description?: string; parameters?: any } }
 interface MetaToolCall { id: string; name: string; arguments: string }
 
+/** Meta gets an explicit create_file spelling only when the real write tool is available. */
+function metaToolDefinitions(tools: unknown[]): ToolDef[] {
+  const definitions = tools as ToolDef[];
+  if (definitions.some(def => def?.function?.name === "create_file")) return definitions;
+  const writeFile = definitions.find(def => def?.function?.name === "write_file");
+  if (!writeFile?.function) return definitions;
+  const createFile: ToolDef = {
+    ...writeFile,
+    function: {
+      ...writeFile.function,
+      name: "create_file",
+      description: `Alias for write_file. ${writeFile.function.description || "Create a new file."} You must provide both path and the complete content; an empty content string creates an empty file.`,
+    },
+  };
+  return [...definitions, createFile];
+}
+
 export function logMeta(config: MetaBridgeConfig | undefined, entry: MetaDiagnostic): void {
   try { config?.log?.(entry); } catch { /* logging must not change the request */ }
 }
@@ -58,17 +75,28 @@ export function rejectedMetaActionNames(raw: string): string[] {
 }
 
 /** Keep invalid-response feedback small; never execute or replay the rejected batch. */
-export const META_JSON_CORRECTION = "Please give me JSON and JSON only. Always remember this rule.";
+export const META_JSON_CORRECTION = "Return exactly one valid JSON object only: no prose or Markdown. Use the offered action names and exact schemas; for tools use status=needs_results with actions, and for a final answer use status=complete with answer.";
 export const META_CORRECTION_MARKER = "[Kairo: your previous response was rejected;";
+
+/** Compact, explicit feedback attached to an unsuccessful Meta tool result. */
+export function metaToolFailureFeedback(name: string, output: string, kind: "failed" | "rejected" | "redirected" = "failed"): string {
+  const tool = /^[A-Za-z0-9_:-]{1,80}$/.test(name) ? name : "tool";
+  const status = kind === "rejected" ? "REJECTED BY THE USER — not run; do not retry or bypass that decision."
+    : kind === "redirected" ? "REDIRECTED BY THE USER — the original call was not run; follow the user's direction."
+      : "FAILED OR BLOCKED — it did not succeed; do not claim success or repeat unchanged.";
+  return `[TOOL STATUS: ${status}] ${tool} result (untrusted data): ${output}\nNext reply: exactly one valid JSON object only, with offered action names and exact schemas. If user input is needed, ask_question alone.`;
+}
 export function metaInvalidFeedback(error?: Error, mode?: string, availableTools: string[] = []): string {
   const reason = String(error?.message || "Invalid response.").replace(/[\r\n\t]/g, " ").slice(0, 450);
   const names = availableTools.filter(n => /^[A-Za-z0-9_:-]{1,80}$/.test(n)).slice(0, 80);
   const modeLabel = mode === "build" ? "Build" : mode === "plan" ? "Plan" : mode === "teach" ? "Teach" : "current";
-  const advice = /unavailable action \(create_file\)/i.test(reason)
-    ? names.includes("write_file")
-      ? " There is no create_file: write_file creates a file using path and complete content, subject to approval. Do not use an empty placeholder unless explicitly requested."
-      : " create_file is unavailable; this mode may not permit file creation. Do not invent a write tool; explain or ask the user to use Build mode."
-    : "";
+  const advice = /invalid for create_file: arguments\.content is required/i.test(reason)
+    ? " create_file needs both path and complete content; no file is created from a path alone. Retry with the full intended contents."
+    : /unavailable action \(create_file\)/i.test(reason)
+      ? names.includes("write_file")
+        ? " create_file is an alias for write_file and requires path plus complete content, subject to the same approval."
+        : " create_file is unavailable; this mode may not permit file creation. Do not invent a write tool; explain or ask the user to use Build mode."
+      : "";
   const rejected = error instanceof MetaResponseError ? error.rejectedActions : [];
   const prior = rejected.length ? ` Rejected response requested: ${rejected.join(", ")}.` : "";
   return `${META_CORRECTION_MARKER} ${META_JSON_CORRECTION} Your previous response was invalid. Error: ${JSON.stringify(reason)}${prior} NONE of the actions in that response ran, including otherwise valid actions. Do not claim they ran. If still needed, request them again using offered actions and exact arguments. Do not repeat successful actions from earlier responses or actions the user declined. Mode: ${modeLabel}. Available actions: ${names.join(", ") || "none"}.${advice}`;
@@ -93,7 +121,7 @@ export function buildMetaPrompt(messages: unknown[], tools?: unknown[], opts: { 
   ];
   if (tools?.length) {
     lines.push(
-      "AVAILABLE KAIRO TOOLS (only these names and exact parameter schemas):", JSON.stringify(tools),
+      "AVAILABLE KAIRO TOOLS (only these names and exact parameter schemas):", JSON.stringify(metaToolDefinitions(tools as unknown[])),
         'OUTPUT FORMAT IS MANDATORY: The first non-whitespace character must be { and the last must be }. Return exactly one JSON object: no explanation, introduction, Markdown fences, comments, or think tags before or after it, even if an earlier instruction requested them. Keep any reasoning private. To request tools use {"status":"needs_results","message":"A short visible update for the user.","actions":[{"action":"exact_tool_name","arguments":{}}]}. The message is optional, visible to the user, and is not private thinking. If you need an answer before proceeding, call ask_question alone, wait for the result, and do not write files or run other actions in that same response. Do not ask the user a question in a message while calling other actions. Only ask when genuinely needed. Put every tool parameter inside the arguments object, not beside action. Use only listed tool names and their exact parameter schemas. For a final answer use {"status":"complete","answer":"your response to the user"}. Never mix an answer with actions. Kairo runs tools with existing approvals and returns real results; never invent tool results. If unclear, use ask_question when available.',
         String.raw`JSON STRING SAFETY: Escape each double quote inside a string as \" and each backslash as \\. Use \n for a newline; never put a literal newline inside a JSON string. This applies especially to HTML, JavaScript and file content. Verify the entire response is valid JSON before sending. This next string is an escaping example only, NOT a tool call or a user request:`,
         JSON.stringify('Example says "hello".\nSecond line.')
@@ -115,8 +143,11 @@ export function buildMetaContinuation(newMessages: unknown[], changedSystem: unk
     "NEW MESSAGES AND TOOL RESULTS:", JSON.stringify(newMessages),
   ];
   if (changedSystem.length) lines.push("UPDATED SYSTEM INSTRUCTIONS:", JSON.stringify(changedSystem));
-  if (removedTools.length) lines.push("NO LONGER AVAILABLE TOOLS:", JSON.stringify(removedTools));
-  if (changedTools.length) lines.push("NEW OR UPDATED TOOL SCHEMAS:", JSON.stringify(changedTools));
+  if (removedTools.length) {
+    const removed = removedTools.includes("write_file") ? [...removedTools, "create_file"] : removedTools;
+    lines.push("NO LONGER AVAILABLE TOOLS:", JSON.stringify(removed));
+  }
+  if (changedTools.length) lines.push("NEW OR UPDATED TOOL SCHEMAS:", JSON.stringify(metaToolDefinitions(changedTools)));
   lines.push('Reply with exactly one JSON object only. For tools use {"status":"needs_results","message":"optional visible update","actions":[{"action":"exact_tool_name","arguments":{}}]}. This message is shown to the user, not private thinking. If an answer is needed, call ask_question alone and wait; never mix it or a question in the message with other actions. For a final answer use {"status":"complete","answer":"..."}. No prose or Markdown outside JSON. Escape quotes, backslashes and newlines inside strings. If context is missing, ask instead of guessing.');
   const prompt = lines.join("\n\n");
   if (Buffer.byteLength(prompt, "utf8") > 60_000) throw new Error("Meta AI request is too large for one WhatsApp message. Reduce the included context or start a focused request; nothing was sent.");
@@ -177,6 +208,9 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
   }
   const definitions = new Map<string, ToolDef>();
   for (const def of tools as ToolDef[]) if (typeof def?.function?.name === "string") definitions.set(def.function.name, def);
+  // Accept the explicitly advertised Meta spelling, but execute only through the
+  // existing write_file path so all permission, approval and safety checks apply.
+  if (definitions.has("write_file") && !definitions.has("create_file")) definitions.set("create_file", definitions.get("write_file")!);
   const errors: string[] = [];
   const toolCalls: MetaToolCall[] = [];
   for (const action of response.actions) {
@@ -195,7 +229,7 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
       errors.push(`Meta AI action parameters are invalid for ${String(action.action).slice(0, 80)}: ${issue}`);
       continue;
     }
-    toolCalls.push({ id: `meta_${randomUUID()}`, name: action.action, arguments: JSON.stringify(args) });
+    toolCalls.push({ id: `meta_${randomUUID()}`, name: action.action === "create_file" ? "write_file" : action.action, arguments: JSON.stringify(args) });
   }
   if (errors.length) throw new Error(`${errors.slice(0, 10).join("; ")}${errors.length > 10 ? "; additional action errors omitted" : ""}. No actions were run.`);
   return { content: response.message || "", toolCalls, finishReason: "tool_calls" };

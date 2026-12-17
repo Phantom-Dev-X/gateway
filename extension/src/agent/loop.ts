@@ -11,7 +11,7 @@ import { parsePlan, parseReceipt, parseDraft, PlanValidationError } from "./plan
 import { gateTool, isCheckCommand, READ_TOOLS } from "./permissions";
 const execFileAsync = promisify(execFile);
 import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gateway/client";
-import { MetaResponseError, metaInvalidFeedback } from "../gateway/meta";
+import { MetaResponseError, metaInvalidFeedback, metaToolFailureFeedback } from "../gateway/meta";
 export { GatewayChatError, IncompleteStreamError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
@@ -1291,7 +1291,9 @@ export class AgentLoop {
             // that case, never an ambiguous send, timeout, disconnect or cancellation.
             if (e instanceof MetaResponseError && !signal.aborted && metaFormatRetries < 1) {
               metaFormatRetries++;
-              retryHint = metaInvalidFeedback(e, mode, toolsForTurn.map(t => t.function.name));
+              const availableMetaTools = toolsForTurn.map(t => t.function.name);
+              if (availableMetaTools.includes("write_file")) availableMetaTools.push("create_file");
+              retryHint = metaInvalidFeedback(e, mode, availableMetaTools);
               if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: `Meta returned a response Kairo cannot use (the JSON, action, or arguments may be wrong). No actions from that response were run; asking Meta once to correct it.${touched.length ? " Earlier edits in this request already succeeded; check the work log before retrying." : ""} Your WhatsApp chat is not cleared.` });
               continue;
             }
@@ -1576,7 +1578,8 @@ export class AgentLoop {
           if (signal.aborted) break;
           if (tc.duplicate) {
             const toolOutput = `Duplicate tool call ID ${tc.originalId} was already handled in this turn. It was not run again.`;
-            const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: toolOutput };
+            const modelToolOutput = model === "META" ? metaToolFailureFeedback(tc.name, toolOutput) : toolOutput;
+            const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: modelToolOutput };
             messages.push(toolMsg);
             this.history.push(toolMsg);
             if (!OWN_CARD_TOOLS.has(tc.name)) this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
@@ -1587,7 +1590,8 @@ export class AgentLoop {
           if (metaReadSeen && metaReadSeen.same >= 2) {
             metaReadSeen.warned = true;
             const toolOutput = `Kairo did not run the same ${tc.name} again: it already returned the same result twice. Use the actual results above. Choose a different next step, ask the user, or finish; do not repeat the unchanged call. In Plan mode do not write files.`;
-            const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: toolOutput };
+            const modelToolOutput = model === "META" ? metaToolFailureFeedback(tc.name, toolOutput) : toolOutput;
+            const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: modelToolOutput };
             messages.push(toolMsg); this.history.push(toolMsg);
             this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
             this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
@@ -1842,10 +1846,13 @@ export class AgentLoop {
 
           const target = actionTarget(tc.arguments);
           runLog.actions.push(`${tc.name}${target ? ` ${target}` : ""}: ${toolOk ? "done" : `failed (${toolOutput.replace(/\s+/g, " ").slice(0, 160)})`}`);
+          const modelToolOutput = model === "META" && !toolOk
+            ? metaToolFailureFeedback(tc.name, toolOutput, userRejected ? "rejected" : userSteered ? "redirected" : "failed")
+            : toolOutput;
           const toolMsg: ChatMessage = {
             role: "tool",
             tool_call_id: tc.id,
-            content: toolOutput,
+            content: modelToolOutput,
           };
           messages.push(toolMsg);
           this.history.push(toolMsg);

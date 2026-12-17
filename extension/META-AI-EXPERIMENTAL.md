@@ -18,7 +18,9 @@ names, the current mode and available action names—not the whole prompt. It sa
 that none of the actions in that response ran, even otherwise-valid ones, and asks
 Meta to request still-needed actions again without repeating earlier successful
 or user-declined actions. Rejected arguments and file content are not echoed. If context is missing, Meta
-should ask rather than guess. Validate results
+should ask rather than guess. When a tool itself fails, Kairo returns a compact failed/rejected/redirected
+status with the tool's actual result and repeats the one-object JSON requirement; it tells Meta not to
+claim success or retry an unchanged call, and preserves a user's rejection. Validate results
 and use read-only live tests first. The bridge refuses messages over 60,000 bytes
 rather than silently truncating them.
 
@@ -43,17 +45,16 @@ a URL with a question mark can trigger this. This is not a complete language
 understanding guarantee: a question phrased without a question mark may not be
 detected. Continue reviewing proposed writes and approvals.
 
-Meta must use the offered action names; valid JSON alone is not enough. There is
-no `create_file` action in the Meta tool schema. There is an internal alias for
-other model paths, but strict Meta validation rejects an unoffered action before
-that alias is considered; it never silently creates a file. Build mode may offer
-`write_file` with both `path` and `content` subject to normal approvals. Plan and Teach are read-only, so neither
-can create the file. If Meta asks for `create_file`, the correction names the
-unavailable action and, if offered in Build mode, explains that `write_file`
-requires a path and complete content. In read-only modes it must not invent an
-edit tool. Kairo never silently converts the action or invents file content.
-Empty content is schema-valid and can create an empty file; review the approval
-and ensure it is actually intended. A correction may fail if Meta forgets context.
+Meta must use the offered action names; valid JSON alone is not enough. In Build
+mode, when `write_file` is available, Kairo also advertises `create_file` as an
+explicit alias with the same schema. It maps to the existing `write_file`
+implementation, so file permissions, approvals, path checks, unsaved-editor
+protection and diagnostics still apply. Both `path` and complete `content` are
+required; a path-only request is rejected, and the entire action batch is withheld
+(including otherwise-valid reads). Empty content is schema-valid and can create
+an empty file; review the approval and ensure it is actually intended. Plan and
+Teach are read-only, so neither tool name is offered there. Kairo never invents
+file content. A correction may fail if Meta forgets context.
 
 A single leading `<think>...</think>` block is ignored only when the entire
 remaining response is one valid JSON object; all tools and arguments are still

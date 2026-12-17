@@ -188,7 +188,7 @@ test('agent retries malformed response once without executing its proposed actio
     const gateway=new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
     agent=new m.exports.AgentLoop({gateway,post:e=>events.push(e),getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('Prepare the workspace.',[],'META',{turnId:'retry-test'});
-    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/JSON only/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
+    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/exactly one valid JSON object only/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
     assert.ok(events.some(e=>e.type==='notice'&&/chat is not cleared/.test(e.text)));assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.existsSync(path.join(root,'unsafe.txt')),false);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
@@ -223,20 +223,22 @@ test('an actual missing-file tool error is sent back to Meta as a tool result', 
     agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port}),post:e=>events.push(e),getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     await agent.send('Read missing.txt.',[],'META',{turnId:'missing-file'});
     assert.equal(prompts.length,2);assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='read_file'&&!e.ok));
-    assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);
+    assert.match(prompts[1],/TOOL STATUS: FAILED OR BLOCKED/);assert.match(prompts[1],/read_file result \(untrusted data\)/);assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);assert.match(prompts[1],/exactly one valid JSON object only/);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
-test('reported JSON: create_file is unavailable; write_file with empty content is schema-valid only when offered', () => {
+test('create_file is a Build-only Meta alias for write_file and requires complete content', () => {
   const {TOOL_DEFS,metaInvalidFeedback}=(()=>({...load('src/tools/definitions.ts','meta-example-defs'),...load('src/gateway/meta.ts','meta-example-feedback')}))();
   const first='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"path":"style.css"}},{"action":"read_file","arguments":{"path":"index.html"}}]}';
-  const second='{"status":"needs_results","actions":[{"action":"write_file","arguments":{"path":"style.css","content":""}}]}';
+  const complete='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"path":"style.css","content":"body { color: red; }"}}]}';
   let error;try{parseMetaActionResponse(first,TOOL_DEFS)}catch(e){error=e}
-  assert.match(error.message,/unavailable action \(create_file\)/);
-  const build=metaInvalidFeedback(error,'build',TOOL_DEFS.map(t=>t.function.name));
-  assert.match(build,/write_file creates a file/);assert.match(build,/complete content/);assert.match(build,/empty placeholder/);assert.match(build,/NONE of the actions in that response ran/);
-  assert.equal(parseMetaActionResponse(second,TOOL_DEFS).toolCalls[0].name,'write_file');
-  assert.throws(()=>parseMetaActionResponse(second,TOOL_DEFS.filter(t=>t.function.name!=='write_file')),/unavailable action \(write_file\)/);
+  assert.match(error.message,/invalid for create_file: arguments.content is required/);
+  const build=metaInvalidFeedback(error,'build',[...TOOL_DEFS.map(t=>t.function.name),'create_file']);
+  assert.match(build,/create_file needs both path and complete content/);assert.match(build,/NONE of the actions in that response ran/);
+  const parsed=parseMetaActionResponse(complete,TOOL_DEFS);
+  assert.equal(parsed.toolCalls[0].name,'write_file');assert.deepEqual(JSON.parse(parsed.toolCalls[0].arguments),{path:'style.css',content:'body { color: red; }'});
+  const readOnly=TOOL_DEFS.filter(t=>t.function.name!=='write_file');
+  assert.throws(()=>parseMetaActionResponse(complete,readOnly),/unavailable action \(create_file\)/);
   const missing='{"status":"needs_results","actions":[{"action":"write_file","arguments":{"path":"style.css"}}]}';
   assert.throws(()=>parseMetaActionResponse(missing,TOOL_DEFS),/parameters are invalid for write_file: arguments.content is required/);
 });
@@ -246,22 +248,23 @@ test('all invalid action reasons are reported and rejected action names contain 
   const {rejectedMetaActionNames,MetaResponseError,metaInvalidFeedback}=load('src/gateway/meta.ts','meta-multi-error-helpers');
   const response=JSON.stringify({status:'needs_results',actions:[{action:'create_file',arguments:{path:'PRIVATE_PATH'}},{action:'write_file',arguments:{path:'PRIVATE_PATH2'}},{action:'read_file',arguments:{path:'PRIVATE_SOURCE'}}]});
   let error;try{parseMetaActionResponse(response,TOOL_DEFS)}catch(e){error=e}
-  assert.match(error.message,/unavailable action \(create_file\)/);assert.match(error.message,/invalid for write_file: arguments.content is required/);
+  assert.match(error.message,/invalid for create_file: arguments.content is required/);assert.match(error.message,/invalid for write_file: arguments.content is required/);
   const names=rejectedMetaActionNames(response);assert.deepEqual(names,['create_file','write_file','read_file']);
   const feedback=metaInvalidFeedback(new MetaResponseError(error.message,names),'build',TOOL_DEFS.map(t=>t.function.name));
   assert.match(feedback,/Rejected response requested: create_file, write_file, read_file/);assert.match(feedback,/previous response was invalid/);assert.match(feedback,/otherwise valid actions/);assert.match(feedback,/Do not repeat successful actions from earlier responses/);assert.doesNotMatch(feedback,/PRIVATE_PATH|PRIVATE_SOURCE/);
   assert.deepEqual(rejectedMetaActionNames('bad json'),[]);
 });
 
-test('default Meta system and offered tool schemas do not advertise create_file', () => {
+test('Meta advertises create_file only when write_file is available', () => {
   const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?{}:old.call(this,r,p,i)};
-  let buildSystemPrompt;try{({buildSystemPrompt}=load('src/agent/prompts.ts','meta-no-create-prompt'))}finally{Module._load=old}
-  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-no-create-defs');
+  let buildSystemPrompt;try{({buildSystemPrompt}=load('src/agent/prompts.ts','meta-create-prompt'))}finally{Module._load=old}
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-create-defs');
   assert.equal(TOOL_DEFS.some(t=>t.function.name==='create_file'),false);
   assert.ok(TOOL_DEFS.some(t=>t.function.name==='write_file'));
   for(const mode of ['build','plan','teach']) {
-    const prompt=buildMetaPrompt([{role:'system',content:buildSystemPrompt('fixture',mode,undefined,{metaJson:true,verify:[]})},{role:'user',content:'Create a stylesheet.'}],TOOL_DEFS);
-    assert.doesNotMatch(prompt,/\bcreate_file\b/);
+    const modeTools=mode==='build'?TOOL_DEFS:TOOL_DEFS.filter(t=>t.function.name!=='write_file');
+    const prompt=buildMetaPrompt([{role:'system',content:buildSystemPrompt('fixture',mode,undefined,{metaJson:true,verify:[]})},{role:'user',content:'Create a stylesheet.'}],modeTools);
+    assert.equal(/"name":"create_file"/.test(prompt),mode==='build');
   }
 });
 
@@ -332,7 +335,7 @@ test('correction after invalid JSON sends the specific error without the full pr
     await assert.rejects(client.chatStream(body,()=>{}),/invalid JSON/);
     const feedback=load('src/gateway/meta.ts','meta-invalid-feedback-test').metaInvalidFeedback(new Error('Meta AI returned invalid JSON or more than one response.'),'build',['read_file']);
     await client.chatStream({...body,gateway_meta_correction:true,messages:[...initial,{role:'user',content:feedback}]},()=>{});
-    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/invalid JSON/);assert.match(prompts[1],/JSON only/);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER|CURRENT SYSTEM INSTRUCTIONS/);
+    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/invalid JSON/);assert.match(prompts[1],/exactly one valid JSON object only/);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER|CURRENT SYSTEM INSTRUCTIONS/);
     assert.equal(events[0].outcome,'invalid');assert.equal(events[0].json,false);assert.equal(events[0].code,'invalid_json');assert.doesNotMatch(JSON.stringify(events),/not JSON/);
     // A marker on an unrelated turn must never suppress the normal instructions.
     await client.chatStream({...body,gateway_turn_id:'different',gateway_meta_correction:true,messages:[...initial,{role:'user',content:'[Kairo: your previous response was rejected; fix it]'}]},()=>{});
@@ -419,7 +422,7 @@ test('the pasted multi-object Meta responses are rejected, but the final plan ob
   const sample='<think>Next: create it.</think>\n'+JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html',symbol:''}}]})+' does not apply.\n<think>Plan instead.</think>\n'+last;
   assert.throws(()=>parseMetaActionResponse(sample,TOOL_DEFS),/invalid JSON/);
   assert.throws(()=>parseMetaActionResponse('{"status":"complete","answer":"{"title":"Create index.html"} is not needed"} is not needed; here is the proper response:\n'+last,plan),/invalid JSON/);
-  assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/unavailable action \(create_file\)/);
+  assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/parameters are invalid for create_file: arguments.path is required/);
 });
 
 test('Meta system instructions do not require visible thinking tags in Build, Plan, or Teach', () => {
@@ -458,7 +461,7 @@ test('unavailable tool receives mode-specific feedback and a corrected read succ
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
-test('reported create_file batch gets specific feedback; a corrected write still needs approval', async () => {
+test('create_file alias uses write_file approval and creates the file only after approval', async () => {
   const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-example-fix-'));fs.writeFileSync(path.join(root,'index.html'),'original');
   const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
   const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
@@ -467,12 +470,12 @@ test('reported create_file batch gets specific feedback; a corrected write still
     const m=new Module(path.resolve('tests/meta-reported-correction.cjs'),module);m.filename=path.resolve('tests/meta-reported-correction.cjs');m.paths=module.paths;m._compile(code,m.filename);
     const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[],events=[];
     const reply='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"path":"style.css"}},{"action":"read_file","arguments":{"path":"index.html"}}]}';
-    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);if(prompts.length===2)assert.ok(!events.some(e=>e.type==='toolStart'));return prompts.length===1?reply:prompts.length===2?JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html'}}]}):prompts.length===3?JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'style.css',content:'body { color: red; }'}}]}):JSON.stringify({status:'complete',answer:'The write was declined.'})},detach(){}});
-    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'reported',post:e=>{events.push(e);if(e.type==='approvalRequest')setImmediate(()=>agent.approve(e.callId,false))},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);if(prompts.length===2)assert.ok(!events.some(e=>e.type==='toolStart'));return prompts.length===1?reply:prompts.length===2?JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html'}}]}):prompts.length===3?JSON.stringify({status:'needs_results',actions:[{action:'create_file',arguments:{path:'style.css',content:'body { color: red; }'}}]}):JSON.stringify({status:'complete',answer:'The stylesheet was created.'})},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'reported',post:e=>{events.push(e);if(e.type==='approvalRequest')setImmediate(()=>agent.approve(e.callId,true))},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     await agent.send('Add styles.',[],'META',{turnId:'reported'});
-    assert.equal(prompts.length,4);assert.match(prompts[1],/unavailable action \(create_file\)/);assert.match(prompts[1],/Rejected response requested: create_file, read_file/);assert.match(prompts[1],/NONE of the actions in that response ran/);assert.match(prompts[1],/If still needed, request them again/);assert.match(prompts[1],/write_file creates a file/);assert.match(prompts[1],/complete content/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
-    assert.match(prompts[2],/original/);assert.match(prompts[3],/not allow|not applied|not permitted/i);assert.equal(events.filter(e=>e.type==='approvalRequest').length,1);
-    assert.equal(events.filter(e=>e.type==='toolStart'&&e.name==='read_file').length,1);assert.equal(fs.existsSync(path.join(root,'style.css')),false);assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'original');
+    assert.ok(prompts.length>=4);assert.match(prompts[1],/invalid for create_file: arguments.content is required/);assert.match(prompts[1],/Rejected response requested: create_file, read_file/);assert.match(prompts[1],/NONE of the actions in that response ran/);assert.match(prompts[1],/If still needed, request them again/);assert.match(prompts[1],/create_file needs both path and complete content/);assert.match(prompts[1],/Available actions:.*create_file/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
+    assert.match(prompts[2],/original/);assert.equal(events.filter(e=>e.type==='approvalRequest').length,1);
+    assert.equal(events.filter(e=>e.type==='toolStart'&&e.name==='read_file').length,1);assert.ok(events.some(e=>e.type==='toolStart'&&e.name==='write_file'));assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='write_file'&&e.ok));assert.equal(fs.readFileSync(path.join(root,'style.css'),'utf8'),'body { color: red; }');assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'original');
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
@@ -559,10 +562,15 @@ test('Meta can recover after a duplicate-read warning and finish normally', asyn
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
-test('internal correction marker is separate from the short WhatsApp message', () => {
-  const {META_JSON_CORRECTION,metaInvalidFeedback}=load('src/gateway/meta.ts','meta-short-correction');
-  assert.equal(META_JSON_CORRECTION,'Please give me JSON and JSON only. Always remember this rule.');
+test('Meta corrections require one exact JSON object and tool feedback distinguishes failure, rejection, and redirection', () => {
+  const {META_JSON_CORRECTION,metaInvalidFeedback,metaToolFailureFeedback}=load('src/gateway/meta.ts','meta-short-correction');
+  assert.match(META_JSON_CORRECTION,/exactly one valid JSON object only/);
+  assert.match(META_JSON_CORRECTION,/status=needs_results/);
   assert.match(metaInvalidFeedback(),/^\[Kairo: your previous response was rejected;/);
+  const failed=metaToolFailureFeedback('list_files','Directory not found: src');
+  assert.match(failed,/FAILED OR BLOCKED/);assert.match(failed,/Directory not found: src/);assert.match(failed,/do not claim success/);assert.match(failed,/exactly one valid JSON object only/);
+  assert.match(metaToolFailureFeedback('write_file','User declined.','rejected'),/REJECTED BY THE USER.*do not retry or bypass/);
+  assert.match(metaToolFailureFeedback('run_command','Use pnpm instead.','redirected'),/REDIRECTED BY THE USER.*follow the user.s direction/);
 });
 
 test('the exact unavailable create_file in Plan mode gets useful feedback and cannot edit', async () => {
