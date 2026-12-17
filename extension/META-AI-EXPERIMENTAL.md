@@ -18,6 +18,27 @@ rule." If context is missing, Meta should ask rather than guess. Validate result
 and use read-only live tests first. The bridge refuses messages over 60,000 bytes
 rather than silently truncating them.
 
+## Visible messages and questions
+
+Meta may include a user-facing `message` in the same JSON object as `actions`.
+Kairo validates the whole reply first, then displays that message as ordinary
+assistant text before requesting approvals or running tools. It is not a think
+block. Free-form prose or Markdown outside the JSON object is still invalid.
+Example:
+
+```json
+{"status":"needs_results","message":"I will check the project first.","actions":[{"action":"list_files","arguments":{"dir":""}}]}
+```
+
+When a necessary detail is missing, Meta can call `ask_question` alone. Kairo
+shows its question card and waits for the answer before sending the next message.
+A batch containing `ask_question` and any other action is rejected entirely.
+As a conservative extra check, a question mark in the visible message alongside
+any action other than `ask_question` is rejected too; even a non-question such as
+a URL with a question mark can trigger this. This is not a complete language
+understanding guarantee: a question phrased without a question mark may not be
+detected. Continue reviewing proposed writes and approvals.
+
 Meta must use the offered action names; valid JSON alone is not enough. There is
 no `create_file` action. Build mode may offer `write_file` with both `path` and
 `content` subject to normal approvals. Plan and Teach are read-only, so neither

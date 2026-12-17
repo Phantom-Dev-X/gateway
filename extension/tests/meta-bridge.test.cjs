@@ -27,6 +27,54 @@ test('malformed, partial, unknown, mixed and schema-invalid responses reject the
   for (const text of bad) assert.throws(() => parseMetaActionResponse(text, tools), undefined, text);
   assert.equal(parseMetaActionResponse('{"status":"complete","answer":"done"}', tools).content, 'done');
 });
+test('visible progress is validated before tools; questions cannot be combined with actions', () => {
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-message-defs');
+  const write={action:'write_file',arguments:{path:'index.html',content:'hello'}};
+  const ask={action:'ask_question',arguments:{question:'What kind of site?',options:['Portfolio','Shop']}};
+  const make=(message,actions)=>JSON.stringify({status:'needs_results',message,actions});
+  const progress=parseMetaActionResponse(make('I will prepare the page.',[write]),TOOL_DEFS);
+  assert.equal(progress.content,'I will prepare the page.');assert.equal(progress.toolCalls[0].name,'write_file');
+  const question=parseMetaActionResponse(make('I need one detail first.',[ask]),TOOL_DEFS);
+  assert.equal(question.content,'I need one detail first.');assert.equal(question.toolCalls[0].name,'ask_question');
+  assert.throws(()=>parseMetaActionResponse(make('What kind of site?',[write]),TOOL_DEFS),/question.*actions/i);
+  assert.throws(()=>parseMetaActionResponse(make('Please choose.',[ask,write]),TOOL_DEFS),/question.*actions/i);
+  assert.throws(()=>parseMetaActionResponse(make('Safe-looking progress.',[write,{action:'not_a_tool',arguments:{}}]),TOOL_DEFS),/unavailable action/);
+  assert.throws(()=>parseMetaActionResponse(make({text:'not a string'},[write]),TOOL_DEFS),/invalid visible message/);
+  assert.throws(()=>parseMetaActionResponse('Here is a message.\n'+make('Working.',[write]),TOOL_DEFS),/invalid JSON/);
+});
+
+test('Meta visible update appears before question and Kairo waits for the answer', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-question-'));
+  const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try{
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-question-bundle.cjs'),module);m.filename=path.resolve('tests/meta-question-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[],events=[];let ready;const questionReady=new Promise(r=>ready=r);
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',message:'I need one detail before creating anything.',actions:[{action:'ask_question',arguments:{question:'What type of site?',options:['Portfolio','Shop']}}]}):JSON.stringify({status:'complete',answer:'You chose a portfolio.'})},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'question-test',post:e=>{events.push(e);if(e.type==='questionRequest')ready(e)},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:true,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    const pending=agent.send('Create a website.',[],'META',{turnId:'question-turn'});
+    const question=await questionReady;
+    assert.equal(prompts.length,1);assert.equal(fs.readdirSync(root).length,0);
+    assert.ok(events.findIndex(e=>e.type==='assistantDelta'&&/one detail/.test(e.text))<events.findIndex(e=>e.type==='questionRequest'));
+    assert.equal(question.question,'What type of site?');assert.deepEqual(question.options,['Portfolio','Shop']);
+    agent.answer(question.callId,'Portfolio');const result=await pending;
+    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/Portfolio/);assert.equal(fs.readdirSync(root).length,0);
+  }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('a question plus write is rejected without displaying progress or running the write', async () => {
+  const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-bad-question-defs');
+  const token='q'.repeat(43),seen=[];
+  const server=createKairoBridge({token,metaTransport:{async request(){return JSON.stringify({status:'needs_results',message:'What kind of site?',actions:[{action:'write_file',arguments:{path:'index.html',content:'content'}}]})},detach(){}}});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try {
+    const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
+    await assert.rejects(client.chatStream({model:'META',messages:[{role:'user',content:'make a site'}],tools:TOOL_DEFS,stream:true},x=>seen.push(x)),/question.*actions/i);
+    assert.deepEqual(seen,[]);
+  }finally{await new Promise(r=>server.close(r))}
+});
+
 test('prompt includes current instructions, latest goal and tool results, and refuses excess bytes', () => {
   const messages = [{role:'system',content:'protect unsaved work'}, {role:'user',content:'fix thing'}];
   for(let i=0;i<10;i++) messages.push({role:'tool',content:`result ${i}`});
@@ -101,12 +149,14 @@ test('simulated Meta write still requires Kairo approval and denial preserves th
     const code=esbuild.buildSync({entryPoints:['src/agent/loop.ts'],bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
     const m=new Module(path.resolve('tests/meta-deny-bundle.cjs'),module);m.filename=path.resolve('tests/meta-deny-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
     const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='d'.repeat(43), events=[], prompts=[];
-    server=createKairoBridge({token,metaTransport:{async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'example.txt',content:'replace'}}]}):JSON.stringify({status:'complete',answer:'The edit was not applied.'});},detach(){}}});
+    server=createKairoBridge({token,metaTransport:{async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',message:'I will prepare the requested file.',actions:[{action:'write_file',arguments:{path:'example.txt',content:'replace'}}]}):JSON.stringify({status:'complete',answer:'The edit was not applied.'});},detach(){}}});
     await new Promise(r=>server.listen(0,'127.0.0.1',r));
     const gateway=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
     agent=new m.exports.AgentLoop({gateway,post:e=>{events.push(e);if(e.type==='approvalRequest')setImmediate(()=>agent.approve(e.callId,false));},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     await agent.send('Inspect an attempted write.',[],'META',{turnId:'fixture-deny'});
     assert.ok(events.some(e=>e.type==='approvalRequest'),JSON.stringify(events));
+    const visible=events.findIndex(e=>e.type==='assistantDelta'&&/prepare the requested file/.test(e.text));
+    const approval=events.findIndex(e=>e.type==='approvalRequest');assert.ok(visible>=0&&visible<approval);
     assert.equal(fs.readFileSync(path.join(root,'example.txt'),'utf8'),'saved original');assert.equal(dirty.getText(),'UNSAVED USER CONTENT');
     assert.equal(prompts.length,2);assert.match(prompts[1],/not allow|not applied|not permitted/i);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true});}

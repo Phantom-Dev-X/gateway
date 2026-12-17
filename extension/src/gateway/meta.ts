@@ -70,7 +70,7 @@ export function buildMetaPrompt(messages: unknown[], tools?: unknown[], opts: { 
   if (tools?.length) {
     lines.push(
       "AVAILABLE KAIRO TOOLS (only these names and exact parameter schemas):", JSON.stringify(tools),
-        'OUTPUT FORMAT IS MANDATORY: The first non-whitespace character must be { and the last must be }. Return exactly one JSON object: no explanation, introduction, Markdown fences, comments, or think tags before or after it, even if an earlier instruction requested them. Keep any reasoning private. To request tools use {"status":"needs_results","actions":[{"action":"exact_tool_name","arguments":{}}]}. Put every tool parameter inside the arguments object, not beside action. Use only listed tool names and their exact parameter schemas. For a final answer use {"status":"complete","answer":"your response to the user"}. Never mix an answer with actions. Kairo runs tools with existing approvals and returns real results; never invent tool results. If unclear, use ask_question when available.',
+        'OUTPUT FORMAT IS MANDATORY: The first non-whitespace character must be { and the last must be }. Return exactly one JSON object: no explanation, introduction, Markdown fences, comments, or think tags before or after it, even if an earlier instruction requested them. Keep any reasoning private. To request tools use {"status":"needs_results","message":"A short visible update for the user.","actions":[{"action":"exact_tool_name","arguments":{}}]}. The message is optional, visible to the user, and is not private thinking. If you need an answer before proceeding, call ask_question alone, wait for the result, and do not write files or run other actions in that same response. Do not ask the user a question in a message while calling other actions. Only ask when genuinely needed. Put every tool parameter inside the arguments object, not beside action. Use only listed tool names and their exact parameter schemas. For a final answer use {"status":"complete","answer":"your response to the user"}. Never mix an answer with actions. Kairo runs tools with existing approvals and returns real results; never invent tool results. If unclear, use ask_question when available.',
         String.raw`JSON STRING SAFETY: Escape each double quote inside a string as \" and each backslash as \\. Use \n for a newline; never put a literal newline inside a JSON string. This applies especially to HTML, JavaScript and file content. Verify the entire response is valid JSON before sending. This next string is an escaping example only, NOT a tool call or a user request:`,
         JSON.stringify('Example says "hello".\nSecond line.')
     );
@@ -93,7 +93,7 @@ export function buildMetaContinuation(newMessages: unknown[], changedSystem: unk
   if (changedSystem.length) lines.push("UPDATED SYSTEM INSTRUCTIONS:", JSON.stringify(changedSystem));
   if (removedTools.length) lines.push("NO LONGER AVAILABLE TOOLS:", JSON.stringify(removedTools));
   if (changedTools.length) lines.push("NEW OR UPDATED TOOL SCHEMAS:", JSON.stringify(changedTools));
-  lines.push('Reply with exactly one JSON object only. For tools use {"status":"needs_results","actions":[{"action":"exact_tool_name","arguments":{}}]}. For a final answer use {"status":"complete","answer":"..."}. No prose or Markdown outside JSON. Escape quotes, backslashes and newlines inside strings. If context is missing, ask instead of guessing.');
+  lines.push('Reply with exactly one JSON object only. For tools use {"status":"needs_results","message":"optional visible update","actions":[{"action":"exact_tool_name","arguments":{}}]}. This message is shown to the user, not private thinking. If an answer is needed, call ask_question alone and wait; never mix it or a question in the message with other actions. For a final answer use {"status":"complete","answer":"..."}. No prose or Markdown outside JSON. Escape quotes, backslashes and newlines inside strings. If context is missing, ask instead of guessing.');
   const prompt = lines.join("\n\n");
   if (Buffer.byteLength(prompt, "utf8") > 60_000) throw new Error("Meta AI request is too large for one WhatsApp message. Reduce the included context or start a focused request; nothing was sent.");
   return prompt;
@@ -135,11 +135,21 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
   catch { throw new Error("Meta AI returned invalid JSON or more than one response. No actions were run; review the reply and try again."); }
   if (!response || typeof response !== "object" || Array.isArray(response)) throw new Error("Meta AI returned an invalid response object. No actions were run.");
   if (response.status === "complete") {
-    if (typeof response.answer !== "string" || !response.answer.trim() || response.actions !== undefined) throw new Error("Meta AI returned an invalid final answer. No actions were run.");
+    if (typeof response.answer !== "string" || !response.answer.trim() || response.actions !== undefined || response.message !== undefined) throw new Error("Meta AI returned an invalid final answer. No actions were run.");
     return { content: response.answer, toolCalls: [], finishReason: "stop" };
   }
   if (response.status !== "needs_results" || !Array.isArray(response.actions) || !response.actions.length || response.answer !== undefined) {
     throw new Error("Meta AI returned an invalid action response. No actions were run.");
+  }
+  if (response.message !== undefined && (typeof response.message !== "string" || response.message.length > 12000)) {
+    throw new Error("Meta AI returned an invalid visible message. No actions were run.");
+  }
+  const requestedNames = response.actions.map((a: any) => a?.action);
+  const asksUser = requestedNames.includes("ask_question");
+  // No action should run in a batch that needs a user answer. This also rejects
+  // an obvious question in visible prose coupled with a different tool call.
+  if ((asksUser && requestedNames.length !== 1) || (!asksUser && /[?？]/.test(response.message || ""))) {
+    throw new Error("Meta AI mixed a question for the user with other actions. Ask the question alone and wait; no actions were run.");
   }
   const definitions = new Map<string, ToolDef>();
   for (const def of tools as ToolDef[]) if (typeof def?.function?.name === "string") definitions.set(def.function.name, def);
@@ -152,7 +162,7 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
     if (issue) throw new Error(`Meta AI action parameters are invalid: ${issue}. No actions were run.`);
     return { id: `meta_${randomUUID()}`, name: action.action, arguments: JSON.stringify(args) };
   });
-  return { content: "", toolCalls, finishReason: "tool_calls" };
+  return { content: response.message || "", toolCalls, finishReason: "tool_calls" };
 }
 
 export async function callMetaBridge(config: MetaBridgeConfig | undefined, prompt: string, signal?: AbortSignal): Promise<string> {
