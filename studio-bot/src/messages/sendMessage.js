@@ -1,6 +1,6 @@
-export async function sendMessage({ chatId, reply, socket, BOT_MARKER = '\u200B\u2060\u200C\u200D\u2063', message, now, }: any) {
+export async function sendMessage({ chatId, reply, socket, BOT_MARKER = '\u200B\u2060\u200C\u200D\u2063', message, now, }) {
 
-    function injectBotMarkers({ timedReply, BOT_MARKER }: any) {
+    function injectBotMarkers({ timedReply, BOT_MARKER }) {
         let finishedMessage = BOT_MARKER + timedReply.toString()
         return finishedMessage
     }

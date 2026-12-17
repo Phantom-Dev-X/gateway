@@ -1,9 +1,9 @@
-import { CommandHandler } from "./commandHandler.ts";
-import { sendMessage } from "./sendMessage.ts";
+import { CommandHandler } from "./commandHandler.js";
+import { sendMessage } from "./sendMessage.js";
 import { parseMetaTestCommand, startMetaTest, forwardMetaTestReply, cancelMetaTest } from "./metaTest.js";
 import { isOwnCommandSendEcho, parseDirectMessageCommand, sendDirectText } from "./directMessage.js";
 
-export async function handleMessage(socket: any, message: any, now: any) {
+export async function handleMessage(socket, message, now) {
     if (isOwnCommandSendEcho(message)) return
 
     const chatId = message.key?.remoteJid

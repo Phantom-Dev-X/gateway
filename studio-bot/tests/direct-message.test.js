@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { handleMessage } from '../src/messages/messageHandler.ts'
+import { handleMessage } from '../src/messages/messageHandler.js'
 import { attachSessionEvents } from '../src/sessions/sessionEvents.js'
 import { parseDirectMessageCommand } from '../src/messages/directMessage.js'
 

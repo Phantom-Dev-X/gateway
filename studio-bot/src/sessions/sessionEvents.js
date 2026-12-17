@@ -1,4 +1,4 @@
-import { handleMessage } from '../messages/messageHandler.ts'
+import { handleMessage } from '../messages/messageHandler.js'
 import { forwardMetaTestReply } from '../messages/metaTest.js'
 import { classifyDisconnect } from './disconnect.js'
 

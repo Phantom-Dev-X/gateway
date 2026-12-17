@@ -1,6 +1,6 @@
 
 
-export function CommandHandler(text: any) {
+export function CommandHandler(text) {
     switch (text.toLowerCase()) {
         case ".menu":
             return "received .menu naw shouwing the menu."
