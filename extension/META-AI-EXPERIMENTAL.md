@@ -28,7 +28,11 @@ invalid, Kairo tells you and asks Meta once to correct the JSON, keeping the
 current Kairo context and normal approvals. No action from that invalid reply is
 run. If the correction is invalid too, Kairo reports the error. There is no
 automatic fallback to the free API and no automatic resend after an uncertain
-bridge failure, disconnect, timeout or cancellation.
+bridge failure, disconnect, timeout or cancellation. For Meta, if the same read
+returns the same result twice, Kairo blocks a further identical read and returns
+a correction. If it is requested again without new changes, the turn pauses.
+A 16-tool-round cap also limits other loops. These limits may pause legitimate
+long tasks; review actual results and continue or split the task if needed.
 
 Kairo does not automatically clear your WhatsApp chat or reset Meta's copy of
 it. Clearing the visible chat and deleting Meta's copy are different operations;

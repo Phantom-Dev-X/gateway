@@ -1142,6 +1142,10 @@ export class AgentLoop {
     let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
     /** Identical read results seen in this send(), to stop wasteful re-reads. */
     const readCache = new Map<string, { output: string; repeats: number; id: string }>();
+    // Meta's transport assigns fresh IDs for every reply, so ID deduplication
+    // cannot detect a model that repeatedly requests the same read.
+    const metaReads = new Map<string, { output: string; same: number; warned: boolean }>();
+    let metaToolRounds = 0;
     /**
      * Check commands (tsc, lint, tests…) that passed in this send(), with the number of file changes
      * at that moment: the same check is not run again while nothing has changed since.
@@ -1533,6 +1537,17 @@ export class AgentLoop {
           };
         });
 
+        // Do not keep asking WhatsApp indefinitely when a valid response makes
+        // no progress. Stop before executing any part of a repeated batch.
+        if (model === "META") {
+          metaToolRounds++;
+          if (metaToolRounds > 16) throw new Error("Kairo paused this Meta request after 16 tool rounds to prevent a loop. The task may be incomplete; review the work before continuing.");
+          for (const call of toolCalls) {
+            const seen = metaReads.get(`${call.name}\0${call.arguments}`);
+            if (seen && seen.same >= 2 && seen.warned) throw new Error(`Kairo paused because Meta repeatedly requested the same ${call.name} despite the previous results. The repeated call was not run again. The task may be incomplete; review before continuing.`);
+          }
+        }
+
         // Push assistant message with tool_calls
         const assistantMsg: ChatMessage = {
           role: "assistant",
@@ -1556,6 +1571,17 @@ export class AgentLoop {
             messages.push(toolMsg);
             this.history.push(toolMsg);
             if (!OWN_CARD_TOOLS.has(tc.name)) this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
+            continue;
+          }
+          const metaReadKey = `${tc.name}\0${tc.arguments}`;
+          const metaReadSeen = model === "META" ? metaReads.get(metaReadKey) : undefined;
+          if (metaReadSeen && metaReadSeen.same >= 2) {
+            metaReadSeen.warned = true;
+            const toolOutput = `Kairo did not run the same ${tc.name} again: it already returned the same result twice. Use the actual results above. Choose a different next step, ask the user, or finish; do not repeat the unchanged call. In Plan mode do not write files.`;
+            const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: toolOutput };
+            messages.push(toolMsg); this.history.push(toolMsg);
+            this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
+            this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
             continue;
           }
           if (opts?.stage && !opts.reviewOnly && ["edit_file", "write_file", "save_image"].includes(tc.name)) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "editing", detail: `Attempting ${tc.name}.` });
@@ -1715,6 +1741,10 @@ export class AgentLoop {
             const res = await this.runTool(tc.name, tc.arguments);
             toolOk = res.ok;
             toolOutput = res.output;
+            if (model === "META" && ["read_file", "list_files", "search_files", "find_symbol", "search_code", "find_references", "symbol_info", "package_exports"].includes(tc.name)) {
+              const seen = metaReads.get(metaReadKey);
+              metaReads.set(metaReadKey, { output: toolOutput, same: seen?.output === toolOutput ? seen.same + 1 : 1, warned: false });
+            }
             // Re-reading identical content wastes time and context: point back to the earlier result.
             if (toolOk && ["read_file", "list_files", "search_files", "find_symbol", "search_code", "find_references", "symbol_info", "package_exports"].includes(tc.name)) {
               const key = `${tc.name}\0${tc.arguments}`;
@@ -1725,6 +1755,9 @@ export class AgentLoop {
               } else readCache.set(key, { output: toolOutput, repeats: seen && seen.output === toolOutput ? seen.repeats : 0, id: tc.id });
             }
           }
+
+          // After real changes, prior read results may no longer be current.
+          if (model === "META" && toolOk && isMutating(tc.name)) metaReads.clear();
 
           // A redirected search command is a wrong-tool choice, not a failed change: it never stops the turn or stage.
           const readOnlyFailure = !toolOk && (!isMutating(tc.name) || !!redirect) && !userRejected;

@@ -390,3 +390,44 @@ test('one opt-in log contains the actual bridge prompt, exact reply and metadata
     assert.match(prompt.text,/Please create index.html/);assert.match(prompt.text,/"name":"read_file"/);assert.equal(reply.text,raw);assert.ok(entries.some(x=>x.code==='unavailable_action'));
   }finally{server.closeAllConnections();await new Promise(r=>server.close(r));fs.rmSync(root,{recursive:true,force:true})}
 });
+
+test('Meta stops repeating the same missing-file read, with one corrective notice and no writes', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-loop-'));const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-loop-bundle.cjs'),module);m.filename=path.resolve('tests/meta-loop-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[],events=[];
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html'}}]})},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'loop',post:e=>events.push(e),getMode:()=> 'plan',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    const result=await agent.send('Create inde.html',[],'META',{turnId:'loop-test'});
+    assert.match(result.error,/paused because Meta repeatedly requested the same read_file/);assert.equal(prompts.length,4);assert.match(prompts[3],/did not run the same read_file again/);
+    assert.equal(events.filter(e=>e.type==='toolEnd'&&e.name==='read_file'&&/File not found/.test(e.summary||'')).length,2);assert.equal(fs.readdirSync(root).length,0);
+  }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('the loop guard allows a new read when the result changed', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-loop-changed-'));const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-loop-change-bundle.cjs'),module);m.filename=path.resolve('tests/meta-loop-change-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[];
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);if(prompts.length===2)fs.writeFileSync(path.join(root,'file.txt'),'fixture');return prompts.length<=3?JSON.stringify({status:'needs_results',actions:[{action:'list_files',arguments:{dir:''}}]}):JSON.stringify({status:'complete',answer:'done'})},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'changed',post:()=>{},getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    const result=await agent.send('List files',[],'META',{turnId:'change-test'});assert.equal(result.error,undefined);assert.equal(prompts.length,4);assert.match(prompts[3],/file.txt/);
+  }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('Meta can recover after a duplicate-read warning and finish normally', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-loop-recover-'));const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-loop-recover-bundle.cjs'),module);m.filename=path.resolve('tests/meta-loop-recover-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[];
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return prompts.length<=3?JSON.stringify({status:'needs_results',actions:[{action:'list_files',arguments:{dir:''}}]}):JSON.stringify({status:'complete',answer:'The folder is empty.'})},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'recover',post:()=>{},getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    const result=await agent.send('List files',[],'META',{turnId:'recover-test'});assert.equal(result.error,undefined);assert.equal(result.output,'The folder is empty.');assert.equal(prompts.length,4);assert.match(prompts[3],/did not run the same list_files again/);
+  }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
