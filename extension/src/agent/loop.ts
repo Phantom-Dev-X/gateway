@@ -1226,9 +1226,11 @@ export class AgentLoop {
 
         // Older results of this request go as one-line notes (read_output brings them back). Always a
         // copy, so nothing added below (retry hints) ends up in the stored conversation.
+        const workflowReminder = mode === "plan" && !opts?.quiet && !opts?.reviewOnly && !offeredDraft ? PLAN_DRAFT_REMINDER : planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "";
         let outgoing = [...compactOlderResults(opts?.stage && !opts.reviewOnly
           ? withReminder(messages, STAGE_REMINDER)
-          : withThinkReminder(messages, thinkState, mode === "plan" && !opts?.quiet && !opts?.reviewOnly && !offeredDraft ? PLAN_DRAFT_REMINDER : planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "", mode === "build" && !opts?.reviewOnly))];
+          : model === "META" ? (workflowReminder ? withReminder(messages, workflowReminder) : messages)
+          : withThinkReminder(messages, thinkState, workflowReminder, mode === "build" && !opts?.reviewOnly))];
         const toolsForTurn = toolsNow();
         // Close to filling the model's window (or the last reply ran out of room): move older steps
         // out of what is sent now, instead of waiting for the end of the request. read_output brings

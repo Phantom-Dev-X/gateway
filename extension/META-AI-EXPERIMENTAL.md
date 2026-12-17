@@ -7,8 +7,11 @@ not yet confirmed in a live bridge session. Offline tests cannot prove it.
 
 The model picker has **Meta AI (experimental)** in addition to the existing free
 API choices. The first request sends current instructions and available tool
-schemas. Follow-ups normally send the latest request or tool results plus short
-format/safety reminders. Kairo resends changed instructions or tool schemas and
+schemas. Subsequent requests send the latest request or complete latest tool
+exchange plus short format/safety reminders. A failed older request is not
+re-sent alongside a new unrelated message; an explicit Continue keeps the
+current task. Meta can still misunderstand or produce unwanted actions, so
+review its output and approvals; these instructions cannot guarantee behavior. Kairo resends changed instructions or tool schemas and
 re-primes on chat switches, uncertain delivery or history discontinuity.
 WhatsApp history may be unrelated, incomplete, reset or unavailable; Meta may
 forget it and Kairo cannot detect that reliably. Kairo keeps its own history.

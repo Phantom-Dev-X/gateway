@@ -32,7 +32,7 @@ test('prompt includes current instructions, latest goal and tool results, and re
   for(let i=0;i<10;i++) messages.push({role:'tool',content:`result ${i}`});
   const prompt = buildMetaPrompt(messages, tools);
   assert.match(prompt, /protect unsaved work/); assert.match(prompt, /fix thing/); assert.match(prompt, /result 9/);
-  assert.match(prompt, /older conversation may be omitted/); assert.doesNotMatch(prompt, /result 0/);
+  assert.match(prompt, /older conversation may be omitted/); assert.match(prompt, /result 0/);
   assert.throws(() => buildMetaPrompt([{role:'user', content:'😀'.repeat(20000)}], tools), /nothing was sent/);
   const retried=[...messages, {role:'user',content:'[Kairo: previous reply was invalid]'}];
   const corrected=buildMetaPrompt(retried,tools); assert.match(corrected,/fix thing/); assert.match(corrected,/previous reply was invalid/);
@@ -240,4 +240,56 @@ test('diagnostic log records only safe metadata and never message content, paths
     const data=fs.readFileSync(await log.ensure(),'utf8');assert.doesNotMatch(data,/PRIVATE_CONTENT|secret-file|LEAKED_TOKEN|write_file/);
     const lines=data.trim().split('\n').map(JSON.parse);assert.equal(lines[0].json,true);assert.equal(lines[0].status,'needs_results');assert.equal(lines[0].actionCount,1);assert.match(lines[0].sha256Trimmed,/^[a-f0-9]{64}$/);assert.equal(lines[1].httpStatus,401);
   }finally{fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('new greeting does not resend a failed prior goal or embed a write-file example', () => {
+  const prior='OLDER_FAILED_CREATE_INDEX_TASK_9F1';
+  const messages=[{role:'system',content:'System rules'}, {role:'user',content:prior}, {role:'user',content:'hey'}];
+  for(const followUp of [false,true]){
+    const prompt=buildMetaPrompt(messages,tools,{followUp});
+    assert.match(prompt,/"hey"/);assert.doesNotMatch(prompt,new RegExp(prior));
+    assert.match(prompt,/earlier unfinished requests/);assert.doesNotMatch(prompt,/"action":"write_file"/);
+    assert.doesNotMatch(prompt,/index\.html/);
+  }
+});
+
+test('explicit Continue retains the user’s prior goal and current task', () => {
+  const prompt=buildMetaPrompt([{role:'system',content:'rules'},{role:'user',content:'Create the agreed file.'},{role:'user',content:'[Kairo: the user pressed Continue] Continue from where it stopped.'}],tools);
+  assert.match(prompt,/Create the agreed file/);assert.match(prompt,/pressed Continue/);
+});
+
+test('after two invalid replies, a new hello can succeed without resending the old failed request', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'kairo-meta-new-task-'));
+  const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try{
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop"; export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-new-task-bundle.cjs'),module);m.filename=path.resolve('tests/meta-new-task-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='j'.repeat(43),prompts=[],events=[];
+    const transport={async request(msg){prompts.push(msg);return prompts.length<=2?'invalid previous reply':JSON.stringify({status:'complete',answer:'Hello!'})},detach(){}};
+    server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port}),chatId:'fixture-chat',post:e=>events.push(e),getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    const prior='OLDER_FAILED_CREATE_INDEX_TASK_9F1';const failed=await agent.send(prior,[],'META',{turnId:'old-turn'});assert.ok(failed.error);assert.equal(prompts.length,2);
+    const fresh=await agent.send('hey',[],'META',{turnId:'new-turn'});assert.equal(fresh.error,undefined);assert.equal(fresh.output,'Hello!');assert.equal(prompts.length,3);
+    assert.match(prompts[2],/"content":"hey"/);assert.doesNotMatch(prompts[2],new RegExp(prior));assert.ok(!events.some(e=>e.type==='toolStart'));
+  }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('an unwanted old-task write suggested after a greeting still goes through approval', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'kairo-meta-stale-approval-'));
+  fs.writeFileSync(path.join(root,'index.html'),'saved user data');
+  const dirty={uri:{fsPath:path.join(root,'index.html'),scheme:'file'},isDirty:true,getText:()=> 'UNSAVED CONTENT'};
+  const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[dirty],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop"; export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-stale-approval.cjs'),module);m.filename=path.resolve('tests/meta-stale-approval.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='k'.repeat(43),events=[],prompts=[];
+    const transport={async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'index.html',content:'unwanted'}}]}):JSON.stringify({status:'complete',answer:'Hello!'})},detach(){}};
+    server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port}),chatId:'fixture',post:e=>{events.push(e);if(e.type==='approvalRequest')setImmediate(()=>agent.approve(e.callId,false))},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    await agent.send('hey',[],'META',{turnId:'new-greeting'});
+    assert.ok(events.some(e=>e.type==='approvalRequest'));assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'saved user data');assert.equal(dirty.getText(),'UNSAVED CONTENT');
+    assert.equal(prompts.length,2);assert.match(prompts[1],/not allow|not applied|not permitted/i);
+  }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
