@@ -1,5 +1,5 @@
-import { createHash } from "crypto";
-import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, META_CORRECTION_MARKER, rejectedMetaActionNames, describeMetaReply, logMeta } from "./meta";
+import { createHash, randomUUID } from "crypto";
+import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, META_CORRECTION_MARKER, metaRawBlockInstruction, rejectedMetaActionNames, describeMetaReply, logMeta } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
@@ -306,9 +306,12 @@ export class GatewayClient {
       const changedTools = followUp ? (body.tools || []).filter((d: any) => previous!.toolDefs.get(d?.function?.name) !== JSON.stringify(d)) : [];
       const removedTools = followUp ? [...previous!.toolDefs.keys()].filter(name => !toolDefs.has(name)) : [];
       const changedSystem = followUp && previous!.systemHash !== systemHash ? msgs.filter(m => m?.role === "system") : [];
-      const prompt = correction ? (last.content.slice(META_CORRECTION_MARKER.length).trim() || META_JSON_CORRECTION) : followUp && newMessages.length && body.tools?.length
+      const rawBlockToken = body.tools?.length ? randomUUID() : undefined;
+      const promptBase = correction ? (last.content.slice(META_CORRECTION_MARKER.length).trim() || META_JSON_CORRECTION) : followUp && newMessages.length && body.tools?.length
         ? buildMetaContinuation(newMessages, changedSystem, changedTools, removedTools)
         : buildMetaPrompt(body.messages, body.tools, { refreshSystem: true, refreshTools: true });
+      const prompt = rawBlockToken ? `${promptBase}\n\n${metaRawBlockInstruction(rawBlockToken)}` : promptBase;
+      if (Buffer.byteLength(prompt, "utf8") > 60_000) throw new Error("Meta AI request is too large for one WhatsApp message. Reduce the included context or start a focused request; nothing was sent.");
       try { this.meta?.trace?.("prompt", prompt); } catch { /* diagnostics never interrupt requests */ }
       let raw: string;
       try { raw = await callMetaBridge(this.meta, prompt, signal); }
@@ -316,7 +319,7 @@ export class GatewayClient {
       try { this.meta?.trace?.("reply", raw); } catch { /* diagnostics never interrupt requests */ }
       const next: MetaContext = { chatId, turnId: body.gateway_turn_id, systemHash, toolDefs };
       let parsed: ReturnType<typeof parseMetaActionResponse>;
-      try { parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools) : { content: raw, toolCalls: [], finishReason: "stop" }; }
+      try { parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools, rawBlockToken) : { content: raw, toolCalls: [], finishReason: "stop" }; }
       catch (e: any) {
         const message = String(e?.message || "");
         const code = /invalid JSON|more than one valid Kairo JSON object/i.test(message) ? "invalid_json" : /unavailable action/i.test(message) ? "unavailable_action" : /parameters are invalid/i.test(message) ? "invalid_parameters" : /invalid action response|invalid final answer|invalid response object|invalid action\./i.test(message) ? "invalid_envelope" : "other_validation";

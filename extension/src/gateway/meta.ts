@@ -83,7 +83,11 @@ export function rejectedMetaActionNames(raw: string): string[] {
 }
 
 /** Keep invalid-response feedback small; never execute or replay the rejected batch. */
-export const META_JSON_OUTPUT_CONTRACT = String.raw`Kairo needs JSON, not normal WhatsApp chat prose. OUTPUT EXACTLY ONE BARE JSON OBJECT: first character {, last character }. No wrapper, explanation, Markdown/code fence, parentheses, tags, comments, or second object. Before sending, silently verify: valid JSON; exactly one object; correct status and fields; only offered tools with exact schemas; quotes, backslashes, and newlines correctly escaped. Fix any failed check before sending.`;
+export const META_JSON_OUTPUT_CONTRACT = String.raw`Kairo needs one response object, not normal WhatsApp chat prose. OUTPUT EXACTLY ONE OBJECT: first character {, last character }. No wrapper, explanation, Markdown/code fence, parentheses, tags, comments, or second object. It must be valid JSON except for explicitly marked raw blocks in file-text fields when the separate raw-block instruction is provided. Before sending, silently verify: one outer object; valid JSON syntax outside raw blocks; each raw block has its exact matching marker; correct status and fields; offered tools and exact schemas. For ordinary JSON strings, escape quotes, backslashes, and newlines. Never escape the literal text inside a marked raw block. Fix any failed check before sending.`;
+export function metaRawBlockInstruction(token: string): string {
+  if (!/^[0-9a-f-]{36}$/i.test(token)) throw new Error("Invalid raw-block token.");
+  return `RAW FILE-TEXT BLOCKS (this request's marker token: ${token}): For any action argument named content, target, or replacement that contains code or file text, you may use this raw-value form instead of a quoted JSON string: "content":<|KAIRO_RAW_BEGIN:${token}:1|>paste the exact literal file text here<|KAIRO_RAW_END:${token}:1|>. Do NOT put quotes around the markers and do NOT escape quotes, backslashes, or line breaks inside the raw text. The text between the matching markers becomes that field's exact string value. For each additional raw field, use IDs 2, 3, and so on, with each ID used once. Keep the markers inside the one outer response object so it still starts with { and ends with }. Use ordinary valid JSON strings for all other values. The raw-block markers are transport syntax, not file content.`;
+}
 export const META_JSON_CORRECTION = "Continue the latest user request; your previous response was rejected and none of its actions ran. " + META_JSON_OUTPUT_CONTRACT + " For tools use status=needs_results with offered action names and exact arguments; do not claim completion until successful tool results confirm the work. For a final answer use status=complete with answer. Never put unescaped raw JSON inside a string.";
 export const META_CORRECTION_MARKER = "[Kairo: your previous response was rejected;";
 
@@ -131,8 +135,8 @@ export function buildMetaPrompt(messages: unknown[], tools?: unknown[], opts: { 
   if (tools?.length) {
     lines.push(
       "AVAILABLE KAIRO TOOLS (only these names and exact parameter schemas):", JSON.stringify(metaToolDefinitions(tools as unknown[])),
-        'STRICT OUTPUT CONTRACT — READ, FOLLOW, AND VERIFY BEFORE SENDING: Kairo needs JSON, not a normal WhatsApp chat reply. Return exactly ONE bare JSON object. The very first character must be { and the very last character must be }. Do not put anything before or after the object: no explanation, greeting, apology, Markdown/code fence (```), parentheses, XML tags, comments, or second response. Keep reasoning private. Before sending, silently run this checklist and fix your draft if any check fails: (1) it parses as JSON; (2) it is exactly one object and first/last characters are { and }; (3) every string quote, backslash, and newline is correctly escaped; (4) status and fields match one of the two formats below; (5) every action name and argument matches the supplied schema exactly. Send only after all checks pass. Tool request format: {"status":"needs_results","message":"short optional user-visible update","actions":[{"action":"exact_tool_name","arguments":{}}]}. The message is visible to the user, not private thinking. If a user answer is needed, use ask_question alone and wait; never combine it with other actions. For a direct answer, greeting, or question that needs no tool, use {"status":"complete","answer":"your answer"}; do not answer in ordinary chat prose. Never mix an answer with actions. Put every tool parameter inside arguments. Use only the listed tools and exact schemas. Never claim a tool ran without its real result; Kairo applies its existing approvals. If unclear, ask_question when available.',
-        String.raw`JSON STRING SAFETY: Escape each double quote inside a string as \" and each backslash as \\. Represent a newline inside a JSON string as \n; never insert a literal line break inside a JSON string. This especially matters for HTML, JavaScript, and file content. The verification checklist above is mandatory. The following is only a string-escaping example, not a response or tool call:`,
+        'STRICT OUTPUT CONTRACT — READ, FOLLOW, AND VERIFY BEFORE SENDING: Kairo needs JSON, not a normal WhatsApp chat reply. Return exactly ONE bare JSON object. The very first character must be { and the very last character must be }. Do not put anything before or after the object: no explanation, greeting, apology, Markdown/code fence (```), parentheses, XML tags, comments, or second response. Keep reasoning private. Before sending, silently run this checklist and fix your draft if any check fails: (1) it is one outer object with { first and } last; (2) JSON outside marked raw blocks is valid; (3) every raw block has its matching marker and is used only for content, target, or replacement; (4) ordinary JSON strings have correct escaping; (5) status, fields, action names, and arguments match the supplied schemas exactly. Send only after all checks pass. Tool request format: {"status":"needs_results","message":"short optional user-visible update","actions":[{"action":"exact_tool_name","arguments":{}}]}. The message is visible to the user, not private thinking. If a user answer is needed, use ask_question alone and wait; never combine it with other actions. For a direct answer, greeting, or question that needs no tool, use {"status":"complete","answer":"your answer"}; do not answer in ordinary chat prose. Never mix an answer with actions. Put every tool parameter inside arguments. Use only the listed tools and exact schemas. Never claim a tool ran without its real result; Kairo applies its existing approvals. If unclear, ask_question when available.',
+        String.raw`JSON STRING SAFETY: Ordinary JSON strings must escape quotes, backslashes, and newlines. For code/file text in content, target, or replacement, use the exact raw-block syntax supplied in the next instruction; do not escape the raw block text. The verification checklist above is mandatory. The following is only a string-escaping example, not a response or tool call:`,
         JSON.stringify('Example says "hello".\nSecond line.')
     );
   } else {
@@ -157,7 +161,7 @@ export function buildMetaContinuation(newMessages: unknown[], changedSystem: unk
     lines.push("NO LONGER AVAILABLE TOOLS:", JSON.stringify(removed));
   }
   if (changedTools.length) lines.push("NEW OR UPDATED TOOL SCHEMAS:", JSON.stringify(metaToolDefinitions(changedTools)));
-  lines.push('STRICT OUTPUT CONTRACT — Kairo needs JSON, not normal WhatsApp chat prose. Send exactly ONE bare JSON object; first character {, last character }. No wrapper, no prose before/after, no Markdown/code fences, parentheses, tags, or second object. Before sending, silently verify it parses as JSON, has exactly one object, uses the correct status/fields and exact current tool schemas, and correctly escapes quotes, backslashes, and newlines. Tool format: {"status":"needs_results","message":"optional visible update","actions":[{"action":"exact_tool_name","arguments":{}}]}. Ask a question alone and wait. Final format: {"status":"complete","answer":"..."}. Do not mix final answers with actions or claim unverified tool success.');
+  lines.push('STRICT OUTPUT CONTRACT — Kairo needs one response object, not normal WhatsApp chat prose. First character {, last character }. No wrapper or second response. JSON syntax is strict except for explicitly marked raw blocks in content/target/replacement fields described in the request prompt. Silently verify the object shape, all markers, schemas, and ordinary JSON string escaping before sending. Tool format: {"status":"needs_results","message":"optional visible update","actions":[{"action":"exact_tool_name","arguments":{}}]}. Ask a question alone and wait. Final format: {"status":"complete","answer":"..."}. Do not mix final answers with actions or claim unverified tool success.');
   const prompt = lines.join("\n\n");
   if (Buffer.byteLength(prompt, "utf8") > 60_000) throw new Error("Meta AI request is too large for one WhatsApp message. Reduce the included context or start a focused request; nothing was sent.");
   return prompt;
@@ -211,6 +215,33 @@ function jsonParseFailureHint(candidate: string, error: unknown): string {
   return "Parser location unavailable";
 }
 
+function restoreMetaRawBlocks(text: string, token?: string): string {
+  if (!token) return text;
+  if (!/^[0-9a-f-]{36}$/i.test(token)) throw new Error("Invalid raw-block token.");
+  const beginPrefix = `<|KAIRO_RAW_BEGIN:${token}:`;
+  const endPrefix = `<|KAIRO_RAW_END:${token}:`;
+  const seen = new Set<string>();
+  let result = "", cursor = 0;
+  while (true) {
+    const start = text.indexOf(beginPrefix, cursor);
+    if (start < 0) break;
+    const idStart = start + beginPrefix.length;
+    const idClose = text.indexOf("|>", idStart);
+    if (idClose < 0) throw new Error("Malformed raw-block marker.");
+    const id = text.slice(idStart, idClose);
+    if (!/^\d{1,3}$/.test(id) || seen.has(id)) throw new Error("Invalid or repeated raw-block ID.");
+    if (!/"(?:content|target|replacement)"\s*:\s*$/.test(text.slice(0, start))) throw new Error("Raw blocks are allowed only as content, target, or replacement values.");
+    const endMarker = `${endPrefix}${id}|>`;
+    const end = text.indexOf(endMarker, idClose + 2);
+    if (end < 0) throw new Error("Raw block has no matching end marker.");
+    result += text.slice(cursor, start) + JSON.stringify(text.slice(idClose + 2, end));
+    cursor = end + endMarker.length;
+    seen.add(id);
+  }
+  if (text.indexOf(endPrefix, cursor) >= 0) throw new Error("Raw block has an unmatched end marker.");
+  return result + text.slice(cursor);
+}
+
 function isMetaProtocolObject(value: any): boolean {
   return Boolean(value && typeof value === "object" && !Array.isArray(value) &&
     ((value.status === "needs_results" && Array.isArray(value.actions)) ||
@@ -249,7 +280,7 @@ function extractOneMetaProtocolObject(text: string): { value?: any; count: numbe
   return found.length === 1 ? { value: found[0], count: 1 } : { count: found.length };
 }
 
-export function parseMetaActionResponse(text: string, tools: unknown[]): { content: string; toolCalls: MetaToolCall[]; finishReason: string } {
+export function parseMetaActionResponse(text: string, tools: unknown[], rawBlockToken?: string): { content: string; toolCalls: MetaToolCall[]; finishReason: string } {
   let response: any;
   let candidate = text.trim();
   // A single leading thinking block can be discarded only when the entire
@@ -258,6 +289,8 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
     const end = candidate.indexOf("</think>", 7);
     if (end >= 0 && !candidate.slice(7, end).includes("<think>")) candidate = candidate.slice(end + 8).trim();
   }
+  try { candidate = restoreMetaRawBlocks(candidate, rawBlockToken); }
+  catch (error: any) { throw new Error(`Meta AI returned a malformed raw text block (${String(error?.message || "invalid marker")}). No actions were run.`); }
   try { response = JSON.parse(candidate); }
   catch (error) {
     const recovered = extractOneMetaProtocolObject(candidate);

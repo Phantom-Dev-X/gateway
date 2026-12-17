@@ -32,7 +32,7 @@ For JSON syntax failures, Kairo now reports the parser offset and offending Unic
 Meta may include a user-facing `message` in the same JSON object as `actions`.
 Kairo validates the whole reply first, then displays that message as ordinary
 assistant text before requesting approvals or running tools. It is not a think
-block. Free-form prose or Markdown outside the JSON object is still invalid.
+block. The prompt forbids prose or Markdown outside the object; if Meta adds it anyway, the parser attempts recovery only when exactly one complete protocol object is present.
 Example:
 
 ```json
@@ -59,16 +59,21 @@ an empty file; review the approval and ensure it is actually intended. Plan and
 Teach are read-only, so neither tool name is offered there. Kairo never invents
 file content. A correction may fail if Meta forgets context.
 
-Kairo strongly instructs Meta to return one bare JSON object, with `{` as the
-first character and `}` as the last, no wrapper or prose, and to verify JSON
-syntax, escaping, status, and tool arguments before sending. As a recovery path,
-if the reply is wrapped in prose, a Markdown fence, parentheses, or a think block,
-the parser can extract one complete Kairo protocol object. It never repairs
-malformed JSON or chooses between multiple valid response objects; those, partial
-JSON, and unknown actions are rejected. The recovered object's tools and arguments
-are still validated normally. The retry sends the specific
-validation error and a compact list of offered action names, not the full prompt. Do not send secrets,
-private files or other material you do not want Meta to process or retain.
+Kairo strongly instructs Meta to return one response object, with `{` first and
+`}` last, no wrapper or prose, and to verify the envelope, field markers, schemas,
+and ordinary JSON escaping before sending. For code/file strings in `content`,
+`target`, and `replacement`, each request also supplies a unique raw-block marker.
+Meta can put literal code between that field's begin/end markers without escaping
+its quotes, backslashes, or newlines. Kairo reconstructs the string before JSON
+schema validation; malformed or mismatched blocks are rejected. The outer reply
+still has one `{...}` object, but marked raw values use Kairo's small text protocol,
+not standard JSON string syntax. As a recovery path, if the reply is wrapped in
+prose, a Markdown fence, parentheses, or a think block, the parser can extract one
+complete protocol object. It never repairs malformed data or chooses between
+multiple valid response objects. Actions and arguments are still validated
+normally, and existing approvals apply. The retry sends a specific validation
+error and a compact list of offered action names, not the full prompt. Do not send
+secrets, private files or material you do not want Meta to process or retain.
 
 Existing Kairo tool permissions and unsaved-editor safety still apply; a model
 reply cannot bypass them. Invalid, partial, unknown or schema-invalid action

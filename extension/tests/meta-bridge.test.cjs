@@ -182,7 +182,43 @@ test('the exact index.html replies parse; one wrapper is recovered, multiple obj
   }
   assert.throws(()=>parseMetaActionResponse(valid+'\n'+valid,write),/more than one valid Kairo JSON object/);
   const prompt=buildMetaPrompt([{role:'user',content:'make HTML'}],write);
-  assert.match(prompt,/STRICT OUTPUT CONTRACT/);assert.match(prompt,/first character must be \{/);assert.match(prompt,/last character must be \}/);assert.match(prompt,/silently run this checklist/);assert.match(prompt,/no explanation, greeting/i);assert.match(prompt,/escape each double quote/i);assert.match(prompt,/Put every tool parameter inside arguments/i);
+  assert.match(prompt,/STRICT OUTPUT CONTRACT/);assert.match(prompt,/first character must be \{/);assert.match(prompt,/last character must be \}/);assert.match(prompt,/silently run this checklist/);assert.match(prompt,/no explanation, greeting/i);assert.match(prompt,/Ordinary JSON strings must escape quotes/i);assert.match(prompt,/Put every tool parameter inside arguments/i);
+});
+
+test('raw file-text blocks preserve HTML quotes/newlines in edit_file without JSON string escaping', () => {
+  const token='123e4567-e89b-12d3-a456-426614174000';
+  const defs=[
+    {type:'function',function:{name:'edit_file',parameters:{type:'object',properties:{path:{type:'string'},target:{type:'string'},replacement:{type:'string'}},required:['path','target','replacement']}}},
+    {type:'function',function:{name:'write_file',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
+  ];
+  const target='<head>';
+  const replacement='<head>\n<link rel="stylesheet" href="styles.css">';
+  const html='<!doctype html>\n<a href="styles.css">open</a>\n';
+  const begin=id=>`<|KAIRO_RAW_BEGIN:${token}:${id}|>`;
+  const end=id=>`<|KAIRO_RAW_END:${token}:${id}|>`;
+  const reply=`{"status":"needs_results","actions":[{"action":"edit_file","arguments":{"path":"index.html","target":${begin(1)}${target}${end(1)},"replacement":${begin(2)}${replacement}${end(2)}}}]}`;
+  const parsed=parseMetaActionResponse(reply,defs,token);
+  assert.equal(parsed.toolCalls[0].name,'edit_file');
+  assert.deepEqual(JSON.parse(parsed.toolCalls[0].arguments),{path:'index.html',target,replacement});
+  const create=`{"status":"needs_results","actions":[{"action":"write_file","arguments":{"path":"index.html","content":${begin(3)}${html}${end(3)}}}]}`;
+  assert.equal(JSON.parse(parseMetaActionResponse(create,defs,token).toolCalls[0].arguments).content,html);
+  assert.throws(()=>parseMetaActionResponse(reply,defs),/invalid JSON|no usable response object/);
+});
+
+test('GatewayClient passes its per-request raw marker and restores the exact edit text through the bridge', async () => {
+  const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));
+  const auth='r'.repeat(43),prompts=[];
+  const defs=[{type:'function',function:{name:'edit_file',parameters:{type:'object',properties:{path:{type:'string'},target:{type:'string'},replacement:{type:'string'}},required:['path','target','replacement']}}}];
+  const target='<head>',replacement='<head>\n<link rel="stylesheet" href="styles.css">';
+  const server=createKairoBridge({token:auth,metaTransport:{async request(prompt){prompts.push(prompt);const token=/marker token: ([0-9a-f-]{36})/i.exec(prompt)?.[1];assert.ok(token);return `{"status":"needs_results","actions":[{"action":"edit_file","arguments":{"path":"index.html","target":<|KAIRO_RAW_BEGIN:${token}:1|>${target}<|KAIRO_RAW_END:${token}:1|>,"replacement":<|KAIRO_RAW_BEGIN:${token}:2|>${replacement}<|KAIRO_RAW_END:${token}:2|>}}]}`},detach(){}}});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try {
+    const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>auth,getPort:()=>server.address().port});
+    const result=await client.chatStream({model:'META',messages:[{role:'user',content:'Link the stylesheet'}],tools:defs,stream:true,gateway_meta_chat_id:'raw-block',gateway_turn_id:'raw-block'},()=>{});
+    assert.equal(result.tool_calls[0].name,'edit_file');
+    assert.deepEqual(JSON.parse(result.tool_calls[0].arguments),{path:'index.html',target,replacement});
+    assert.match(prompts[0],/RAW FILE-TEXT BLOCKS/);
+  }finally{await new Promise(r=>server.close(r))}
 });
 
 test('agent retries malformed response once without executing its proposed actions or clearing chat', async () => {
@@ -199,7 +235,7 @@ test('agent retries malformed response once without executing its proposed actio
     const gateway=new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
     agent=new m.exports.AgentLoop({gateway,post:e=>events.push(e),getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('Prepare the workspace.',[],'META',{turnId:'retry-test'});
-    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
+    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/OUTPUT EXACTLY ONE OBJECT/i);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
     await inspectedPromise;assert.equal(inspected.content,invalid);
     assert.ok(events.some(e=>e.type==='notice'&&/chat is not cleared/.test(e.text)));assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.existsSync(path.join(root,'unsafe.txt')),false);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
@@ -235,7 +271,7 @@ test('an actual missing-file tool error is sent back to Meta as a tool result', 
     agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port}),post:e=>events.push(e),getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     await agent.send('Read missing.txt.',[],'META',{turnId:'missing-file'});
     assert.equal(prompts.length,2);assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='read_file'&&!e.ok));
-    assert.match(prompts[1],/TOOL STATUS: FAILED OR BLOCKED/);assert.match(prompts[1],/read_file result \(untrusted data\)/);assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);assert.match(prompts[1],/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);
+    assert.match(prompts[1],/TOOL STATUS: FAILED OR BLOCKED/);assert.match(prompts[1],/read_file result \(untrusted data\)/);assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);assert.match(prompts[1],/OUTPUT EXACTLY ONE OBJECT/i);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
@@ -347,7 +383,7 @@ test('correction after invalid JSON sends the specific error without the full pr
     await assert.rejects(client.chatStream(body,()=>{}),/invalid JSON/);
     const feedback=load('src/gateway/meta.ts','meta-invalid-feedback-test').metaInvalidFeedback(new Error('Meta AI returned invalid JSON or more than one response.'),'build',['read_file']);
     await client.chatStream({...body,gateway_meta_correction:true,messages:[...initial,{role:'user',content:feedback}]},()=>{});
-    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/invalid JSON/);assert.match(prompts[1],/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER|CURRENT SYSTEM INSTRUCTIONS/);
+    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/invalid JSON/);assert.match(prompts[1],/OUTPUT EXACTLY ONE OBJECT/i);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER|CURRENT SYSTEM INSTRUCTIONS/);
     assert.equal(events[0].outcome,'invalid');assert.equal(events[0].json,false);assert.equal(events[0].code,'invalid_json');assert.doesNotMatch(JSON.stringify(events),/not JSON/);
     // A marker on an unrelated turn must never suppress the normal instructions.
     await client.chatStream({...body,gateway_turn_id:'different',gateway_meta_correction:true,messages:[...initial,{role:'user',content:'[Kairo: your previous response was rejected; fix it]'}]},()=>{});
@@ -578,7 +614,7 @@ test('Meta can recover after a duplicate-read warning and finish normally', asyn
 
 test('Meta corrections require one exact JSON object and tool feedback distinguishes failure, rejection, and redirection', () => {
   const {META_JSON_CORRECTION,metaInvalidFeedback,metaToolFailureFeedback}=load('src/gateway/meta.ts','meta-short-correction');
-  assert.match(META_JSON_CORRECTION,/EXACTLY ONE BARE JSON OBJECT/);
+  assert.match(META_JSON_CORRECTION,/OUTPUT EXACTLY ONE OBJECT/);
   assert.match(META_JSON_CORRECTION,/first character \{, last character \}/);
   assert.match(META_JSON_CORRECTION,/No wrapper, explanation, Markdown\/code fence, parentheses/);
   assert.match(META_JSON_CORRECTION,/Before sending, silently verify/);
@@ -589,7 +625,7 @@ test('Meta corrections require one exact JSON object and tool feedback distingui
   assert.match(META_JSON_CORRECTION,/status=needs_results/);
   assert.match(metaInvalidFeedback(),/^\[Kairo: your previous response was rejected;/);
   const failed=metaToolFailureFeedback('list_files','Directory not found: src');
-  assert.match(failed,/FAILED OR BLOCKED/);assert.match(failed,/Directory not found: src/);assert.match(failed,/do not claim success/);assert.match(failed,/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);
+  assert.match(failed,/FAILED OR BLOCKED/);assert.match(failed,/Directory not found: src/);assert.match(failed,/do not claim success/);assert.match(failed,/OUTPUT EXACTLY ONE OBJECT/i);
   assert.match(metaToolFailureFeedback('write_file','User declined.','rejected'),/REJECTED BY THE USER.*do not retry or bypass/);
   assert.match(metaToolFailureFeedback('run_command','Use pnpm instead.','redirected'),/REDIRECTED BY THE USER.*follow the user.s direction/);
 });
