@@ -286,8 +286,7 @@ export class GatewayClient {
       const matchingReply = !!previous && (!!previous.expectedText && lastAssistant?.content === previous.expectedText || !!previous.expectedIds?.length && previous.expectedIds.every(id => lastAssistant?.tool_calls?.some((t: any) => t.id === id)));
       const followUp = !!chatId && previous?.chatId === chatId && (!!matchingReply || correction);
       const prompt = buildMetaPrompt(body.messages, body.tools, {
-        followUp, refreshSystem: !followUp || previous?.systemHash !== systemHash,
-        refreshTools: !followUp || previous?.toolsHash !== toolsHash,
+        followUp, refreshSystem: true, refreshTools: true,
       });
       let raw: string;
       try { raw = await callMetaBridge(this.meta, prompt, signal); }

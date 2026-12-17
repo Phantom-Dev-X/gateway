@@ -5,7 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const esbuild = require('esbuild');
 function load(entry, name) {
-  const code = esbuild.buildSync({ entryPoints: [path.resolve(entry)], bundle: true, write: false, platform: 'node', format: 'cjs' }).outputFiles[0].text;
+  const code = esbuild.buildSync({ entryPoints: [path.resolve(entry)], bundle: true, write: false, platform: 'node', format: 'cjs', external:['vscode'] }).outputFiles[0].text;
   const m = new Module(path.resolve(`tests/${name}.cjs`), module); m.filename = path.resolve(`tests/${name}.cjs`); m.paths = module.paths; m._compile(code, m.filename); return m.exports;
 }
 const { buildMetaPrompt, parseMetaActionResponse, callMetaBridge } = load('src/gateway/meta.ts', 'meta-bundle');
@@ -86,7 +86,7 @@ test('real Kairo agent executes a simulated read and sends its result back throu
     const result=await agent.send('List files in this folder.',[],'META',{turnId:'fixture'});
     assert.equal(result.error,undefined,JSON.stringify(events.filter(e=>e.type==='error')));
     assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='list_files'&&e.ok),JSON.stringify(events));
-    assert.equal(prompts.length,2);assert.match(prompts[1],/example.txt/);assert.match(prompts[1],/CURRENT REQUEST AND LATEST TOOL RESULTS/);assert.doesNotMatch(prompts[1],/AVAILABLE KAIRO TOOLS/);assert.match(result.output,/example.txt/);
+    assert.equal(prompts.length,2);assert.match(prompts[1],/example.txt/);assert.match(prompts[1],/LATEST REQUEST AND TOOL RESULTS/);assert.match(prompts[1],/AVAILABLE KAIRO TOOLS/);assert.match(result.output,/example.txt/);
     assert.equal(fs.readFileSync(path.join(root,'example.txt'),'utf8'),'harmless fixture');
   } finally { agent?.dispose(); if(server) await new Promise(r=>server.close(r)); Module._load=old; fs.rmSync(root,{recursive:true,force:true}); }
 });
@@ -183,7 +183,7 @@ test('the user’s exact valid list_files JSON passes the real current tool sche
   const r=parseMetaActionResponse(text,TOOL_DEFS);assert.equal(r.toolCalls[0].name,'list_files');assert.deepEqual(JSON.parse(r.toolCalls[0].arguments),{dir:'',depth:1});
 });
 
-test('same chat uses compact follow-ups, but chat, rules, tool and history changes refresh as needed', async () => {
+test('every request carries current instructions and tool schemas', async () => {
   const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='h'.repeat(43),prompts=[];
   const transport={async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'a.ts'}}]}):JSON.stringify({status:'complete',answer:'Done.'})},detach(){}};
   const server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -197,17 +197,17 @@ test('same chat uses compact follow-ups, but chat, rules, tool and history chang
     const secondMessages=[...initial,assistant,{role:'tool',tool_call_id:first.tool_calls[0].id,content:'LATEST_TOOL_RESULT'}];
     await client.chatStream({...body,messages:secondMessages},()=>{});
     assert.match(prompts[0],/SYSTEM_RULE_MARKER/);assert.match(prompts[0],/TOOL_DEFINITION_MARKER/);
-    assert.doesNotMatch(prompts[1],/SYSTEM_RULE_MARKER/);assert.doesNotMatch(prompts[1],/TOOL_DEFINITION_MARKER/);assert.match(prompts[1],/LATEST_TOOL_RESULT/);assert.match(prompts[1],/read a.ts/);
+    assert.match(prompts[1],/SYSTEM_RULE_MARKER/);assert.match(prompts[1],/TOOL_DEFINITION_MARKER/);assert.match(prompts[1],/LATEST_TOOL_RESULT/);assert.match(prompts[1],/read a.ts/);
     const next=[...secondMessages,{role:'assistant',content:'Done.'},{role:'user',content:'new goal'}];
     await client.chatStream({...body,messages:next,gateway_meta_chat_id:'chat-b'},()=>{});
     assert.match(prompts[2],/SYSTEM_RULE_MARKER/);assert.match(prompts[2],/TOOL_DEFINITION_MARKER/);
     const changedRules=next.map(x=>x.role==='system'?{...x,content:'NEW_SYSTEM_RULE'}:x);changedRules.push({role:'assistant',content:'Done.'},{role:'user',content:'next'});
     await client.chatStream({...body,messages:changedRules,gateway_meta_chat_id:'chat-b'},()=>{});
-    assert.match(prompts[3],/NEW_SYSTEM_RULE/);assert.doesNotMatch(prompts[3],/TOOL_DEFINITION_MARKER/);
+    assert.match(prompts[3],/NEW_SYSTEM_RULE/);assert.match(prompts[3],/TOOL_DEFINITION_MARKER/);
     const changedTools=[...def,{type:'function',function:{name:'extra',description:'NEW_TOOL_SCHEMA',parameters:{type:'object',properties:{}}}}];
     const afterRules=[...changedRules,{role:'assistant',content:'Done.'},{role:'user',content:'another'}];
     await client.chatStream({...body,messages:afterRules,tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
-    assert.match(prompts[4],/NEW_TOOL_SCHEMA/);assert.doesNotMatch(prompts[4],/NEW_SYSTEM_RULE/);
+    assert.match(prompts[4],/NEW_TOOL_SCHEMA/);assert.match(prompts[4],/NEW_SYSTEM_RULE/);
     const divergent=[...afterRules,{role:'assistant',content:'a free model answered instead'},{role:'user',content:'follow up'}];
     await client.chatStream({...body,messages:divergent,tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
     assert.match(prompts[5],/NEW_SYSTEM_RULE/);assert.match(prompts[5],/NEW_TOOL_SCHEMA/);
@@ -217,7 +217,7 @@ test('same chat uses compact follow-ups, but chat, rules, tool and history chang
   }finally{await new Promise(r=>server.close(r))}
 });
 
-test('correction after invalid JSON sends brief feedback without repeating the full primer', async () => {
+test('correction after invalid JSON resends current instructions and schema', async () => {
   const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='i'.repeat(43),prompts=[],events=[];
   const transport={async request(msg){prompts.push(msg);return prompts.length===1?'not JSON':JSON.stringify({status:'complete',answer:'okay'})},detach(){}};
   const server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -226,7 +226,7 @@ test('correction after invalid JSON sends brief feedback without repeating the f
     const initial=[{role:'system',content:'SYSTEM_PRIMER_MARKER'},{role:'user',content:'task'}];const body={model:'META',messages:initial,tools,stream:true,gateway_meta_chat_id:'chat',gateway_turn_id:'turn'};
     await assert.rejects(client.chatStream(body,()=>{}),/invalid JSON/);
     await client.chatStream({...body,messages:[...initial,{role:'user',content:'[Kairo: your previous response was rejected; fix it]'}]},()=>{});
-    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/previous response was rejected/);
+    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/"name":"read_file"/);assert.match(prompts[1],/previous response was rejected/);
     assert.equal(events[0].outcome,'invalid');assert.equal(events[0].json,false);assert.equal(events[0].code,'invalid_json');assert.doesNotMatch(JSON.stringify(events),/not JSON/);
   }finally{await new Promise(r=>server.close(r))}
 });
@@ -292,4 +292,70 @@ test('an unwanted old-task write suggested after a greeting still goes through a
     assert.ok(events.some(e=>e.type==='approvalRequest'));assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'saved user data');assert.equal(dirty.getText(),'UNSAVED CONTENT');
     assert.equal(prompts.length,2);assert.match(prompts[1],/not allow|not applied|not permitted/i);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('one leading think block followed by exactly one complete JSON object is safely accepted', () => {
+  const response='<think>Goal: Respond to the user.\nNext: greet them.</think>\n\n{"status":"complete","answer":"hey"}';
+  assert.equal(parseMetaActionResponse(response,tools).content,'hey');
+  assert.equal(parseMetaActionResponse('<think>private</think>\n'+valid,tools).toolCalls[0].name,'read_file');
+  const bad=['<think>no ending '+valid, '<think>nested <think>wrong</think></think>'+valid, '<think>ok</think>'+valid+' commentary', '<think>ok</think>'+valid+'\n'+valid, '<think>ok</think><think>again</think>'+valid];
+  for(const input of bad) assert.throws(()=>parseMetaActionResponse(input,tools),/invalid JSON/);
+});
+
+test('the pasted multi-object Meta responses are rejected, but the final plan object matches the actual plan schema', () => {
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-plan-defs');
+  const last=JSON.stringify({status:'needs_results',actions:[{action:'offer_plan_finalization',arguments:{title:'Create index.html',overview:'Create a basic index.html file in the workspace root.',findings:['The workspace is empty, and no index.html exists.'],risks:[],steps:[{title:'Create index.html',detail:'Add a basic HTML template to index.html.'}]}}]});
+  const plan=TOOL_DEFS.filter(t=>t.function.name==='offer_plan_finalization');
+  assert.equal(parseMetaActionResponse(last,plan).toolCalls[0].name,'offer_plan_finalization');
+  const sample='<think>Next: create it.</think>\n'+JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html',symbol:''}}]})+' does not apply.\n<think>Plan instead.</think>\n'+last;
+  assert.throws(()=>parseMetaActionResponse(sample,TOOL_DEFS),/invalid JSON/);
+  assert.throws(()=>parseMetaActionResponse('{"status":"complete","answer":"{"title":"Create index.html"} is not needed"} is not needed; here is the proper response:\n'+last,plan),/invalid JSON/);
+  assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/unavailable action \(create_file\)/);
+});
+
+test('Meta system instructions do not require visible thinking tags in Build, Plan, or Teach', () => {
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?{}:old.call(this,r,p,i)};
+  let buildSystemPrompt;try { ({buildSystemPrompt}=load('src/agent/prompts.ts','meta-prompt-modes')); } finally {Module._load=old;}
+  for(const mode of ['build','plan','teach']) {
+    const prompt=buildSystemPrompt('fixture',mode,undefined,{metaJson:true});
+    assert.doesNotMatch(prompt,/<think>/);assert.doesNotMatch(prompt,/MUST start the response with/);
+    assert.match(prompt,/private/i);assert.match(prompt,/JSON/i);
+  }
+  assert.match(buildSystemPrompt('fixture','build',undefined,{metaJson:false}),/<think>/);
+});
+
+test('current task keeps multiple tool exchanges and a completed previous conversation for dependent follow-ups', () => {
+  const msgs=[{role:'system',content:'rules'},{role:'user',content:'What color?'},{role:'assistant',content:'The button is blue.'},{role:'user',content:'Change that to red.'},{role:'assistant',tool_calls:[{id:'1'}]},{role:'tool',content:'FIRST_RESULT'},{role:'assistant',tool_calls:[{id:'2'}]},{role:'tool',content:'SECOND_RESULT'}];
+  const prompt=buildMetaPrompt(msgs,tools,{refreshSystem:false,refreshTools:false,followUp:true});
+  for(const marker of ['rules','read_file','What color?','The button is blue.','Change that to red.','FIRST_RESULT','SECOND_RESULT']) assert.ok(prompt.includes(marker),marker);
+});
+
+test('unavailable tool receives one specific correction with full current schemas; corrected read succeeds', async () => {
+  const fs=require('node:fs'),os=require('node:os'); const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-correct-tool-'));
+  fs.writeFileSync(path.join(root,'fixture.txt'),'untouched');
+  const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-correction-test-bundle.cjs'),module);m.filename=path.resolve('tests/meta-correction-test-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='z'.repeat(43),prompts=[],events=[];
+    const transport={async request(msg){prompts.push(msg);return prompts.length===1?'{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}':prompts.length===2?JSON.stringify({status:'needs_results',actions:[{action:'list_files',arguments:{dir:'',depth:1}}]}):JSON.stringify({status:'complete',answer:'Found fixture.txt.'})},detach(){}};
+    server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port}),chatId:'correction-chat',post:e=>events.push(e),getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    const result=await agent.send('List files.',[],'META',{turnId:'correction-turn'});
+    assert.equal(result.error,undefined);assert.equal(prompts.length,3);assert.match(prompts[1],/unavailable action \(create_file\)/);assert.match(prompts[1],/"name":"list_files"/);
+    assert.match(prompts[2],/fixture.txt/);assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='list_files'&&e.ok));
+    assert.ok(!fs.existsSync(path.join(root,'index.html')));assert.equal(fs.readFileSync(path.join(root,'fixture.txt'),'utf8'),'untouched');
+  }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('full actual mode instructions and all tool definitions fit the bridge for a small request', () => {
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?{}:old.call(this,r,p,i)};
+  let buildSystemPrompt;try { ({buildSystemPrompt}=load('src/agent/prompts.ts','meta-prompt-sizes')); } finally {Module._load=old;}
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-full-size-defs');
+  for(const mode of ['build','plan','teach']) {
+    const system=buildSystemPrompt('fixture',mode,undefined,{metaJson:true,verify:[]});
+    const p=buildMetaPrompt([{role:'system',content:system},{role:'user',content:'hey'}],TOOL_DEFS);
+    assert.ok(Buffer.byteLength(p,'utf8')<60000,`${mode} prompt is too large`);
+  }
 });

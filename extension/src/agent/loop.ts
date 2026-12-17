@@ -1020,6 +1020,7 @@ export class AgentLoop {
       role: "system",
       content: buildSystemPrompt(this.getRootName(), mode, this.getExtraPrompt(), {
         autoCommands: this.getAutoApproveShellCommands(),
+        metaJson: model === "META",
         stage: !!opts?.stage,
         reviewOnly: !!opts?.reviewOnly,
         hasImages,
@@ -1289,7 +1290,7 @@ export class AgentLoop {
               if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: "Meta returned an invalid response. No actions from that response were run; asking Meta once to correct the format. Your WhatsApp chat is not cleared." });
               continue;
             }
-            if (e instanceof MetaResponseError && metaFormatRetries) throw new Error("Meta returned an invalid response again. No actions from the invalid responses were run. Check the WhatsApp reply; the chat was not cleared.");
+            if (e instanceof MetaResponseError && metaFormatRetries) throw new Error(`Meta returned an invalid response again: ${e.message} No actions from either invalid response were run; the WhatsApp chat was not cleared.`);
             throw e;
           }
           // The provider broke off its reply (e.g. "all generated tool calls were hallucinated").

@@ -6,20 +6,20 @@ bridge assumes the decoded `last` update contains the complete answer. That is
 not yet confirmed in a live bridge session. Offline tests cannot prove it.
 
 The model picker has **Meta AI (experimental)** in addition to the existing free
-API choices. The first request sends current instructions and available tool
-schemas. Subsequent requests send the latest request or complete latest tool
-exchange plus short format/safety reminders. A failed older request is not
-re-sent alongside a new unrelated message; an explicit Continue keeps the
-current task. Meta can still misunderstand or produce unwanted actions, so
-review its output and approvals; these instructions cannot guarantee behavior. Kairo resends changed instructions or tool schemas and
-re-primes on chat switches, uncertain delivery or history discontinuity.
-WhatsApp history may be unrelated, incomplete, reset or unavailable; Meta may
-forget it and Kairo cannot detect that reliably. Kairo keeps its own history.
-If WhatsApp history was cleared, or Meta seems confused, run **Kairo: Refresh
-Meta AI instructions** before the next request; this does not clear any chat. Kairo may omit
-older messages, and tells you this. A request too large for the bridge is refused,
-not silently shortened. Do not send passwords, tokens or private material you
-do not want Meta to process or retain.
+API choices. Each request sends the current instructions and available tool
+schemas, the current request and its tool exchanges, and the immediately preceding
+completed exchange when available. Older unfinished tasks are not re-sent as the
+current request. WhatsApp may still retain earlier messages and influence Meta;
+Kairo cannot guarantee the model will obey. If the request exceeds the 60,000-byte
+bridge limit, Kairo refuses to send it rather than silently cutting the task or
+its latest available context. Narrow the request if that happens.
+
+A single leading `<think>...</think>` block is ignored only when the entire
+remaining response is one valid JSON object; all tools and arguments are still
+validated normally. Multiple responses, interleaved commentary, partial JSON,
+and unknown actions are rejected instead of guessed. The retry sends the current
+instructions, tools, and an actionable validation reason. Do not send secrets,
+private files or other material you do not want Meta to process or retain.
 
 Existing Kairo tool permissions and unsaved-editor safety still apply; a model
 reply cannot bypass them. Invalid, partial, unknown or schema-invalid action

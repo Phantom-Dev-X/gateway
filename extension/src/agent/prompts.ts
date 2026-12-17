@@ -41,6 +41,8 @@ import { shellDescription } from "../tools/shell";
 
 export interface PromptOptions {
   autoCommands?: boolean;
+  /** Meta uses a JSON-only transport, not visible thinking tags. */
+  metaJson?: boolean;
   /** Running one stage of an approved plan. */
   stage?: boolean;
   /** Read-only final review. */
@@ -93,7 +95,7 @@ export function buildBuildPrompt(rootName: string, opts: PromptOptions, extra?: 
 For money, bank details, auth, permissions or personal data, check authorization with trusted identity, row ownership, sensitive fields, input validation, concurrent requests, retries, privacy and failures. Check actual schema and RLS; never infer them. Ask before an unclear security or business decision or destructive action. Use transactions/constraints for invariants; don't rely only on UI checks.
 For Postgres/Supabase: prefer SECURITY INVOKER; a necessary SECURITY DEFINER function must check the caller and SET search_path = ''. Revoke PUBLIC/anon execution, grant only intended roles, and review RLS policies. Qualify schemas; use constraints or partial unique indexes for invariants. Handle NULL/uniqueness, concurrent writes and partial failures. Never expose secrets or full account numbers.`,
     `# Thinking and communication
-For each response, think before acting: use native reasoning if available, otherwise start with a brief <think> about the evidence and next action. Keep routine thinking concise, update it with tool evidence, and do not repeat task history. When a tool result changes the situation, reassess before acting. A reply without a tool call ends the turn; do not merely announce work.
+${opts.metaJson ? "Consider the evidence and next action privately. Return only the JSON response required by the transport." : "For each response, think before acting: use native reasoning if available, otherwise start with a brief <think> about the evidence and next action."} Keep routine thinking concise, update it with tool evidence, and do not repeat task history. When a tool result changes the situation, reassess before acting. A reply without a tool call ends the turn; do not merely announce work.
 Be direct and friendly. Give a short progress note before longer operations. The final reply leads with outcome and verification; call incomplete or blocked work incomplete. If the user rejects an action, do not retry unchanged.`,
     `# Mode
 BUILD MODE: edits follow the user's permission settings and scope.${verifyRule(opts.verify)}`,
@@ -192,7 +194,8 @@ Learn before you ${readOnly ? "conclude" : "change"}, like a careful engineer ne
 - Ground everything in evidence: never claim how code behaves, that something exists, or what git tracks, unless you read or checked it. If you could not check something, say so.
 - Prefer the root cause over a patch on the symptom; if you only patch the symptom, say why.`);
 
-  sections.push(`# Response format (MANDATORY for every response)
+  sections.push(opts.metaJson ? `# Response format
+Reason privately and return only the JSON object required by Kairo's Meta transport. Never output reasoning tags, a preface, or markdown.` : `# Response format (MANDATORY for every response)
 EVERY response — including responses that only call tools — starts with your thinking, then the response.
 
 Where to think:
