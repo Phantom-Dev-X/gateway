@@ -6,15 +6,17 @@ bridge assumes the decoded `last` update contains the complete answer. That is
 not yet confirmed in a live bridge session. Offline tests cannot prove it.
 
 The model picker has **Meta AI (experimental)** in addition to the existing free
-API choices. Normal requests send the current instructions and available tool
-schemas, the current request and its tool exchanges, and the immediately preceding
-completed exchange when available. The one permitted correction after an invalid
-reply is an exception: it sends only "Please give me JSON and JSON only. Always
-remember this rule." and relies on the preceding WhatsApp history. Older unfinished tasks are not re-sent as the
-current request. WhatsApp may still retain earlier messages and influence Meta;
-Kairo cannot guarantee the model will obey. If the request exceeds the 60,000-byte
-bridge limit, Kairo refuses to send it rather than silently cutting the task or
-its latest available context. Narrow the request if that happens.
+API choices. A first request sends current instructions, available tool schemas,
+and the latest task. When Kairo can match a reply to the same conversation,
+follow-ups send only new user messages or tool results, a short JSON reminder,
+and any changed instructions or tool schemas. They rely on WhatsApp/Meta retaining
+prior context; this cannot be guaranteed. If continuity is uncertain after a reset,
+provider switch or chat change, Kairo sends current instructions and the current
+task again, not completed prior exchanges. When Meta replies invalidly, the single
+correction sends only "Please give me JSON and JSON only. Always remember this
+rule." If context is missing, Meta should ask rather than guess. Validate results
+and use read-only live tests first. The bridge refuses messages over 60,000 bytes
+rather than silently truncating them.
 
 Meta must use the offered action names; valid JSON alone is not enough. There is
 no `create_file` action. Build mode may offer `write_file` with both `path` and
@@ -43,8 +45,7 @@ returns the same result twice, Kairo blocks a further identical read and returns
 a correction. If it is requested again without new changes, the turn pauses.
 A 16-tool-round cap also limits other loops. These limits may pause legitimate
 long tasks; review actual results and continue or split the task if needed.
-The previous completed exchange is labelled as older context; current tool results
-take priority. If a later invalid response follows a successful edit, the error
+Current tool results take priority over prior WhatsApp history. If a later invalid response follows a successful edit, the error
 warns that the earlier edit still exists. Always review the work log and file
 before retrying: rejection does not undo successful earlier actions.
 

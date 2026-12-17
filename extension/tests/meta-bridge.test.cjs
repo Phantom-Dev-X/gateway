@@ -86,7 +86,7 @@ test('real Kairo agent executes a simulated read and sends its result back throu
     const result=await agent.send('List files in this folder.',[],'META',{turnId:'fixture'});
     assert.equal(result.error,undefined,JSON.stringify(events.filter(e=>e.type==='error')));
     assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='list_files'&&e.ok),JSON.stringify(events));
-    assert.equal(prompts.length,2);assert.match(prompts[1],/example.txt/);assert.match(prompts[1],/LATEST REQUEST AND TOOL RESULTS/);assert.match(prompts[1],/AVAILABLE KAIRO TOOLS/);assert.match(result.output,/example.txt/);
+    assert.equal(prompts.length,2);assert.match(prompts[1],/example.txt/);assert.match(prompts[1],/NEW MESSAGES AND TOOL RESULTS/);assert.doesNotMatch(prompts[1],/AVAILABLE KAIRO TOOLS/);assert.match(result.output,/example.txt/);
     assert.equal(fs.readFileSync(path.join(root,'example.txt'),'utf8'),'harmless fixture');
   } finally { agent?.dispose(); if(server) await new Promise(r=>server.close(r)); Module._load=old; fs.rmSync(root,{recursive:true,force:true}); }
 });
@@ -183,7 +183,7 @@ test('the user’s exact valid list_files JSON passes the real current tool sche
   const r=parseMetaActionResponse(text,TOOL_DEFS);assert.equal(r.toolCalls[0].name,'list_files');assert.deepEqual(JSON.parse(r.toolCalls[0].arguments),{dir:'',depth:1});
 });
 
-test('every request carries current instructions and tool schemas', async () => {
+test('continuations carry only new messages and changed instructions or tool schemas', async () => {
   const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='h'.repeat(43),prompts=[];
   const transport={async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'a.ts'}}]}):JSON.stringify({status:'complete',answer:'Done.'})},detach(){}};
   const server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -197,23 +197,40 @@ test('every request carries current instructions and tool schemas', async () => 
     const secondMessages=[...initial,assistant,{role:'tool',tool_call_id:first.tool_calls[0].id,content:'LATEST_TOOL_RESULT'}];
     await client.chatStream({...body,messages:secondMessages},()=>{});
     assert.match(prompts[0],/SYSTEM_RULE_MARKER/);assert.match(prompts[0],/TOOL_DEFINITION_MARKER/);
-    assert.match(prompts[1],/SYSTEM_RULE_MARKER/);assert.match(prompts[1],/TOOL_DEFINITION_MARKER/);assert.match(prompts[1],/LATEST_TOOL_RESULT/);assert.match(prompts[1],/read a.ts/);
+    assert.doesNotMatch(prompts[1],/SYSTEM_RULE_MARKER|TOOL_DEFINITION_MARKER|read a.ts/);assert.match(prompts[1],/LATEST_TOOL_RESULT/);assert.match(prompts[1],/JSON object only/);assert.ok(prompts[1].length<prompts[0].length);
     const next=[...secondMessages,{role:'assistant',content:'Done.'},{role:'user',content:'new goal'}];
     await client.chatStream({...body,messages:next,gateway_meta_chat_id:'chat-b'},()=>{});
     assert.match(prompts[2],/SYSTEM_RULE_MARKER/);assert.match(prompts[2],/TOOL_DEFINITION_MARKER/);
     const changedRules=next.map(x=>x.role==='system'?{...x,content:'NEW_SYSTEM_RULE'}:x);changedRules.push({role:'assistant',content:'Done.'},{role:'user',content:'next'});
     await client.chatStream({...body,messages:changedRules,gateway_meta_chat_id:'chat-b'},()=>{});
-    assert.match(prompts[3],/NEW_SYSTEM_RULE/);assert.match(prompts[3],/TOOL_DEFINITION_MARKER/);
+    assert.match(prompts[3],/NEW_SYSTEM_RULE/);assert.doesNotMatch(prompts[3],/TOOL_DEFINITION_MARKER/);
     const changedTools=[...def,{type:'function',function:{name:'extra',description:'NEW_TOOL_SCHEMA',parameters:{type:'object',properties:{}}}}];
     const afterRules=[...changedRules,{role:'assistant',content:'Done.'},{role:'user',content:'another'}];
     await client.chatStream({...body,messages:afterRules,tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
-    assert.match(prompts[4],/NEW_TOOL_SCHEMA/);assert.match(prompts[4],/NEW_SYSTEM_RULE/);
+    assert.match(prompts[4],/NEW_TOOL_SCHEMA/);assert.doesNotMatch(prompts[4],/NEW_SYSTEM_RULE|TOOL_DEFINITION_MARKER/);
     const divergent=[...afterRules,{role:'assistant',content:'a free model answered instead'},{role:'user',content:'follow up'}];
     await client.chatStream({...body,messages:divergent,tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
     assert.match(prompts[5],/NEW_SYSTEM_RULE/);assert.match(prompts[5],/NEW_TOOL_SCHEMA/);
     client.resetMetaContext();
     await client.chatStream({...body,messages:[...divergent,{role:'assistant',content:'Done.'},{role:'user',content:'resume'}],tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
     assert.match(prompts[6],/NEW_SYSTEM_RULE/);assert.match(prompts[6],/NEW_TOOL_SCHEMA/);
+  }finally{await new Promise(r=>server.close(r))}
+});
+
+test('continuation includes all new batch results with action names and changed tool restrictions', async () => {
+  const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js')); const token='j'.repeat(43), prompts=[];
+  const defs=[...tools,{type:'function',function:{name:'list_files',parameters:{type:'object',properties:{}}}}];
+  const server=createKairoBridge({token,metaTransport:{async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'a'}},{action:'list_files',arguments:{}}]}):JSON.stringify({status:'complete',answer:'done'})},detach(){}}});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try{
+    const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
+    const initial=[{role:'system',content:'rules'},{role:'user',content:'PRIVATE_OLD_TASK'}], body={model:'META',messages:initial,tools:defs,stream:true,gateway_meta_chat_id:'same',gateway_turn_id:'turn'};
+    const first=await client.chatStream(body,()=>{});
+    const assistant={role:'assistant',tool_calls:first.tool_calls.map(t=>({id:t.id,function:{name:t.name,arguments:t.arguments}}))};
+    const messages=[...initial,assistant,...first.tool_calls.map((t,i)=>({role:'tool',tool_call_id:t.id,content:`RESULT_${i}`}))];
+    await client.chatStream({...body,tools:[tools[0]],messages},()=>{});
+    for(const marker of ['RESULT_0','RESULT_1','"action":"read_file"','"action":"list_files"','NO LONGER AVAILABLE TOOLS','JSON object only']) assert.ok(prompts[1].includes(marker),marker);
+    assert.doesNotMatch(prompts[1],/PRIVATE_OLD_TASK/);
   }finally{await new Promise(r=>server.close(r))}
 });
 
@@ -327,10 +344,10 @@ test('Meta system instructions do not require visible thinking tags in Build, Pl
   assert.match(buildSystemPrompt('fixture','build',undefined,{metaJson:false}),/<think>/);
 });
 
-test('current task keeps multiple tool exchanges and a completed previous conversation for dependent follow-ups', () => {
+test('initial prompt retains current task evidence but does not replay older completed exchanges', () => {
   const msgs=[{role:'system',content:'rules'},{role:'user',content:'What color?'},{role:'assistant',content:'The button is blue.'},{role:'user',content:'Change that to red.'},{role:'assistant',tool_calls:[{id:'1'}]},{role:'tool',content:'FIRST_RESULT'},{role:'assistant',tool_calls:[{id:'2'}]},{role:'tool',content:'SECOND_RESULT'}];
   const prompt=buildMetaPrompt(msgs,tools,{refreshSystem:false,refreshTools:false,followUp:true});
-  for(const marker of ['rules','read_file','What color?','The button is blue.','Change that to red.','FIRST_RESULT','SECOND_RESULT']) assert.ok(prompt.includes(marker),marker);
+  for(const marker of ['rules','read_file','Change that to red.','FIRST_RESULT','SECOND_RESULT']) assert.ok(prompt.includes(marker),marker);assert.doesNotMatch(prompt,/What color\?|The button is blue/);
 });
 
 test('unavailable tool receives a short correction and a corrected read succeeds', async () => {
@@ -418,7 +435,7 @@ test('the loop guard allows a new read when the result changed', async () => {
     const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[];
     server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);if(prompts.length===2)fs.writeFileSync(path.join(root,'file.txt'),'fixture');return prompts.length<=3?JSON.stringify({status:'needs_results',actions:[{action:'list_files',arguments:{dir:''}}]}):JSON.stringify({status:'complete',answer:'done'})},detach(){}});
     agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'changed',post:()=>{},getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
-    const result=await agent.send('List files',[],'META',{turnId:'change-test'});assert.equal(result.error,undefined);assert.equal(prompts.length,4);assert.match(prompts[3],/file.txt/);
+    const result=await agent.send('List files',[],'META',{turnId:'change-test'});assert.equal(result.error,undefined);assert.equal(prompts.length,4);assert.ok(prompts.some(p=>/file.txt/.test(p)));assert.match(prompts[3],/Unchanged|file.txt/);
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
@@ -457,10 +474,9 @@ test('the exact unavailable create_file in Plan mode gets a short correction and
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
-test('previous completed exchange is clearly separated from current tool evidence', () => {
+test('initial prompt excludes older exchange while retaining current task evidence', () => {
   const msgs=[{role:'system',content:'RULES'},{role:'user',content:'List files'},{role:'assistant',content:'empty directory'},{role:'user',content:'Create index.html'},{role:'assistant',tool_calls:[{id:'x'}]},{role:'tool',content:'Wrote index.html (0 chars)'}];
-  const prompt=buildMetaPrompt(msgs,tools);const prior=prompt.indexOf('OLDER COMPLETED CONVERSATION');const current=prompt.indexOf('CURRENT SYSTEM INSTRUCTIONS');
-  assert.ok(prior>=0&&prior<current);assert.match(prompt.slice(prior,current),/empty directory/);assert.doesNotMatch(prompt.slice(current),/empty directory/);assert.match(prompt.slice(current),/Wrote index.html/);assert.match(prompt,/actual current tool results take precedence/i);
+  const prompt=buildMetaPrompt(msgs,tools);assert.doesNotMatch(prompt,/empty directory|List files/);assert.match(prompt,/Wrote index.html/);assert.match(prompt,/actual current tool results take precedence/i);
 });
 
 test('after an approved successful write, two invalid replies report the earlier edit remains', async () => {
@@ -476,6 +492,6 @@ test('after an approved successful write, two invalid replies report the earlier
     await agent.send('List files',[],'META',{turnId:'old-turn'});const result=await agent.send('Create index.html',[],'META',{turnId:'write-turn'});
     assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'');assert.deepEqual(result.touched,['index.html']);assert.match(result.error,/Earlier edits in this request succeeded/);
     assert.equal(events.filter(e=>e.type==='approvalRequest').length,1);assert.equal(events.filter(e=>e.type==='toolStart'&&e.name==='write_file').length,1);assert.equal(prompts.length,5);
-    assert.match(prompts[3],/A file edit already succeeded/);assert.match(prompts[3],/Do not repeat it/);assert.match(prompts[3],/Wrote index.html/);
+    assert.match(prompts[3],/A file edit already succeeded/);assert.match(prompts[3],/Do not repeat it/);assert.ok(prompts.slice(0,3).some(p=>/Wrote index.html/.test(p)));assert.doesNotMatch(prompts[3],/Wrote index.html/);
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
