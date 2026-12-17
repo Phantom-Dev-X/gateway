@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.42",
+  "version": "0.16.43",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -72,6 +72,10 @@
       {
         "command": "kairo.rebuildCodeIndex",
         "title": "Kairo: Rebuild Code Index"
+      },
+      {
+        "command": "kairo.setMetaBridgeToken",
+        "title": "Kairo: Set Meta AI bridge token"
       }
     ],
     "keybindings": [
@@ -95,17 +99,20 @@
           "enum": [
             "OPUS",
             "SONNET",
-            "HAIKU"
+            "HAIKU",
+            "META"
           ],
           "enumItemLabels": [
             "Optus",
             "Sonnet",
-            "Haiku"
+            "Haiku",
+            "Meta AI (experimental)"
           ],
           "enumDescriptions": [
             "Optus — fast analysis & coordination (gateway group OPUS)",
             "Sonnet — reasoning & implementation (gateway group SONNET)",
-            "Haiku — focused tasks & verification (gateway group HAIKU)"
+            "Haiku — focused tasks & verification (gateway group HAIKU)",
+            "Meta AI via WhatsApp and the local Studio Bot bridge; sends request context to Meta."
           ],
           "default": "OPUS",
           "description": "Default model for new requests."
@@ -186,12 +193,27 @@
           "additionalProperties": {
             "type": "object",
             "properties": {
-              "input": { "type": "number", "description": "USD per 1M input (prompt) tokens" },
-              "output": { "type": "number", "description": "USD per 1M output tokens" },
-              "cacheRead": { "type": "number", "description": "USD per 1M cached input tokens (defaults to the input price)" },
-              "cacheWrite": { "type": "number", "description": "USD per 1M cache-write tokens (defaults to the input price)" }
+              "input": {
+                "type": "number",
+                "description": "USD per 1M input (prompt) tokens"
+              },
+              "output": {
+                "type": "number",
+                "description": "USD per 1M output tokens"
+              },
+              "cacheRead": {
+                "type": "number",
+                "description": "USD per 1M cached input tokens (defaults to the input price)"
+              },
+              "cacheWrite": {
+                "type": "number",
+                "description": "USD per 1M cache-write tokens (defaults to the input price)"
+              }
             },
-            "required": ["input", "output"]
+            "required": [
+              "input",
+              "output"
+            ]
           },
           "markdownDescription": "Optional prices for estimating cost when the provider doesn't report it. Keys are matched (case-insensitively) against the model label shown in chat, e.g. `{\"deepseek-chat\": {\"input\": 0.27, \"output\": 1.1}}`. Prices are USD per **1M tokens**. Providers that report cost (like OpenRouter) always win. Free models need no entry."
         },
@@ -232,6 +254,14 @@
           "maximum": 200,
           "scope": "application",
           "description": "Size of the text in Kairo's working notes, in percent, on top of the overall text size."
+        },
+        "kairo.metaBridgePort": {
+          "type": "integer",
+          "default": 4318,
+          "minimum": 1,
+          "maximum": 65535,
+          "scope": "application",
+          "description": "Local Studio Bot Meta AI bridge port. The token is stored separately in VS Code Secret Storage."
         }
       }
     }

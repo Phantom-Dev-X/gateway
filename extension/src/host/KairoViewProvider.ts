@@ -101,11 +101,12 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     private readonly extensionUri: vscode.Uri,
     private readonly globalState: vscode.Memento,
     private readonly workspaceState: vscode.Memento = globalState,
-    storageUri?: vscode.Uri
+    storageUri?: vscode.Uri,
+    secrets?: vscode.SecretStorage
   ) {
     this.chats = new ChatStore(this.workspaceState);
     this.model = config.defaultModel();
-    this.gateway = new GatewayClient(config.gatewayUrl());
+    this.gateway = new GatewayClient(config.gatewayUrl(), { getToken: async () => await secrets?.get("kairo.metaBridgeToken"), getPort: config.metaBridgePort });
     this.supabase = new SupabaseSettings(this.gateway, this.workspaceState, (m) => this.post(m));
     this.recoverInterrupted();
     this.queue = this.loadQueue();
@@ -1233,6 +1234,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "setModel":
         if (!isGatewayModel(msg.model)) break;
         this.model = msg.model;
+        if (msg.model === "META") this.post({ type: "notice", caption: "Experimental Meta AI", text: "Requests, instructions and recent tool results are sent to Meta over WhatsApp. Older context may be omitted and WhatsApp history may be unrelated. Avoid secrets. Reviews and staged execution are unavailable; free API is not used as a fallback." });
         await config.saveDefaultModel(msg.model).catch(() => undefined);
         this.post({ type: "model", model: this.model });
         break;

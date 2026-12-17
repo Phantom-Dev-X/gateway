@@ -1,3 +1,4 @@
+import { buildMetaPrompt, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
@@ -54,7 +55,7 @@ export class IncompleteStreamError extends Error {
 const TOOL_REJECTION = /hallucinat|tool call|tool_call|function call/i;
 
 export class GatewayClient {
-  constructor(private baseUrl: string) {}
+  constructor(private baseUrl: string, private readonly meta?: MetaBridgeConfig) {}
 
   setUrl(url: string) {
     this.baseUrl = url.replace(/\/+$/, "");
@@ -258,6 +259,15 @@ export class GatewayClient {
     /** "Provider / modelId" of the model that answered (X-Gateway-Model). */
     modelName?: string;
   }> {
+    if (body.model === "META") {
+      const prompt = buildMetaPrompt(body.messages, body.tools);
+      const raw = await callMetaBridge(this.meta, prompt, signal);
+      const parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools) : { content: raw, toolCalls: [], finishReason: "stop" };
+      const route = { group: "META", label: "WhatsApp / Meta AI" };
+      onRoute?.(route);
+      if (parsed.content) onDelta(parsed.content);
+      return { content: parsed.content, reasoning: "", nativeReasoning: false, tool_calls: parsed.toolCalls, finish_reason: parsed.finishReason, route, modelName: "WhatsApp / Meta AI" };
+    }
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
@@ -401,6 +411,10 @@ export class GatewayClient {
    * back as `thinking` (with any <think> text), never inside `text`.
    */
   async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number; reasoning?: boolean } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage; thinking?: string; finishReason?: string }> {
+    if (model === "META") {
+      const text = await callMetaBridge(this.meta, buildMetaPrompt(messages), opts.signal);
+      return { text, model: "WhatsApp / Meta AI", finishReason: "stop" };
+    }
     const res = await fetch(`${this.baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },

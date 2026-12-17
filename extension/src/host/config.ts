@@ -93,3 +93,8 @@ export const usagePrices = (): Record<string, { input: number; output: number; c
   const v = cfg().get<Record<string, any>>("usage.prices", {});
   return v && typeof v === "object" ? v : {};
 };
+
+/** Only an application-wide port can direct requests carrying the bridge token. */
+export function metaBridgePort(): number {
+  return cfg().inspect<number>("metaBridgePort")?.globalValue ?? 4318;
+}

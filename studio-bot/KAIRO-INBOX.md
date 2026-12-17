@@ -1,9 +1,9 @@
 # Studio Bot local Meta AI bridge (experimental, Stage 2)
 
-This is a local-only bridge from a trusted Kairo-side client to the linked
-WhatsApp Meta AI conversation. **Kairo does not use it yet.** Adding a model
-switch, generating prompts, parsing/validating model output, and enforcing the
-existing Kairo tool approvals are Stage 3; this bridge executes no tools.
+This is a local-only bridge from the existing Kairo extension to the linked
+WhatsApp Meta AI conversation. Kairo's experimental Meta option uses it; the
+bridge itself executes no tools. See `extension/META-AI-EXPERIMENTAL.md` for
+setup and the read-only first live test. Kairo's integration remains experimental.
 
 It uses the `first` → `inner` → `last` metadata observed in the owner's
 WhatsApp session. It matches the Meta reply's target message ID to the bridge's
@@ -58,9 +58,9 @@ processed by Meta. Avoid including credentials or unrelated private data.
 - The existing `POST /v1/requests`, `GET` and `DELETE /v1/requests/<id>` remain
   the old in-memory inbox; HTTP 202 there still means **not sent**.
 
-This is not intended as an unrestricted public model API. Once Stage 3 is
-built, Kairo will validate the reply and continue applying its own permissions;
-Meta AI has no direct access to the local workspace.
+This is not an unrestricted public model API. Kairo validates action replies
+and continues applying its own permissions; Meta AI has no direct access to the
+local workspace. Do not test edits until the real final reply has been verified.
 
 ## Checks
 

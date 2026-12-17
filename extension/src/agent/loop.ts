@@ -480,6 +480,12 @@ export class AgentLoop {
       if (c.afterReview && verdict === "ok") this.startCountdown(callId);
       else this.holdCountdown(callId, verdict === "issues" ? HOLD_TEXT.problems : verdict === "unclear" ? HOLD_TEXT.unclear : verdict === "error" ? HOLD_TEXT.failed : HOLD_TEXT.asked);
     };
+    if (this.turnModel === "META") {
+      this.post({ type: "reviewResult", callId, status: "error", error: "Second-opinion reviews are unavailable while using experimental Meta AI. Review manually; no free API was used." });
+      this.reviewsRunning.delete(callId);
+      afterReview("error");
+      return;
+    }
     const group = reviewerModel(this.turnModel);
     const asked = info.asked ? (info.focus ? `Kairo asked for this check: ${info.focus}` : "Kairo asked for this check.") : undefined;
     this.post({ type: "reviewResult", callId, status: "running", model: modelLabel(group), ...(asked ? { asked } : {}) });
@@ -726,7 +732,7 @@ export class AgentLoop {
     else {
       const reviewId = `plan-final-${randomUUID()}`;
       this.reviewInfo.set(reviewId, { subject: stagePlanSubject(plan), notes: (this.lastRunLog?.notes || "").slice(-3000) });
-      const auto = fresh && this.getPermissions().autoReview !== false;
+      const auto = fresh && this.turnModel !== "META" && this.getPermissions().autoReview !== false;
       this.post({ type: "planReady", plan, reviewId, ...(auto ? { review: "auto" as const } : {}) });
       if (auto) void this.review(reviewId, true);
     }
@@ -742,6 +748,10 @@ export class AgentLoop {
 
   /** User approval starts an explicit, sequential stage loop. Shell auto-approval is opt-in. */
   async executePlan(_model: GatewayModel, stageModels?: GatewayModel[]) {
+    if (_model === "META") {
+      this.post({ type: "chatEnd", error: "Experimental Meta AI cannot execute staged plans yet. Switch to the free API deliberately, or keep discussing without executing the plan." });
+      return;
+    }
     if (this.busy || this.planRunning || !this.finalizedPlan) return;
     if (Date.now() < this.resumeNotBefore) {
       this.postPlanReady(parsePlan(this.finalizedPlan), true);
@@ -1140,6 +1150,7 @@ export class AgentLoop {
     const editProblems = new EditProblemTracker(inspectOnly ? null : this.diagnostics(), (abs) => { try { return toWorkspaceRelative(abs); } catch { return abs; } });
 
     let error: string | undefined;
+    if (model === "META" && !opts?.quiet) this.post({ type: "notice", caption: "Meta AI privacy & context", text: "This request, instructions, selected content and recent tool results go to Meta through WhatsApp. Older Kairo messages may be omitted; WhatsApp history can be unrelated. Avoid secrets. Existing approvals still apply." });
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
     let offeredDraft: PlanDraft | null = null; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
     const runLog: { stageNumber?: number; notes: string; actions: string[] } = { stageNumber: opts?.stage ? opts.stageNumber : undefined, notes: "", actions: [] };
@@ -1152,6 +1163,7 @@ export class AgentLoop {
     try {
       const parts: string[] = [];
       for (const attachment of attachments) {
+        if (model === "META" && attachment.kind === "image") throw new Error("Image analysis is not supported with experimental Meta AI; no image was sent to another model. Remove the image or explicitly select a free API model.");
         if (attachment.kind === "image") {
           const result = await this.gateway.analyzeImage(attachment.content, attachment.name, signal);
           this.imageRefs.set(result.imageId, attachment.name.replace(/[\r\n]/g, " ").slice(0, 200));
@@ -1261,6 +1273,8 @@ export class AgentLoop {
         );
         } catch (e: any) {
           closeThinking();
+          // Never resend an ambiguous WhatsApp request or switch to the free API.
+          if (model === "META") throw e;
           // The provider broke off its reply (e.g. "all generated tool calls were hallucinated").
           // The gateway has marked that model as failed for this turn, so retrying the same round
           // goes to the backup model. Only when no answer text was shown yet, to avoid duplicates.
@@ -1824,7 +1838,7 @@ export class AgentLoop {
       if ((error || signal.aborted) && !opts?.quiet && !opts?.internal) { this.resumePlanFiles = acceptedPlanFiles; this.resumeAllowedFiles = [...allowedFiles]; }
       if (!opts?.internal) {
         const stopped = signal.aborted && !error;
-        const afterTurnReview = mode === "build" && !opts?.quiet && !opts?.reviewOnly && !opts?.stage && !error && !stopped && this.getPermissions().autoReview !== false
+        const afterTurnReview = model !== "META" && mode === "build" && !opts?.quiet && !opts?.reviewOnly && !opts?.stage && !error && !stopped && this.getPermissions().autoReview !== false
           ? turnReviewMessages(userText || this.reviewGoal(), this.history.slice(reviewHistoryStart), runLog.notes, runLog.actions) : null;
         this.post({ type: "chatEnd", error, ...(stopped ? { stopped } : {}), ...((error || stopped) && !opts?.quiet && !this.capturingPlan ? { resumable: true } : {}) });
         this.post({ type: "busy", busy: false });
@@ -1988,7 +2002,8 @@ export class AgentLoop {
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: flow.countdown ? "Auto-approving in a few seconds." : "Waiting for action approval." });
       // Supabase, terminal and file cards can get a second opinion (the button, or started here).
       const reviewable = kind === "supabase" || kind === "file" || kind === "planFile" || name === "run_command";
-      const autoReview = reviewable && this.prepareReview(callId, name, args, supabase, flow.secondOpinion);
+      const preparedReview = reviewable && this.prepareReview(callId, name, args, supabase, flow.secondOpinion);
+      const autoReview = this.turnModel !== "META" && preparedReview;
       if (flow.countdown) this.countdowns.set(callId, { go: () => this.approve(callId, true), afterReview: autoReview });
       // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
       if (name !== "run_command") {
