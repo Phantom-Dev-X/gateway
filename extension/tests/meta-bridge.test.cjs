@@ -175,8 +175,8 @@ test('HTML with correctly escaped quotes parses unchanged; unescaped HTML and pr
 });
 
 test('agent retries malformed response once without executing its proposed actions or clearing chat', async () => {
-  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'kairo-meta-retry-'));
-  const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'kairo-meta-retry-'));let inspected,finishInspection;const inspectedPromise=new Promise(r=>finishInspection=r);
+  const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},window:{async showWarningMessage(message,button){assert.match(message,/may contain private/);return button},async showTextDocument(document){inspected=document;finishInspection()}},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d}),async openTextDocument(options){return options}}};
   const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
   try {
     const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop"; export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
@@ -189,6 +189,7 @@ test('agent retries malformed response once without executing its proposed actio
     agent=new m.exports.AgentLoop({gateway,post:e=>events.push(e),getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('Prepare the workspace.',[],'META',{turnId:'retry-test'});
     assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/exactly one valid JSON object only/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
+    await inspectedPromise;assert.equal(inspected.content,invalid);
     assert.ok(events.some(e=>e.type==='notice'&&/chat is not cleared/.test(e.text)));assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.existsSync(path.join(root,'unsafe.txt')),false);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
@@ -565,6 +566,10 @@ test('Meta can recover after a duplicate-read warning and finish normally', asyn
 test('Meta corrections require one exact JSON object and tool feedback distinguishes failure, rejection, and redirection', () => {
   const {META_JSON_CORRECTION,metaInvalidFeedback,metaToolFailureFeedback}=load('src/gateway/meta.ts','meta-short-correction');
   assert.match(META_JSON_CORRECTION,/exactly one valid JSON object only/);
+  assert.match(META_JSON_CORRECTION,/latest user request/);
+  assert.match(META_JSON_CORRECTION,/none of its actions ran/);
+  assert.match(META_JSON_CORRECTION,/do not say complete until successful tool results confirm the work/);
+  assert.match(META_JSON_CORRECTION,/backslashes as \\\\/);
   assert.match(META_JSON_CORRECTION,/status=needs_results/);
   assert.match(metaInvalidFeedback(),/^\[Kairo: your previous response was rejected;/);
   const failed=metaToolFailureFeedback('list_files','Directory not found: src');

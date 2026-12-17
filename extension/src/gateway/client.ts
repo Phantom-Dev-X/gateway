@@ -323,7 +323,7 @@ export class GatewayClient {
         logMeta(this.meta, { ...describeMetaReply(raw, "invalid"), code });
         next.correctionTurn = body.gateway_turn_id;
         if (epoch === this.metaEpoch) this.metaContext = next;
-        throw new MetaResponseError(String(e?.message || "Meta AI returned an invalid reply. No actions were run."), rejectedMetaActionNames(raw));
+        throw new MetaResponseError(String(e?.message || "Meta AI returned an invalid reply. No actions were run."), rejectedMetaActionNames(raw), raw);
       }
       logMeta(this.meta, describeMetaReply(raw, "accepted"));
       if (parsed.toolCalls.length) next.expectedIds = parsed.toolCalls.map(t => t.id);

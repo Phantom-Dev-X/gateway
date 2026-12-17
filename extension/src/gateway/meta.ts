@@ -57,7 +57,15 @@ export function logMeta(config: MetaBridgeConfig | undefined, entry: MetaDiagnos
 
 /** Only a received final reply that fails validation uses this error. */
 export class MetaResponseError extends Error {
-  constructor(message: string, public readonly rejectedActions: string[] = []) { super(message); this.name = "MetaResponseError"; }
+  readonly rawReply: string;
+  readonly rawReplyTruncated: boolean;
+  constructor(message: string, public readonly rejectedActions: string[] = [], rawReply = "") {
+    super(message);
+    this.name = "MetaResponseError";
+    const limit = 100_000;
+    this.rawReply = rawReply.slice(0, limit);
+    this.rawReplyTruncated = rawReply.length > limit;
+  }
 }
 
 /** Names only; never echo model-supplied arguments or attempt to repair malformed JSON. */
@@ -75,7 +83,7 @@ export function rejectedMetaActionNames(raw: string): string[] {
 }
 
 /** Keep invalid-response feedback small; never execute or replay the rejected batch. */
-export const META_JSON_CORRECTION = "Return exactly one valid JSON object only: no prose or Markdown. Use the offered action names and exact schemas; for tools use status=needs_results with actions, and for a final answer use status=complete with answer.";
+export const META_JSON_CORRECTION = String.raw`Continue the latest user request: your previous reply was rejected and none of its actions ran. Return exactly one valid JSON object only—no prose or Markdown. For tools use status=needs_results with offered action names and exact arguments; do not say complete until successful tool results confirm the work. For a final answer use status=complete with answer. Escape quotes inside strings as \"; backslashes as \\; newlines as \n. Never put unescaped raw JSON inside an answer string.`;
 export const META_CORRECTION_MARKER = "[Kairo: your previous response was rejected;";
 
 /** Compact, explicit feedback attached to an unsuccessful Meta tool result. */

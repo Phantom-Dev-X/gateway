@@ -21,8 +21,11 @@ or user-declined actions. Rejected arguments and file content are not echoed. If
 should ask rather than guess. When a tool itself fails, Kairo returns a compact failed/rejected/redirected
 status with the tool's actual result and repeats the one-object JSON requirement; it tells Meta not to
 claim success or retry an unchanged call, and preserves a user's rejection. Validate results
-and use read-only live tests first. The bridge refuses messages over 60,000 bytes
-rather than silently truncating them.
+and use read-only live tests first. If Kairo rejects a Meta response, a VS Code notification offers
+**View received reply**. This opens the exact captured text (capped at 100,000 characters) in a local
+unsaved plaintext editor only after you click; it is not added to the chat or persisted in diagnostics.
+The reply may contain private prompts, code or file contents. The bridge refuses messages over
+60,000 bytes rather than silently truncating them.
 
 ## Visible messages and questions
 

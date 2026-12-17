@@ -10,6 +10,20 @@ import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { parsePlan, parseReceipt, parseDraft, PlanValidationError } from "./plan";
 import { gateTool, isCheckCommand, READ_TOOLS } from "./permissions";
 const execFileAsync = promisify(execFile);
+
+/** Offer an explicit, local-only way to inspect the exact Meta text rejected by JSON validation. */
+function offerMetaReplyInspection(error: MetaResponseError): void {
+  if (!error.rawReply || typeof vscode.window?.showWarningMessage !== "function") return;
+  const button = error.rawReplyTruncated ? "View first 100,000 characters" : "View received reply";
+  void vscode.window.showWarningMessage(
+    `Meta's reply was rejected before any actions from it ran. The received text may contain private prompts, code, or file contents. It will open locally as an unsaved document and will not be added to the chat or diagnostics log.`,
+    button,
+  ).then(async choice => {
+    if (choice !== button) return;
+    const document = await vscode.workspace.openTextDocument({ language: "plaintext", content: error.rawReply });
+    await vscode.window.showTextDocument(document, { preview: false });
+  }).catch(() => undefined);
+}
 import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gateway/client";
 import { MetaResponseError, metaInvalidFeedback, metaToolFailureFeedback } from "../gateway/meta";
 export { GatewayChatError, IncompleteStreamError } from "../gateway/client";
@@ -1287,6 +1301,7 @@ export class AgentLoop {
         } catch (e: any) {
           closeThinking();
           if (model === "META") {
+            if (e instanceof MetaResponseError && !signal.aborted && !opts?.quiet) offerMetaReplyInspection(e);
             // Validation occurs before ANY action from the reply can run. Only retry
             // that case, never an ambiguous send, timeout, disconnect or cancellation.
             if (e instanceof MetaResponseError && !signal.aborted && metaFormatRetries < 1) {
