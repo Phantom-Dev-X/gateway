@@ -1,60 +1,74 @@
-# Studio Bot: Kairo inbox (experimental)
+# Studio Bot local Meta AI bridge (experimental, Stage 2)
 
-This builds on the existing Studio Bot session code. **It is not yet a Meta AI bridge.** When enabled, it accepts Kairo messages into a short-lived in-memory inbox. There is currently no consumer: messages are not sent to WhatsApp, Meta AI, or any other recipient, and no replies are produced. Kairo has not yet been changed to use this API. Do not treat HTTP 202 as delivery.
+This is a local-only bridge from a trusted Kairo-side client to the linked
+WhatsApp Meta AI conversation. **Kairo does not use it yet.** Adding a model
+switch, generating prompts, parsing/validating model output, and enforcing the
+existing Kairo tool approvals are Stage 3; this bridge executes no tools.
 
-## Starting Studio Bot
+It uses the `first` → `inner` → `last` metadata observed in the owner's
+WhatsApp session. It matches the Meta reply's target message ID to the bridge's
+prompt and returns the decoded `last` text once. Raw `last` metadata alone is
+not considered an answer. Unknown stream formats, missing or undecoded final events, disconnects, and
+cancelled requests do not silently become successful results. The returned text
+is not JSON-validated at this stage. This exact bridge has only been tested offline with a simulated socket;
+real delivery, correlation and final-answer completeness are still unverified.
 
-Use Node.js 22.18 or later with built-in TypeScript type stripping (or an appropriately configured TypeScript runtime). Install dependencies with `corepack pnpm install --frozen-lockfile`. Studio Bot's entry point imports `.ts` files; Node 20 cannot run those imports directly. Its existing `npm test` references `tsx`, which this repository does not currently declare; the focused tests below do not need it.
+## Enable for terminal mode only
 
-The existing session code needs `TEST_SESSION_ID`, `DATABASE_URL`, and `SESSION_ENCRYPTION_KEY` in the process environment. The key must decode from base64 to exactly 32 bytes. The bot does **not** automatically load `.env`; set these variables in your shell or explicitly use a supported Node environment-file option. Supply the new, separate database only when ready; do not use the old database by accident. A URL alone may not be enough: the code expects `bot_private.auth_entries` with the columns and unique constraint used by `src/sessions/authState.js`, and the bundled certificate in `certs/prod-ca-2021.crt` must be appropriate for the new server. No schema was created and no database was contacted as part of this work.
+Use Node 22.18–24, install dependencies as documented in `META-AI-TESTING.md`,
+and link WhatsApp first. The bridge is disabled by default. In PowerShell, in the
+same shell that launches Studio Bot:
 
-Generate a distinct random inbox token, for example:
+```powershell
+$env:KAIRO_BRIDGE_ENABLED = 'true'
+$env:KAIRO_BRIDGE_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
+node terminal.js
+```
+
+Optional `KAIRO_BRIDGE_PORT` defaults to `4318`. This creates a new token for
+that shell session; a Kairo-side client must use exactly the same token. Treat
+it as a password: don't commit, share, or paste it into chat. No token is stored
+in Git or intentionally printed. Restarting the bot with the same environment
+reuses that shell's token; generating a new one requires configuring the client
+again. To turn the bridge off, stop the bot, remove the environment variables,
+and start it again.
+
+The server binds to **127.0.0.1 only**, requires the bearer token, refuses browser
+origins, and has no CORS support. Do not expose it through a tunnel or reverse
+proxy. Any process on the same machine holding the token can send to Meta AI,
+so protect the host and the token. Prompts and results go through the user's
+existing WhatsApp Meta AI chat, where they may remain in chat history and be
+processed by Meta. Avoid including credentials or unrelated private data.
+
+## API
+
+- `GET /v1/status`: with the token, reports `metaAiTransport: "ready"` only
+  while the transport is configured and the WhatsApp session reports connected.
+  This does **not** prove Meta AI delivery or response support.
+- `POST /v1/meta/reply`: JSON body containing exactly `{ "message": "..." }`;
+  a nonempty UTF-8 prompt up to 60,000 bytes. Only the fixed Meta AI JID is
+  supported—no recipient, executable action or arbitrary network URL is accepted.
+  Returns `{ "status": "completed", "reply": "..." }` only after a decoded,
+  correlated final reply. The returned text is untrusted and is not validated
+  as JSON or executed by the bridge.
+- A second request while one is pending returns HTTP 409. One request at a time
+  avoids mixing replies in the shared chat. Disconnects and timeouts return an
+  error. A failure/cancellation **does not prove the prompt wasn't delivered**;
+  nothing retries automatically. Late results are ignored.
+- The existing `POST /v1/requests`, `GET` and `DELETE /v1/requests/<id>` remain
+  the old in-memory inbox; HTTP 202 there still means **not sent**.
+
+This is not intended as an unrestricted public model API. Once Stage 3 is
+built, Kairo will validate the reply and continue applying its own permissions;
+Meta AI has no direct access to the local workspace.
+
+## Checks
 
 ```sh
-node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+node --test tests/meta-replies.test.js tests/meta-transport.test.js tests/kairo-bridge.test.js tests/terminal-bot.test.js
+npm run test:meta-native
 ```
 
-Set these process environment variables securely (do not commit or share them):
-
-- `KAIRO_BRIDGE_ENABLED=true` — omitted or `false` leaves the inbox off.
-- `KAIRO_BRIDGE_TOKEN` — the generated 43-character token. Use the same token in Kairo's server-side client; it is a password.
-- `KAIRO_BRIDGE_PORT` — optional; default `4318`.
-
-Then run `node index.js` and enter the WhatsApp number in international format, digits only. The current entry point asks for a number even for an already-linked session. The inbox starts only after session preparation succeeds. If its port cannot be bound, the bot continues without the inbox and reports an error. Check the logs; do not assume it started. The WhatsApp socket can connect later, and `/v1/status` reports its current state.
-
-## Manual `.msg` command
-
-Once the session is connected, send a message from the linked WhatsApp account containing:
-
-```text
-.msg 15551234567 Hello there
-.msg 867051314767696@bot Hello
-```
-
-Use an international number (the first number above is only an example), or an explicit `@s.whatsapp.net`, `@lid`, or `@bot` JID. The handler accepts this command only on a regular chat message marked `fromMe`; incoming messages from other people cannot trigger it. It uses `sock.sendMessage` and then reports that the send request completed or failed. Neither outcome confirms delivery. Bot JIDs are allowed for experiments but Meta AI delivery and reply handling are not yet verified. Do not automatically forward messages from other people.
-
-`messages.upsert` is an incoming-event notification; it is not the outbound send API. The command handler calls the reusable `sendDirectText` function. A future authenticated Kairo integration can call a shared send path directly after authorization instead of manufacturing an event and falsely setting `fromMe`. The existing Kairo inbox remains a separate non-delivering scaffold and is not wired to this command.
-
-The local tests simulate the WhatsApp socket and message events. No live messages have been sent. The result of sending to an experimental bot JID is unknown.
-
-## Local API
-
-The server binds **only** `127.0.0.1`, not a network interface. Kairo's backend must therefore run on the same machine and network namespace. Do not expose it with a tunnel or reverse proxy: it uses plain HTTP and is not designed for remote access. Browser-origin requests are rejected, and CORS is not enabled. Any local process holding the token can access it; protect the token and host.
-
-Every request requires `Authorization: Bearer <token>`:
-
-- `GET /v1/status` → `sessionStatus`, `metaAiTransport: "unavailable"`, and `pendingRequests`.
-- `POST /v1/requests` with `Content-Type: application/json` and exactly `{"message":"..."}` → HTTP 202 with an `id`, `status: "waiting_for_transport"`, and expiration time. Maximum message length: 8,000 UTF-16 code units; total body limit: 16 KiB. No recipient or executable action is accepted.
-- `GET /v1/requests/<id>` → waiting status, or 404 if cancelled/expired.
-- `DELETE /v1/requests/<id>` → cancel a waiting request.
-
-The inbox holds at most 20 requests for five minutes in process memory, then deletes them; a restart loses them immediately. When full, it returns 503. Do not place secrets or sensitive data in it. There is no persistence, replay protection, idempotency, delivery acknowledgement, or reply retrieval. A retry may create a duplicate. Only the bridge's internal memory holds message text; it is not returned by these endpoints or intentionally logged.
-
-## Local checks
-
-```sh
-node --test tests/direct-message.test.js tests/kairo-bridge.test.js tests/prompt-phone.test.js
-./node_modules/.bin/tsc --noEmit
-```
-
-Tests use a local HTTP listener and simulated status. They do not require a database, WhatsApp account, or Meta AI, and do not prove any of those integrations work. A future transport needs verified Meta AI support, reply correlation, connection/error handling, and an agreed Kairo contract before forwarding can be implemented safely. Kairo must remain in control of tool execution and approvals.
+`test:meta-native` includes a full local HTTP → real Baileys send path →
+synthetic authenticated encrypted reply → HTTP response test. The WebSocket,
+WhatsApp server, sender and Meta AI are simulated; no account was contacted.

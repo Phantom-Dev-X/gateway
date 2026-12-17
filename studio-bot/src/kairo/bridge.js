@@ -5,6 +5,8 @@ const MAX_BODY_BYTES = 16 * 1024
 const MAX_MESSAGE_LENGTH = 8000
 const MAX_REQUESTS = 20
 const RETENTION_MS = 5 * 60 * 1000
+const META_BODY_BYTES = 80 * 1024
+const META_PROMPT_BYTES = 60_000
 
 export function bridgeConfigFromEnv(env = process.env) {
     if (!env.KAIRO_BRIDGE_ENABLED || env.KAIRO_BRIDGE_ENABLED === 'false') return null
@@ -34,9 +36,9 @@ function writeJson(res, status, data) {
     res.end(JSON.stringify(data))
 }
 
-// This is only an in-memory inbox. There is deliberately no WhatsApp/Meta AI
-// transport: accepting a message must not pretend that Meta AI received it.
-export function createKairoBridge({ token, getSessionStatus = () => 'unknown', now = Date.now }) {
+// The legacy inbox remains unchanged. The separate opt-in Meta endpoint waits
+// for a correlated, decoded final response; it never exposes arbitrary JIDs.
+export function createKairoBridge({ token, getSessionStatus = () => 'unknown', now = Date.now, metaTransport = null }) {
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) {
         throw new Error('Invalid bridge token')
     }
@@ -68,7 +70,53 @@ export function createKairoBridge({ token, getSessionStatus = () => 'unknown', n
         if (req.method === 'GET' && path === '/v1/status') {
             let sessionStatus = 'unknown'
             try { sessionStatus = getSessionStatus() } catch { /* do not expose internal errors */ }
-            writeJson(res, 200, { sessionStatus, metaAiTransport: 'unavailable', pendingRequests: requests.size })
+            writeJson(res, 200, { sessionStatus, metaAiTransport: metaTransport && sessionStatus === 'connected' ? 'ready' : 'unavailable', pendingRequests: requests.size })
+            return
+        }
+        if (req.method === 'POST' && path === '/v1/meta/reply') {
+            if (!metaTransport) { req.resume(); return writeJson(res, 503, { error: 'Meta AI transport unavailable' }) }
+            if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) {
+                req.resume(); return writeJson(res, 415, { error: 'Content-Type must be application/json' })
+            }
+            if (Number(req.headers['content-length'] ?? 0) > META_BODY_BYTES) {
+                req.resume(); return writeJson(res, 413, { error: 'Request too large' })
+            }
+            let size = 0, rejected = false
+            const chunks = []
+            req.on('data', chunk => {
+                size += chunk.length
+                if (size > META_BODY_BYTES) {
+                    rejected = true; chunks.length = 0
+                    writeJson(res, 413, { error: 'Request too large' }); req.resume()
+                } else if (!rejected) chunks.push(chunk)
+            })
+            req.on('end', async () => {
+                if (rejected || res.destroyed) return
+                let body
+                try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch {
+                    return writeJson(res, 400, { error: 'Invalid JSON' })
+                }
+                if (!body || typeof body !== 'object' || Array.isArray(body) ||
+                    Object.keys(body).length !== 1 || typeof body.message !== 'string' ||
+                    !body.message.trim() || Buffer.byteLength(body.message, 'utf8') > META_PROMPT_BYTES) {
+                    return writeJson(res, 400, { error: 'Expected one nonempty message of at most 60000 UTF-8 bytes' })
+                }
+                const controller = new AbortController()
+                const closed = () => { if (!res.writableEnded) controller.abort() }
+                res.once('close', closed)
+                try {
+                    const reply = await metaTransport.request(body.message, { signal: controller.signal })
+                    writeJson(res, 200, { status: 'completed', reply })
+                } catch (error) {
+                    if (controller.signal.aborted) return
+                    const reason = String(error?.message ?? '')
+                    if (/already pending/.test(reason)) return writeJson(res, 409, { error: 'Meta AI is handling another request' })
+                    if (/not connected|disconnected|session changed/.test(reason)) return writeJson(res, 503, { error: 'WhatsApp connection unavailable; delivery may be unknown' })
+                    if (/timeout/.test(reason)) return writeJson(res, 504, { error: 'Meta AI did not complete; delivery may be unknown' })
+                    return writeJson(res, 502, { error: 'Meta AI request failed; delivery may be unknown' })
+                } finally { res.removeListener('close', closed) }
+            })
+            req.on('error', () => {})
             return
         }
         const requestMatch = /^\/v1\/requests\/([0-9a-f-]{36})$/.exec(path ?? '')
@@ -126,15 +174,16 @@ export function createKairoBridge({ token, getSessionStatus = () => 'unknown', n
         req.on('error', () => { /* connection closed; never log request contents */ })
     })
     server.maxConnections = 32
-    server.timeout = 15_000
+    // A valid Meta reply can take longer than 15 seconds.
+    server.timeout = 150_000
     server.headersTimeout = 10_000
     server.requestTimeout = 15_000
-    server.on('close', () => { clearInterval(timer); requests.clear() })
+    server.on('close', () => { clearInterval(timer); requests.clear(); metaTransport?.detach('Kairo bridge stopped') })
     return server
 }
 
-export function startKairoBridge(config, getSessionStatus) {
-    const server = createKairoBridge({ token: config.token, getSessionStatus })
+export function startKairoBridge(config, getSessionStatus, metaTransport = null) {
+    const server = createKairoBridge({ token: config.token, getSessionStatus, metaTransport })
     return new Promise((resolve, reject) => {
         server.once('error', reject)
         server.listen(config.port, '127.0.0.1', () => {

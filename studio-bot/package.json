@@ -8,7 +8,7 @@
     "start": "node web.js",
     "test:pairing": "node --test tests/pairing-site.test.js tests/meta-test.test.js tests/direct-message.test.js",
     "terminal": "node terminal.js",
-    "test:meta-native": "node --experimental-test-module-mocks --test tests/meta-native-offline.test.js tests/meta-test.test.js"
+    "test:meta-native": "node --experimental-test-module-mocks --test tests/meta-native-offline.test.js tests/meta-replies.test.js tests/meta-transport.test.js tests/meta-test.test.js"
   },
   "keywords": [],
   "author": "",

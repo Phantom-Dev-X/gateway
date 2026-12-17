@@ -5,6 +5,7 @@ import { classifyDisconnect } from './disconnect.js'
 export function attachSessionEvents(socket, session) {
     let saveQueue = Promise.resolve()
     let saveFailed = false
+    session.metaTransport?.attach(socket, session)
     // Existing diagnostics are opt-in: identifiers are sensitive.
     if (process.env.STUDIO_META_DIAGNOSTICS === '1' && socket.ws?.on) {
         socket.ws.on('CB:message', (node) => {
@@ -105,6 +106,7 @@ export function attachSessionEvents(socket, session) {
         for (const message of messages) {
 
 
+            if (session.metaTransport?.ownsMessage(message)) continue
             handleMessage(socket, message, now).catch(() => {
                 console.error('Could not handle an incoming message.')
             })
@@ -115,6 +117,7 @@ export function attachSessionEvents(socket, session) {
         if (saveFailed || !Array.isArray(updates)) return
         for (const item of updates) {
             if (!item?.key || !item.update?.message) continue
+            if (session.metaTransport?.ownsMessage({ key: item.key })) continue
             forwardMetaTestReply(socket, { key: item.key, message: item.update.message }).catch(() => {
                 console.error('Could not forward a possible Meta AI update.')
             })

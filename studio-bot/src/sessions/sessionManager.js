@@ -28,6 +28,7 @@ export async function prepareSession(sessionId, dependencies = {}) {
         id: sessionId,
         status: 'preparing',
         auth: null,
+        metaTransport: dependencies.metaTransport ?? null,
     }
 
     // Register first so this process rejects a duplicate session ID.

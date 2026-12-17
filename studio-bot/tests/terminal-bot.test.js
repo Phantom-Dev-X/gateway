@@ -113,3 +113,29 @@ test('actual local auth files persist and resume without any database', async ()
         await rm(dir, { recursive: true, force: true })
     }
 })
+
+test('optional local Meta bridge uses terminal session and is off by default', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'studio-terminal-bridge-'))
+    const auth = { state: { creds: { registered: true }, keys: {} }, saveCreds: async () => {} }
+    const socket = { ev: new EventEmitter(), ws: new EventEmitter() }
+    const logs = []
+    const config = { token: 'A'.repeat(43), port: 0 }
+    try {
+        const session = await startTerminalBot({
+            authDir: dir, makeAuthState: async () => auth, createSocket: () => socket,
+            sessionId: 'termux-test-bridge', log: s => logs.push(s), bridgeConfig: config,
+        })
+        assert.equal(session.kairoBridge.address().address, '127.0.0.1')
+        assert.ok(session.metaTransport)
+        socket.ev.emit('connection.update', { connection: 'open' })
+        const base = `http://127.0.0.1:${session.kairoBridge.address().port}`
+        const status = await fetch(base + '/v1/status', { headers: { authorization: `Bearer ${config.token}` } }).then(res => res.json())
+        assert.equal(status.metaAiTransport, 'ready')
+        assert.ok(logs.some(s => s.includes('Kairo Meta bridge listening')))
+        session.kairoBridge.closeAllConnections()
+        await new Promise(resolve => session.kairoBridge.close(resolve))
+    } finally {
+        removeSession('termux-test-bridge')
+        await rm(dir, { recursive: true, force: true })
+    }
+})

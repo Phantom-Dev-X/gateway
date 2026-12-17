@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url'
 import { useMultiFileAuthState } from '@whiskeysockets/baileys'
 import { promptPhoneNumber } from './prompt.js'
 import { startSession } from '../sessions/sessionManager.js'
+import { bridgeConfigFromEnv, startKairoBridge } from '../kairo/bridge.js'
+import { MetaTransport } from '../kairo/metaTransport.js'
 
 const defaultAuthDir = fileURLToPath(new URL('../../auth/termux/', import.meta.url))
 
@@ -17,6 +19,9 @@ export async function startTerminalBot({
     log = console.log,
     logError = console.error,
     sessionId = 'termux-local',
+    bridgeConfig = bridgeConfigFromEnv(),
+    makeMetaTransport = () => new MetaTransport(),
+    startBridge = startKairoBridge,
 } = {}) {
     await mkdir(authDir, { recursive: true, mode: 0o700 })
     const auth = await makeAuthState(authDir)
@@ -27,6 +32,7 @@ export async function startTerminalBot({
         phoneNumber = await askPhone()
         log('Requesting a WhatsApp pairing code. This can take a moment...')
     }
+    const metaTransport = bridgeConfig ? makeMetaTransport() : null
     const session = await beginSession(sessionId, {
         phoneNumber,
         onCode: code => {
@@ -38,8 +44,18 @@ export async function startTerminalBot({
         },
     }, {
         createAuthState: async () => auth,
+        ...(metaTransport ? { metaTransport } : {}),
         ...(createSocket ? { createSocket } : {}),
     })
-    log('Keep Termux running. After WhatsApp connects, try .sendmetanum in your own WhatsApp chat.')
+    if (bridgeConfig) {
+        try {
+            session.kairoBridge = await startBridge(bridgeConfig, () => session.status, metaTransport)
+            log(`Kairo Meta bridge listening on 127.0.0.1:${bridgeConfig.port}.`)
+        } catch {
+            metaTransport.detach('Kairo bridge could not start')
+            logError('Could not start the Kairo Meta bridge; Studio Bot remains available.')
+        }
+    }
+    log('Keep Studio Bot running. Use .sendmetareal in your self chat to test Meta AI.')
     return session
 }

@@ -36,10 +36,16 @@ export function parseDirectMessageCommand(text) {
 
 // Shared callable operation for a future trusted Kairo integration. It does not
 // synthesize messages.upsert events or make decisions about remote authorization.
-export async function sendDirectText(socket, jid, text) {
-    const id = '3EB0' + randomBytes(9).toString('hex').toUpperCase()
+export function newDirectMessageId() {
+    return '3EB0' + randomBytes(9).toString('hex').toUpperCase()
+}
+
+export async function sendDirectText(socket, jid, text, { messageId = newDirectMessageId() } = {}) {
+    const id = messageId
+    if (typeof id !== 'string' || !/^3EB0[0-9A-F]{18}$/.test(id)) throw new Error('Invalid message ID')
     const now = Date.now()
     for (const [key, expiry] of sentMessageIds) if (expiry <= now) sentMessageIds.delete(key)
+    if (sentMessageIds.has(id)) throw new Error('Message ID already used')
     if (sentMessageIds.size >= MAX_TRACKED_SENDS) throw new Error('Too many recent sends to safely track')
     sentMessageIds.set(id, now + ECHO_RETENTION_MS)
     try {

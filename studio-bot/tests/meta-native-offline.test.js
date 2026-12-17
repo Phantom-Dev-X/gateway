@@ -186,3 +186,91 @@ test('offline command sends to native bot and forwards an authenticated simulate
         cancelMetaTest(sock, ME_PN)
     })
 })
+
+test('reply tracker consumes decoded first/inner/last from real offline Baileys socket once', async () => {
+    const { MetaReplyTracker } = await import('../src/kairo/metaReplies.js')
+    await withSocket(async sock => {
+        const tracker = new MetaReplyTracker({ timeoutMs: 1500 })
+        const SECRET = Uint8Array.from({ length: 32 }, (_, i) => i)
+        const outcome = tracker.begin('PROMPT_ABC')
+        sock.ws.on('CB:message', node => tracker.observeRaw(node))
+        sock.ev.on('messages.upsert', ({ messages }) => messages.forEach(msg => tracker.observeMessage(msg)))
+        await sock.relayMessage(BOT, { conversation: 'hello', messageContextInfo: { messageSecret: SECRET } }, { messageId: 'PROMPT_ABC' })
+        const makeReply = (id, edit, text) => {
+            const message = edit === 'first'
+                ? { extendedTextMessage: { text } }
+                : { protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT, editedMessage: { extendedTextMessage: { text } } } }
+            const iv = Buffer.alloc(12, edit === 'first' ? 1 : edit === 'inner' ? 2 : 3)
+            const payload = baileys.nodeMessageSecretCrypto.encryptBotMessage(
+                proto.Message.encode(message).finish(), SECRET, iv,
+                { msgId: 'REPLY_FIRST', targetSender: '15550009999@lid', botJid: BOT }
+            )
+            return {
+                tag: 'message', attrs: { id, from: BOT, t: '1700000000', type: 'text' },
+                content: [
+                    { tag: 'bot', attrs: { edit, edit_target_id: edit === 'first' ? '' : 'REPLY_FIRST' } },
+                    { tag: 'meta', attrs: { target_id: 'PROMPT_ABC' } },
+                    { tag: 'enc', attrs: { v: '2', type: 'msmsg' }, content: proto.MessageSecretMessage.encode({ version: 0, encIv: iv, encPayload: payload }).finish() },
+                ],
+            }
+        }
+        sock.ws.emit('CB:message', makeReply('REPLY_FIRST', 'first', '{"answer":'))
+        sock.ws.emit('CB:message', makeReply('REPLY_INNER', 'inner', '{"answer":"he'))
+        sock.ws.emit('CB:message', makeReply('REPLY_LAST', 'last', '{"answer":"hello"}'))
+        const flusher = setInterval(() => sock.ev.flush(), 10)
+        try {
+            assert.equal(await outcome, '{"answer":"hello"}')
+        } finally { clearInterval(flusher) }
+    })
+})
+
+test('local bridge round trip through real Baileys socket and synthetic encrypted Meta stream', async () => {
+    const { MetaTransport } = await import('../src/kairo/metaTransport.js')
+    const { createKairoBridge } = await import('../src/kairo/bridge.js')
+    const { attachSessionEvents } = await import('../src/sessions/sessionEvents.js')
+    await withSocket(async (sock, encrypted) => {
+        const sends = []
+        const originalSend = sock.sendMessage.bind(sock)
+        sock.sendMessage = async (...args) => { sends.push(args); return originalSend(...args) }
+        const transport = new MetaTransport()
+        const session = { status: 'connected', metaTransport: transport, auth: { saveCreds: async () => {} } }
+        attachSessionEvents(sock, session)
+        const token = 'B'.repeat(43)
+        const server = createKairoBridge({ token, metaTransport: transport, getSessionStatus: () => session.status })
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+        const flusher = setInterval(() => sock.ev.flush(), 10)
+        try {
+            const response = fetch(`http://127.0.0.1:${server.address().port}/v1/meta/reply`, {
+                method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Give JSON' }),
+            })
+            const deadline = Date.now() + 1500
+            while ((!sends.length || !encrypted.some(x => x.jid === BOT)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+            assert.ok(sends.length && encrypted.some(x => x.jid === BOT), 'bridge should send via real socket')
+            const promptId = sends[0][2].messageId
+            const prompt = proto.Message.decode(unpadRandomMax16(encrypted.find(x => x.jid === BOT).data))
+            const secret = prompt.messageContextInfo.messageSecret
+            const reply = (id, edit, text) => {
+                const message = edit === 'first' ? { extendedTextMessage: { text } }
+                    : { protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT, editedMessage: { extendedTextMessage: { text } } } }
+                const iv = Buffer.alloc(12, edit === 'first' ? 1 : edit === 'inner' ? 2 : 3)
+                const cipher = baileys.nodeMessageSecretCrypto.encryptBotMessage(proto.Message.encode(message).finish(), secret, iv,
+                    { msgId: 'BRIDGE_REPLY_FIRST', targetSender: '15550009999@lid', botJid: BOT })
+                return { tag: 'message', attrs: { id, from: BOT, t: '1700000000', type: 'text' }, content: [
+                    { tag: 'bot', attrs: { edit, edit_target_id: edit === 'first' ? '' : 'BRIDGE_REPLY_FIRST' } },
+                    { tag: 'meta', attrs: { target_id: promptId } },
+                    { tag: 'enc', attrs: { v: '2', type: 'msmsg' }, content: proto.MessageSecretMessage.encode({ version: 0, encIv: iv, encPayload: cipher }).finish() },
+                ] }
+            }
+            sock.ws.emit('CB:message', reply('BRIDGE_REPLY_FIRST', 'first', '{"value":'))
+            sock.ws.emit('CB:message', reply('BRIDGE_REPLY_INNER', 'inner', '{"value":"te'))
+            sock.ws.emit('CB:message', reply('BRIDGE_REPLY_LAST', 'last', '{"value":"test"}'))
+            const res = await response
+            assert.equal(res.status, 200)
+            assert.deepEqual(await res.json(), { status: 'completed', reply: '{"value":"test"}' })
+        } finally {
+            clearInterval(flusher)
+            server.closeAllConnections()
+            await new Promise(resolve => server.close(resolve))
+        }
+    })
+})
