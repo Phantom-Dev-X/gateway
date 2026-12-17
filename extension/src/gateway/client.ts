@@ -1,4 +1,5 @@
-import { buildMetaPrompt, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError } from "./meta";
+import { createHash } from "crypto";
+import { buildMetaPrompt, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, describeMetaReply, logMeta } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
@@ -54,7 +55,18 @@ export class IncompleteStreamError extends Error {
 /** A provider error that means "your reply called tools that do not exist" (not a dropped connection). */
 const TOOL_REJECTION = /hallucinat|tool call|tool_call|function call/i;
 
+type MetaContext = { chatId: string; systemHash: string; toolsHash: string; expectedIds?: string[]; expectedText?: string; correctionTurn?: string };
+const metaHash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
 export class GatewayClient {
+  private metaContext?: MetaContext;
+  private metaEpoch = 0;
+  resetMetaContext() { this.metaEpoch++; this.metaContext = undefined; }
+  logMetaToolError(rejected: boolean, name: string, output: string) {
+    const tool = ["read_file", "write_file", "edit_file", "list_files", "run_command", "get_problems"].includes(name) ? name : "other";
+    const code = rejected ? "user_rejected" : /ENOENT|no such file|file not found|does not exist/i.test(output) ? "not_found" : /EACCES|EPERM|permission denied/i.test(output) ? "permission_error" : /unsaved|dirty|conflict|changed since|SHA-256 mismatch/i.test(output) ? "editor_conflict" : "tool_failed";
+    logMeta(this.meta, { event: "tool_error", outcome: rejected ? "rejected" : "error", code, tool });
+  }
   constructor(private baseUrl: string, private readonly meta?: MetaBridgeConfig) {}
 
   setUrl(url: string) {
@@ -239,6 +251,8 @@ export class GatewayClient {
       gateway_retry_cut_off?: boolean;
       /** This chat's mode (several chats can run at once, each in its own mode). */
       gateway_mode?: GatewayMode;
+      /** Local-only continuity marker; never sent to WhatsApp or the free gateway. */
+      gateway_meta_chat_id?: string;
     },
     onDelta: (text: string) => void,
     signal?: AbortSignal,
@@ -260,11 +274,41 @@ export class GatewayClient {
     modelName?: string;
   }> {
     if (body.model === "META") {
-      const prompt = buildMetaPrompt(body.messages, body.tools);
-      const raw = await callMetaBridge(this.meta, prompt, signal);
+      const epoch = this.metaEpoch;
+      const msgs: any[] = Array.isArray(body.messages) ? body.messages : [];
+      const chatId = body.gateway_meta_chat_id || "";
+      const systemHash = metaHash(msgs.filter(m => m?.role === "system"));
+      const toolsHash = metaHash(body.tools || []);
+      const lastAssistant = [...msgs].reverse().find(m => m?.role === "assistant");
+      const previous = this.metaContext;
+      const last = msgs.at(-1);
+      const correction = !!previous?.correctionTurn && previous.correctionTurn === body.gateway_turn_id && last?.role === "user" && typeof last.content === "string" && last.content.startsWith("[Kairo: your previous response was rejected;");
+      const matchingReply = !!previous && (!!previous.expectedText && lastAssistant?.content === previous.expectedText || !!previous.expectedIds?.length && previous.expectedIds.every(id => lastAssistant?.tool_calls?.some((t: any) => t.id === id)));
+      const followUp = !!chatId && previous?.chatId === chatId && (!!matchingReply || correction);
+      const prompt = buildMetaPrompt(body.messages, body.tools, {
+        followUp, refreshSystem: !followUp || previous?.systemHash !== systemHash,
+        refreshTools: !followUp || previous?.toolsHash !== toolsHash,
+      });
+      let raw: string;
+      try { raw = await callMetaBridge(this.meta, prompt, signal); }
+      catch (error) { if (epoch === this.metaEpoch) this.metaContext = undefined; throw error; }
+      const next: MetaContext | undefined = chatId ? { chatId, systemHash, toolsHash } : undefined;
       let parsed: ReturnType<typeof parseMetaActionResponse>;
       try { parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools) : { content: raw, toolCalls: [], finishReason: "stop" }; }
-      catch (e: any) { throw new MetaResponseError(String(e?.message || "Meta AI returned an invalid reply. No actions were run.")); }
+      catch (e: any) {
+        const message = String(e?.message || "");
+        const code = /invalid JSON/i.test(message) ? "invalid_json" : /unavailable action/i.test(message) ? "unavailable_action" : /parameters are invalid/i.test(message) ? "invalid_parameters" : /invalid action response|invalid final answer|invalid response object|invalid action\./i.test(message) ? "invalid_envelope" : "other_validation";
+        logMeta(this.meta, { ...describeMetaReply(raw, "invalid"), code });
+        if (next) next.correctionTurn = body.gateway_turn_id;
+        if (epoch === this.metaEpoch) this.metaContext = next;
+        throw new MetaResponseError(String(e?.message || "Meta AI returned an invalid reply. No actions were run."));
+      }
+      logMeta(this.meta, describeMetaReply(raw, "accepted"));
+      if (next) {
+        if (parsed.toolCalls.length) next.expectedIds = parsed.toolCalls.map(t => t.id);
+        else if (parsed.content) next.expectedText = parsed.content;
+      }
+      if (epoch === this.metaEpoch) this.metaContext = next;
       const route = { group: "META", label: "WhatsApp / Meta AI" };
       onRoute?.(route);
       if (parsed.content) onDelta(parsed.content);

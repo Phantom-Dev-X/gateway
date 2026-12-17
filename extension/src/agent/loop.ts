@@ -1095,6 +1095,8 @@ export class AgentLoop {
     };
     const baseTools = TOOLS.filter((t) => {
       const n = t.function.name;
+      // Meta mode does not silently send workspace context to a free-API side model.
+      if (model === "META" && ["ask_haiku", "ask_sonnet", "ask_opus"].includes(n)) return false;
       // Plan mode may run commands that only look at things (checked per call below).
       if (readOnlyTools && isMutating(n) && !(n === "run_command" && inspectOnly)) return false;
       if (n === "offer_plan_finalization" && (mode !== "plan" || opts?.stage || opts?.reviewOnly)) return false;
@@ -1267,6 +1269,7 @@ export class AgentLoop {
             gateway_min_output_tokens: MIN_REPLY_ROOM,
             ...(avoidModel ? { gateway_retry_cut_off: true } : {}),
             gateway_mode: mode,
+            ...(model === "META" && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
           },
           onDelta,
           signal,
@@ -1727,6 +1730,7 @@ export class AgentLoop {
             editRecoveryAttempts++;
             toolOutput += " Re-read the current file and retry with fresh exact context or a SHA-256-verified range. Do not use a guessed line number.";
           }
+          if (model === "META" && !toolOk) this.gateway.logMetaToolError?.(userRejected, tc.name, toolOutput);
           if (toolOk || userSteered) {
             consecutiveReadOnlyFailures = 0;
           } else if (readOnlyFailure) {

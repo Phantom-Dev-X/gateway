@@ -82,11 +82,11 @@ test('real Kairo agent executes a simulated read and sends its result back throu
       : JSON.stringify({status:'complete',answer:'The fixture contains example.txt.'});},detach(){}}});
     await new Promise(r=>server.listen(0,'127.0.0.1',r));
     const gateway=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
-    agent=new m.exports.AgentLoop({gateway,post:e=>events.push(e),getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    agent=new m.exports.AgentLoop({gateway,chatId:'integration-chat',post:e=>events.push(e),getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('List files in this folder.',[],'META',{turnId:'fixture'});
     assert.equal(result.error,undefined,JSON.stringify(events.filter(e=>e.type==='error')));
     assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='list_files'&&e.ok),JSON.stringify(events));
-    assert.equal(prompts.length,2);assert.match(prompts[1],/example.txt/);assert.match(result.output,/example.txt/);
+    assert.equal(prompts.length,2);assert.match(prompts[1],/example.txt/);assert.match(prompts[1],/CURRENT REQUEST AND LATEST TOOL RESULTS/);assert.doesNotMatch(prompts[1],/AVAILABLE KAIRO TOOLS/);assert.match(result.output,/example.txt/);
     assert.equal(fs.readFileSync(path.join(root,'example.txt'),'utf8'),'harmless fixture');
   } finally { agent?.dispose(); if(server) await new Promise(r=>server.close(r)); Module._load=old; fs.rmSync(root,{recursive:true,force:true}); }
 });
@@ -175,4 +175,69 @@ test('an actual missing-file tool error is sent back to Meta as a tool result', 
     assert.equal(prompts.length,2);assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='read_file'&&!e.ok));
     assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('the user’s exact valid list_files JSON passes the real current tool schema', () => {
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-defs-bundle');
+  const text='{"status":"needs_results","actions":[{"action":"list_files","arguments":{"dir":"","depth":1}}]}';
+  const r=parseMetaActionResponse(text,TOOL_DEFS);assert.equal(r.toolCalls[0].name,'list_files');assert.deepEqual(JSON.parse(r.toolCalls[0].arguments),{dir:'',depth:1});
+});
+
+test('same chat uses compact follow-ups, but chat, rules, tool and history changes refresh as needed', async () => {
+  const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='h'.repeat(43),prompts=[];
+  const transport={async request(msg){prompts.push(msg);return prompts.length===1?JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'a.ts'}}]}):JSON.stringify({status:'complete',answer:'Done.'})},detach(){}};
+  const server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try{
+    const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
+    const def=[{type:'function',function:{name:'read_file',description:'TOOL_DEFINITION_MARKER',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']}}}];
+    const initial=[{role:'system',content:'SYSTEM_RULE_MARKER'},{role:'user',content:'read a.ts'}];
+    const body={model:'META',messages:initial,tools:def,stream:true,gateway_meta_chat_id:'chat-a',gateway_turn_id:'turn-a'};
+    const first=await client.chatStream(body,()=>{});
+    const assistant={role:'assistant',content:null,tool_calls:first.tool_calls.map(t=>({id:t.id,type:'function',function:{name:t.name,arguments:t.arguments}}))};
+    const secondMessages=[...initial,assistant,{role:'tool',tool_call_id:first.tool_calls[0].id,content:'LATEST_TOOL_RESULT'}];
+    await client.chatStream({...body,messages:secondMessages},()=>{});
+    assert.match(prompts[0],/SYSTEM_RULE_MARKER/);assert.match(prompts[0],/TOOL_DEFINITION_MARKER/);
+    assert.doesNotMatch(prompts[1],/SYSTEM_RULE_MARKER/);assert.doesNotMatch(prompts[1],/TOOL_DEFINITION_MARKER/);assert.match(prompts[1],/LATEST_TOOL_RESULT/);assert.match(prompts[1],/read a.ts/);
+    const next=[...secondMessages,{role:'assistant',content:'Done.'},{role:'user',content:'new goal'}];
+    await client.chatStream({...body,messages:next,gateway_meta_chat_id:'chat-b'},()=>{});
+    assert.match(prompts[2],/SYSTEM_RULE_MARKER/);assert.match(prompts[2],/TOOL_DEFINITION_MARKER/);
+    const changedRules=next.map(x=>x.role==='system'?{...x,content:'NEW_SYSTEM_RULE'}:x);changedRules.push({role:'assistant',content:'Done.'},{role:'user',content:'next'});
+    await client.chatStream({...body,messages:changedRules,gateway_meta_chat_id:'chat-b'},()=>{});
+    assert.match(prompts[3],/NEW_SYSTEM_RULE/);assert.doesNotMatch(prompts[3],/TOOL_DEFINITION_MARKER/);
+    const changedTools=[...def,{type:'function',function:{name:'extra',description:'NEW_TOOL_SCHEMA',parameters:{type:'object',properties:{}}}}];
+    const afterRules=[...changedRules,{role:'assistant',content:'Done.'},{role:'user',content:'another'}];
+    await client.chatStream({...body,messages:afterRules,tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
+    assert.match(prompts[4],/NEW_TOOL_SCHEMA/);assert.doesNotMatch(prompts[4],/NEW_SYSTEM_RULE/);
+    const divergent=[...afterRules,{role:'assistant',content:'a free model answered instead'},{role:'user',content:'follow up'}];
+    await client.chatStream({...body,messages:divergent,tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
+    assert.match(prompts[5],/NEW_SYSTEM_RULE/);assert.match(prompts[5],/NEW_TOOL_SCHEMA/);
+    client.resetMetaContext();
+    await client.chatStream({...body,messages:[...divergent,{role:'assistant',content:'Done.'},{role:'user',content:'resume'}],tools:changedTools,gateway_meta_chat_id:'chat-b'},()=>{});
+    assert.match(prompts[6],/NEW_SYSTEM_RULE/);assert.match(prompts[6],/NEW_TOOL_SCHEMA/);
+  }finally{await new Promise(r=>server.close(r))}
+});
+
+test('correction after invalid JSON sends brief feedback without repeating the full primer', async () => {
+  const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='i'.repeat(43),prompts=[],events=[];
+  const transport={async request(msg){prompts.push(msg);return prompts.length===1?'not JSON':JSON.stringify({status:'complete',answer:'okay'})},detach(){}};
+  const server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try{
+    const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port,log:e=>events.push(e)});
+    const initial=[{role:'system',content:'SYSTEM_PRIMER_MARKER'},{role:'user',content:'task'}];const body={model:'META',messages:initial,tools,stream:true,gateway_meta_chat_id:'chat',gateway_turn_id:'turn'};
+    await assert.rejects(client.chatStream(body,()=>{}),/invalid JSON/);
+    await client.chatStream({...body,messages:[...initial,{role:'user',content:'[Kairo: your previous response was rejected; fix it]'}]},()=>{});
+    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/previous response was rejected/);
+    assert.equal(events[0].outcome,'invalid');assert.equal(events[0].json,false);assert.equal(events[0].code,'invalid_json');assert.doesNotMatch(JSON.stringify(events),/not JSON/);
+  }finally{await new Promise(r=>server.close(r))}
+});
+
+test('diagnostic log records only safe metadata and never message content, paths or tokens', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-diagnostics-'));
+  try{
+    const {MetaDiagnosticLog}=load('src/host/metaDiagnostics.ts','meta-diag-bundle');const {describeMetaReply}=load('src/gateway/meta.ts','meta-diag-summary');
+    const log=new MetaDiagnosticLog(root),raw=JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'secret-file.txt',content:'PRIVATE_CONTENT'}}]});
+    log.record(describeMetaReply(raw,'invalid'));log.record({event:'bridge_error',outcome:'error',code:'http_error',httpStatus:401,secret:'LEAKED_TOKEN'});
+    const data=fs.readFileSync(await log.ensure(),'utf8');assert.doesNotMatch(data,/PRIVATE_CONTENT|secret-file|LEAKED_TOKEN|write_file/);
+    const lines=data.trim().split('\n').map(JSON.parse);assert.equal(lines[0].json,true);assert.equal(lines[0].status,'needs_results');assert.equal(lines[0].actionCount,1);assert.match(lines[0].sha256Trimmed,/^[a-f0-9]{64}$/);assert.equal(lines[1].httpStatus,401);
+  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });

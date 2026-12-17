@@ -1,3 +1,4 @@
+import type { MetaDiagnosticLog } from "./metaDiagnostics";
 import { buildHandover, handoverFromEntries } from "../agent/handover";
 import { SupabaseSettings } from "./supabaseSettings";
 import * as vscode from "vscode";
@@ -102,11 +103,12 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     private readonly globalState: vscode.Memento,
     private readonly workspaceState: vscode.Memento = globalState,
     storageUri?: vscode.Uri,
-    secrets?: vscode.SecretStorage
+    secrets?: vscode.SecretStorage,
+    metaDiagnostics?: MetaDiagnosticLog
   ) {
     this.chats = new ChatStore(this.workspaceState);
     this.model = config.defaultModel();
-    this.gateway = new GatewayClient(config.gatewayUrl(), { getToken: async () => await secrets?.get("kairo.metaBridgeToken"), getPort: config.metaBridgePort });
+    this.gateway = new GatewayClient(config.gatewayUrl(), { getToken: async () => await secrets?.get("kairo.metaBridgeToken"), getPort: config.metaBridgePort, log: entry => metaDiagnostics?.record(entry) });
     this.supabase = new SupabaseSettings(this.gateway, this.workspaceState, (m) => this.post(m));
     this.recoverInterrupted();
     this.queue = this.loadQueue();
@@ -155,6 +157,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   }
 
   stopGeneration() { this.cur.loop.stop(); }
+  refreshMetaInstructions() { this.gateway.resetMetaContext(); }
 
   /* ---------------- chats running side by side ---------------- */
 

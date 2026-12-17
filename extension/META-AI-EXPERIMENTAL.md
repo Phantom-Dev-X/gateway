@@ -6,9 +6,14 @@ bridge assumes the decoded `last` update contains the complete answer. That is
 not yet confirmed in a live bridge session. Offline tests cannot prove it.
 
 The model picker has **Meta AI (experimental)** in addition to the existing free
-API choices. Meta receives the current instructions, recent user/assistant/tool
-messages and tool descriptions in the linked WhatsApp chat. WhatsApp history
-may be unrelated or unavailable; Kairo keeps its own history. Kairo may omit
+API choices. The first request sends current instructions and available tool
+schemas. Follow-ups normally send the latest request or tool results plus short
+format/safety reminders. Kairo resends changed instructions or tool schemas and
+re-primes on chat switches, uncertain delivery or history discontinuity.
+WhatsApp history may be unrelated, incomplete, reset or unavailable; Meta may
+forget it and Kairo cannot detect that reliably. Kairo keeps its own history.
+If WhatsApp history was cleared, or Meta seems confused, run **Kairo: Refresh
+Meta AI instructions** before the next request; this does not clear any chat. Kairo may omit
 older messages, and tells you this. A request too large for the bridge is refused,
 not silently shortened. Do not send passwords, tokens or private material you
 do not want Meta to process or retain.
@@ -57,6 +62,18 @@ restart it with a newly generated token you must update Kairo's token as well.
 Default port is `4318` on loopback; if you set `KAIRO_BRIDGE_PORT`, match it in
 the application-level `kairo.metaBridgePort` setting. Do not expose the bridge
 on the internet or share its bearer token.
+
+## Diagnostic log
+
+Use **Kairo: Open Meta AI diagnostic log** in the VS Code Command Palette, then
+save/share the file if needed after reviewing it. Kairo records reply shape,
+trimmed byte count and SHA-256 digest, validation category, and bridge/tool error
+categories. It does not intentionally log prompts, response bodies, tool arguments,
+file names, phone numbers or tokens. A hash can reveal whether a known short
+message matches; share only if comfortable. The log is limited to about 1 MB plus
+one rotated previous file. The command opens the current file, which contains
+only events recorded after this version was installed. It cannot identify earlier
+errors. No content is sent anywhere automatically.
 
 ## Live check: harmless only
 

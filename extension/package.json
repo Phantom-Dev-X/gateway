@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.44",
+  "version": "0.16.45",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -76,6 +76,14 @@
       {
         "command": "kairo.setMetaBridgeToken",
         "title": "Kairo: Set Meta AI bridge token"
+      },
+      {
+        "command": "kairo.openMetaDiagnostics",
+        "title": "Kairo: Open Meta AI diagnostic log"
+      },
+      {
+        "command": "kairo.refreshMetaInstructions",
+        "title": "Kairo: Refresh Meta AI instructions"
       }
     ],
     "keybindings": [
