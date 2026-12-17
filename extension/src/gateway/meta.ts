@@ -147,7 +147,7 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
 
 export async function callMetaBridge(config: MetaBridgeConfig | undefined, prompt: string, signal?: AbortSignal): Promise<string> {
   const token = await config?.getToken();
-  if (!token || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) throw new Error("Set the Meta AI bridge token with ‘Kairo: Set Meta AI bridge token’ first.");
+  if (token && !/^[A-Za-z0-9_-]{43,128}$/.test(token)) throw new Error("The stored Meta AI bridge token is invalid.");
   const port = config?.getPort() ?? 4318;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Meta AI bridge port.");
   const body = JSON.stringify({ message: prompt });
@@ -155,18 +155,19 @@ export async function callMetaBridge(config: MetaBridgeConfig | undefined, promp
   let res: Response;
   try {
     res = await fetch(`http://127.0.0.1:${port}/v1/meta/reply`, {
-      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Kairo-Local": "1", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body, signal, redirect: "error",
     });
   } catch (error: any) {
     logMeta(config, { event: "bridge_error", outcome: "error", code: signal?.aborted ? "cancelled" : "network_error" });
     if (signal?.aborted) throw error;
-    throw new Error("Cannot reach Studio Bot’s Meta bridge. Start the linked bot with the bridge enabled. The request was not automatically retried.");
+    throw new Error("Cannot reach Studio Bot’s Meta bridge. From the gateway folder run npm run bot, keep it running, and check for the bridge listening message. Check the configured port. The request was not automatically retried.");
   }
   if (!res.ok) {
     logMeta(config, { event: "bridge_error", outcome: "error", code: "http_error", httpStatus: res.status });
     const body: any = await res.json().catch(() => ({}));
     const reason = typeof body?.error === "string" ? body.error.slice(0, 300) : "Bridge request failed";
+    if (res.status === 401) throw new Error("Meta bridge rejected authentication. Restart the updated Studio Bot with npm run bot, or configure the matching token for a secured bridge. No automatic retry.");
     throw new Error(`Meta AI bridge error ${res.status}: ${reason}. No automatic retry.`);
   }
   const data: any = await res.json().catch(() => ({}));

@@ -61,7 +61,7 @@ test('bridge errors are not resent or routed to the free API', async () => {
   try {
     const client = new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
     await assert.rejects(client.chatStream({model:'META', messages:[{role:'user',content:'hello'}], tools, stream:true},()=>{}), /No automatic retry/);
-    assert.equal(calls,1); await assert.rejects(callMetaBridge({getToken:async()=>undefined,getPort:()=>4318},'test'), /bridge token/);
+    assert.equal(calls,1); await assert.rejects(callMetaBridge({getToken:async()=>undefined,getPort:()=>server.address().port},'test'), /rejected authentication/);
   } finally { await new Promise(r=>server.close(r)); }
 });
 
@@ -358,4 +358,12 @@ test('full actual mode instructions and all tool definitions fit the bridge for 
     const p=buildMetaPrompt([{role:'system',content:system},{role:'user',content:'hey'}],TOOL_DEFS);
     assert.ok(Buffer.byteLength(p,'utf8')<60000,`${mode} prompt is too large`);
   }
+});
+
+
+test('Kairo reaches an explicit local-test bridge without a pasted token', async () => {
+  const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));
+  const server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){assert.equal(msg,'hello');return '{"status":"complete","answer":"hi"}'},detach(){}});
+  try { assert.equal(await callMetaBridge({getToken:async()=>undefined,getPort:()=>server.address().port},'hello'),'{"status":"complete","answer":"hi"}'); }
+  finally {server.closeAllConnections();await new Promise(r=>server.close(r))}
 });

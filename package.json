@@ -10,7 +10,8 @@
     "mcp": "node mcp/server.js",
     "test": "node --test tests/*.test.js",
     "git": "git reset --hard && git pull",
-    "stt:setup": "node scripts/setup-stt.mjs"
+    "stt:setup": "node scripts/setup-stt.mjs",
+    "bot": "node studio-bot/start-kairo.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

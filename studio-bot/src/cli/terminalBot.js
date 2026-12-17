@@ -50,10 +50,10 @@ export async function startTerminalBot({
     if (bridgeConfig) {
         try {
             session.kairoBridge = await startBridge(bridgeConfig, () => session.status, metaTransport)
-            log(`Kairo Meta bridge listening on 127.0.0.1:${bridgeConfig.port}.`)
-        } catch {
+            log(`Kairo Meta bridge listening on 127.0.0.1:${bridgeConfig.port}${bridgeConfig.localNoToken ? ' (local test mode: no token; local apps can access it)' : ''}.`)
+        } catch (error) {
             metaTransport.detach('Kairo bridge could not start')
-            logError('Could not start the Kairo Meta bridge; Studio Bot remains available.')
+            logError(error?.code === 'EADDRINUSE' ? `Could not start the Kairo Meta bridge: port ${bridgeConfig.port} is already in use. Stop the other bridge or choose another port.` : 'Could not start the Kairo Meta bridge; Studio Bot remains available.')
         }
     }
     log('Keep Studio Bot running. Use .sendmetareal in your self chat to test Meta AI.')

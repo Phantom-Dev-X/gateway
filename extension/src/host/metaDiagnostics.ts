@@ -8,7 +8,7 @@ export class MetaDiagnosticLog {
   readonly file: string;
   constructor(directory: string) { this.file = path.join(directory, "meta-diagnostics.jsonl"); }
   record(entry: MetaDiagnostic): void {
-    const data: Record<string, unknown> = { time: new Date().toISOString(), version: "0.16.47" };
+    const data: Record<string, unknown> = { time: new Date().toISOString(), version: "0.16.48" };
     const events = ["reply", "bridge_error", "tool_error"];
     const outcomes = ["accepted", "invalid", "error", "rejected"];
     if (!events.includes(entry.event) || !outcomes.includes(entry.outcome)) return;

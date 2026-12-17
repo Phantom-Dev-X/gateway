@@ -82,3 +82,26 @@ test('startup helper binds only to IPv4 loopback', async () => {
     try { assert.equal(server.address().address, '127.0.0.1') }
     finally { await new Promise(resolve => server.close(resolve)) }
 })
+
+test('explicit token-free local mode only allows Kairo loopback requests and blocks browser origins and legacy inbox', async () => {
+    assert.throws(() => createKairoBridge({}))
+    assert.throws(() => bridgeConfigFromEnv({KAIRO_BRIDGE_ENABLED:'true', KAIRO_BRIDGE_LOCAL_NO_TOKEN:'maybe'}))
+    assert.deepEqual(bridgeConfigFromEnv({KAIRO_BRIDGE_ENABLED:'true', KAIRO_BRIDGE_LOCAL_NO_TOKEN:'true'}),{localNoToken:true,port:4318})
+    const seen=[]
+    const server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){seen.push(msg);return '{"status":"complete","answer":"hello"}'},detach(){}})
+    const base=`http://127.0.0.1:${server.address().port}`
+    try {
+      assert.equal(server.address().address,'127.0.0.1')
+      assert.equal((await fetch(base+'/v1/status')).status,403)
+      const hdr={'x-kairo-local':'1'}
+      assert.equal((await fetch(base+'/v1/status',{headers:hdr})).status,200)
+      assert.equal((await fetch(base+'/v1/status',{headers:{...hdr,origin:'https://example.com'}})).status,403)
+      assert.equal((await fetch(base+'/v1/status',{headers:{...hdr,'sec-fetch-site':'same-origin'}})).status,403)
+      const {request}=await import('node:http')
+      const spoofed=await new Promise((resolve,reject)=>{const req=request(base+'/v1/status',{headers:{...hdr,host:'evil.example'}},res=>{res.resume();resolve(res.statusCode)});req.on('error',reject);req.end()})
+      assert.equal(spoofed,403)
+      assert.equal((await fetch(base+'/v1/requests',{method:'POST',headers:{...hdr,'content-type':'application/json'},body:'{"message":"x"}'})).status,404)
+      const response=await fetch(base+'/v1/meta/reply',{method:'POST',headers:{...hdr,'content-type':'application/json'},body:'{"message":"hello"}'})
+      assert.equal(response.status,200);assert.deepEqual(seen,['hello']);assert.equal((await response.json()).reply,'{"status":"complete","answer":"hello"}')
+    } finally {server.closeAllConnections();await new Promise(r=>server.close(r))}
+})

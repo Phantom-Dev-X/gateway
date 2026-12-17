@@ -48,23 +48,27 @@ normal local gateway as needed. Use Node 22.18–24 for Studio Bot, and pair it
 normally. If dependencies were not installed after Stage 2, from `studio-bot`
 run `pnpm install --prod --frozen-lockfile`.
 
-In the same PowerShell window in `studio-bot`, create a local bridge token and
-copy it to your clipboard (don't send it in chat or commit it):
+From the repository root, run:
 
 ```powershell
-$env:KAIRO_BRIDGE_ENABLED = 'true'
-$env:KAIRO_BRIDGE_TOKEN = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"
-$env:KAIRO_BRIDGE_TOKEN | Set-Clipboard
-node terminal.js
+npm run bot
 ```
 
-In VS Code, run **Kairo: Set Meta AI bridge token** from the Command Palette
-and paste the token. VS Code stores it in Secret Storage, not project settings.
-Clear your clipboard afterwards. Keep that PowerShell window running. When you
-restart it with a newly generated token you must update Kairo's token as well.
-Default port is `4318` on loopback; if you set `KAIRO_BRIDGE_PORT`, match it in
-the application-level `kairo.metaBridgePort` setting. Do not expose the bridge
-on the internet or share its bearer token.
+Leave that window open. The command starts the terminal bot and its Kairo Meta
+bridge on `127.0.0.1:4318`; a previously linked terminal session reconnects,
+otherwise follow the pairing prompt. No token needs to be copied. If it cannot
+start, check the bot window for the reason (including a port conflict). A custom
+`KAIRO_BRIDGE_PORT` must match the VS Code `kairo.metaBridgePort` setting.
+`npm run bot -- --check` checks prerequisites without connecting to WhatsApp.
+The separate local gateway is not started by this command.
+
+**Security:** this is explicitly token-free local testing, not authentication.
+Other programs on this computer can send requests to the fixed Meta AI chat while
+the bot runs. The bridge binds only to IPv4 loopback, rejects browser-origin
+requests and does not allow the legacy inbox routes in this mode. Never expose
+it through a tunnel/proxy or use it on a machine with untrusted local users.
+Stop the bot to close the bridge. The older token-protected mode is still
+available for people who deliberately start `terminal.js` with the secure env.
 
 ## Diagnostic log
 

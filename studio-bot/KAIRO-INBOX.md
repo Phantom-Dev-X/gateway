@@ -13,7 +13,15 @@ cancelled requests do not silently become successful results. The returned text
 is not JSON-validated at this stage. This exact bridge has only been tested offline with a simulated socket;
 real delivery, correlation and final-answer completeness are still unverified.
 
-## Enable for terminal mode only
+## Quick local test (no token)
+
+From the gateway repository root, `npm run bot` starts the terminal bot and a
+loopback-only bridge without a token. Other programs on this computer can send
+messages to Meta through it. Browser-origin requests and the legacy inbox are
+blocked in this mode; do not expose it to a network or use it with untrusted
+local users. See `extension/META-AI-EXPERIMENTAL.md`. Stop the bot to close it.
+
+## Alternative: authenticated terminal mode
 
 Use Node 22.18–24, install dependencies as documented in `META-AI-TESTING.md`,
 and link WhatsApp first. The bridge is disabled by default. In PowerShell, in the
