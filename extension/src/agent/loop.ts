@@ -11,6 +11,7 @@ import { parsePlan, parseReceipt, parseDraft, PlanValidationError } from "./plan
 import { gateTool, isCheckCommand, READ_TOOLS } from "./permissions";
 const execFileAsync = promisify(execFile);
 import { GatewayClient, GatewayChatError, IncompleteStreamError } from "../gateway/client";
+import { MetaResponseError, metaInvalidFeedback } from "../gateway/meta";
 export { GatewayChatError, IncompleteStreamError } from "../gateway/client";
 import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
@@ -1191,6 +1192,7 @@ export class AgentLoop {
       let streamRetries = 0;
       let finalizationRepairAttempts = 0;
       let retryHint = "";
+      let metaFormatRetries = 0;
       /** Reply cut off at the output limit: the text so far, where the continuation exchange starts, and how often. */
       let cutText = ""; let cutStart = -1; let cutoffs = 0; let cutRetries = 0; let quietToolRetries = 0; let interruptions = 0;
       /** The window of the model that answered last (for making room in the middle of a request). */
@@ -1273,8 +1275,18 @@ export class AgentLoop {
         );
         } catch (e: any) {
           closeThinking();
-          // Never resend an ambiguous WhatsApp request or switch to the free API.
-          if (model === "META") throw e;
+          if (model === "META") {
+            // Validation occurs before ANY action from the reply can run. Only retry
+            // that case, never an ambiguous send, timeout, disconnect or cancellation.
+            if (e instanceof MetaResponseError && !signal.aborted && metaFormatRetries < 1) {
+              metaFormatRetries++;
+              retryHint = metaInvalidFeedback(e);
+              if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: "Meta returned an invalid response. No actions from that response were run; asking Meta once to correct the format. Your WhatsApp chat is not cleared." });
+              continue;
+            }
+            if (e instanceof MetaResponseError && metaFormatRetries) throw new Error("Meta returned an invalid response again. No actions from the invalid responses were run. Check the WhatsApp reply; the chat was not cleared.");
+            throw e;
+          }
           // The provider broke off its reply (e.g. "all generated tool calls were hallucinated").
           // The gateway has marked that model as failed for this turn, so retrying the same round
           // goes to the backup model. Only when no answer text was shown yet, to avoid duplicates.
@@ -1314,6 +1326,7 @@ export class AgentLoop {
           continue;
         }
         streamRetries = 0;
+        metaFormatRetries = 0;
         retryHint = "";
         needRoom = false; avoidModel = false;
         if (result.contextWindow && result.contextWindow > 0) lastWindow = this.lastWindowSeen = result.contextWindow;

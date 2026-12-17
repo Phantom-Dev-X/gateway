@@ -1,4 +1,4 @@
-import { buildMetaPrompt, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig } from "./meta";
+import { buildMetaPrompt, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
@@ -262,7 +262,9 @@ export class GatewayClient {
     if (body.model === "META") {
       const prompt = buildMetaPrompt(body.messages, body.tools);
       const raw = await callMetaBridge(this.meta, prompt, signal);
-      const parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools) : { content: raw, toolCalls: [], finishReason: "stop" };
+      let parsed: ReturnType<typeof parseMetaActionResponse>;
+      try { parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools) : { content: raw, toolCalls: [], finishReason: "stop" }; }
+      catch (e: any) { throw new MetaResponseError(String(e?.message || "Meta AI returned an invalid reply. No actions were run.")); }
       const route = { group: "META", label: "WhatsApp / Meta AI" };
       onRoute?.(route);
       if (parsed.content) onDelta(parsed.content);

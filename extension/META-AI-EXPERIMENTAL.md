@@ -15,8 +15,17 @@ do not want Meta to process or retain.
 
 Existing Kairo tool permissions and unsaved-editor safety still apply; a model
 reply cannot bypass them. Invalid, partial, unknown or schema-invalid action
-batches are rejected before any action is run. There is no automatic fallback
-to the free API and no automatic resend after an uncertain bridge failure.
+batches are rejected before any action is run. When a received final reply is
+invalid, Kairo tells you and asks Meta once to correct the JSON, keeping the
+current Kairo context and normal approvals. No action from that invalid reply is
+run. If the correction is invalid too, Kairo reports the error. There is no
+automatic fallback to the free API and no automatic resend after an uncertain
+bridge failure, disconnect, timeout or cancellation.
+
+Kairo does not automatically clear your WhatsApp chat or reset Meta's copy of
+it. Clearing the visible chat and deleting Meta's copy are different operations;
+consult WhatsApp's documentation before choosing either. The format retry does
+not assume deleting visible messages resets the assistant's context.
 Automatic second opinions, staged plan execution with Meta, and image analysis
 with Meta are not supported yet. Do not assume this is ready for real edits.
 The local gateway is still needed for Kairo's other features; switching models
