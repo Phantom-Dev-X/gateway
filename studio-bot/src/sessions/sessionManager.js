@@ -1,4 +1,3 @@
-import { createPostgresAuthState } from './authState.js'
 import makeWASocket from '@whiskeysockets/baileys'
 import { attachSessionEvents } from './sessionEvents.js'
 import { attachPairingListener } from './pairing.js'
@@ -24,7 +23,7 @@ export function removeSession(sessionId) {
 
 
 
-export async function prepareSession(sessionId) {
+export async function prepareSession(sessionId, dependencies = {}) {
     const session = {
         id: sessionId,
         status: 'preparing',
@@ -35,7 +34,8 @@ export async function prepareSession(sessionId) {
     addSession(sessionId, session)
 
     try {
-        session.auth = await createPostgresAuthState(sessionId)
+        const createAuthState = dependencies.createAuthState ?? (await import('./authState.js')).createPostgresAuthState
+        session.auth = await createAuthState(sessionId)
         session.status = 'ready'
 
         return session
@@ -118,7 +118,7 @@ function openSessionSocket(session, options = {}, dependencies = {}) {
 }
 
 export async function startSession(sessionId, options = {}, dependencies = {}) {
-    const session = await prepareSession(sessionId)
+    const session = await prepareSession(sessionId, dependencies)
 
     try {
         return openSessionSocket(session, options, dependencies)

@@ -6,7 +6,8 @@
   "scripts": {
     "test": "node --experimental-strip-types --test tests/test-permissions.ts",
     "start": "node web.js",
-    "test:pairing": "node --test tests/pairing-site.test.js tests/meta-test.test.js tests/direct-message.test.js"
+    "test:pairing": "node --test tests/pairing-site.test.js tests/meta-test.test.js tests/direct-message.test.js",
+    "terminal": "node terminal.js"
   },
   "keywords": [],
   "author": "",
@@ -15,7 +16,7 @@
     "packageManager": {
       "name": "pnpm",
       "version": "12.29.0",
-      "onFail": "download"
+      "onFail": "warn"
     }
   },
   "packageManager": "pnpm@12.29.0",
