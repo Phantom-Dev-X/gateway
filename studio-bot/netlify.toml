@@ -1,0 +1,10 @@
+[build]
+  command = "mkdir -p dist"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[server]
+  [server.scale]
+    max = 1
