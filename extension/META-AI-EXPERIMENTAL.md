@@ -3,33 +3,35 @@
 This updates the existing Kairo. It does not create another assistant. **Use only
 read-only tests until the actual WhatsApp final update has been checked.** The
 bridge assumes the decoded `last` update contains the complete answer. That is
-not yet confirmed in a live bridge session. Offline tests cannot prove it.
+not yet confirmed in a live bridge session. No live session has verified that
+Meta follows the object-literal output contract either. Offline tests cannot
+prove either behavior.
 
 The model picker has **Meta AI (experimental)** in addition to the existing free
 API choices. A first request sends current instructions, available tool schemas,
 and the latest task. When Kairo can match a reply to the same conversation,
-follow-ups send only new user messages or tool results, a short JSON reminder,
+follow-ups send only new user messages or tool results, a short object-literal reminder,
 and any changed instructions or tool schemas. They rely on WhatsApp/Meta retaining
 prior context; this cannot be guaranteed. If continuity is uncertain after a reset,
 provider switch or chat change, Kairo sends current instructions and the current
 task again, not completed prior exchanges. When Meta replies invalidly, the single
-correction sends a short JSON reminder, the validation error, the rejected action
+correction sends a short object-literal reminder, the validation error, the rejected action
 names, the current mode and available action names—not the whole prompt. It says
 that none of the actions in that response ran, even otherwise-valid ones, and asks
 Meta to request still-needed actions again without repeating earlier successful
 or user-declined actions. Rejected arguments and file content are not echoed. If context is missing, Meta
 should ask rather than guess. When a tool itself fails, Kairo returns a compact failed/rejected/redirected
-status with the tool's actual result and repeats the one-object JSON requirement; it tells Meta not to
+status with the tool's actual result and repeats the one-object literal requirement; it tells Meta not to
 claim success or retry an unchanged call, and preserves a user's rejection. Validate results
 and use read-only live tests first. If Kairo rejects a Meta response, a VS Code notification offers
 **View received reply**. This opens the exact captured text (capped at 100,000 characters) in a local
 unsaved plaintext editor only after you click; it is not added to the chat or persisted in diagnostics.
-For JSON syntax failures, Kairo now reports the parser offset and offending Unicode code point when the runtime provides it; it never echoes the reply fragment in that diagnostic. The reply may contain private prompts, code or file contents. The bridge refuses messages over
+For object-literal syntax failures, Kairo reports the parser offset and offending Unicode code point when the runtime provides it; it never echoes the reply fragment in that diagnostic. The reply may contain private prompts, code or file contents. The bridge refuses messages over
 60,000 bytes rather than silently truncating them.
 
 ## Visible messages and questions
 
-Meta may include a user-facing `message` in the same JSON object as `actions`.
+Meta may include a user-facing `message` in the same object literal as `actions`.
 Kairo validates the whole reply first, then displays that message as ordinary
 assistant text before requesting approvals or running tools. It is not a think
 block. The prompt forbids prose or Markdown outside the object; if Meta adds it anyway, the parser attempts recovery only when exactly one complete protocol object is present.
@@ -48,7 +50,7 @@ a URL with a question mark can trigger this. This is not a complete language
 understanding guarantee: a question phrased without a question mark may not be
 detected. Continue reviewing proposed writes and approvals.
 
-Meta must use the offered action names; valid JSON alone is not enough. In Build
+Meta must use the offered action names; valid object syntax alone is not enough. In Build
 mode, when `write_file` is available, Kairo also advertises `create_file` as an
 explicit alias with the same schema. It maps to the existing `write_file`
 implementation, so file permissions, approvals, path checks, unsaved-editor
@@ -59,26 +61,31 @@ an empty file; review the approval and ensure it is actually intended. Plan and
 Teach are read-only, so neither tool name is offered there. Kairo never invents
 file content. A correction may fail if Meta forgets context.
 
-Kairo strongly instructs Meta to return one response object, with `{` first and
-`}` last, no wrapper or prose, and to verify the envelope, field markers, schemas,
-and ordinary JSON escaping before sending. For code/file strings in `content`,
-`target`, and `replacement`, each request also supplies a unique raw-block marker.
-Meta can put literal code between that field's begin/end markers without escaping
-its quotes, backslashes, or newlines. Kairo reconstructs the string before JSON
-schema validation; malformed or mismatched blocks are rejected. The outer reply
-still has one `{...}` object, but marked raw values use Kairo's small text protocol,
-not standard JSON string syntax. As a recovery path, if the reply is wrapped in
-prose, a Markdown fence, parentheses, or a think block, the parser can extract one
-complete protocol object. It never repairs malformed data or chooses between
-multiple valid response objects. Actions and arguments are still validated
-normally, and existing approvals apply. The retry sends a specific validation
-error and a compact list of offered action names, not the full prompt. Do not send
+Kairo instructs Meta to return one bare JavaScript-style object literal as data,
+with `{` first and `}` last, no wrapper or prose. It permits only inert literal
+syntax: object and array literals, strings, numbers, booleans, and null—never
+variables, calls, operators, spreads, methods, or statements. Kairo parses the
+syntax without executing it, converts the resulting data through
+`JSON.stringify`/`JSON.parse`, and then applies the existing protocol, tool-schema,
+and approval checks. For code/file strings in `content`, `target`, and
+`replacement`, prefer a no-interpolation backtick template literal, so quotes and
+real line breaks do not need JSON-style escaping. Backslashes still follow
+JavaScript template-literal escape rules, so double literal backslashes. Each
+request also supplies a unique raw-text marker as fallback when intended file
+text itself contains a backtick, interpolation syntax, or awkward backslash
+escapes. Kairo reconstructs that exact text before
+normal validation; malformed or mismatched blocks are rejected. As a recovery
+path, if a reply has harmless surrounding prose, a Markdown fence, parentheses,
+or think block, the parser can extract exactly one complete protocol object. It
+never repairs malformed data or chooses between multiple valid response objects.
+The retry sends a specific validation error and a compact list of offered action
+names, not the full prompt. Do not send
 secrets, private files or material you do not want Meta to process or retain.
 
 Existing Kairo tool permissions and unsaved-editor safety still apply; a model
 reply cannot bypass them. Invalid, partial, unknown or schema-invalid action
 batches are rejected before any action is run. When a received final reply is
-invalid, Kairo tells you and asks Meta once to correct the JSON, keeping the
+invalid, Kairo tells you and asks Meta once to correct the object literal, keeping the
 current Kairo context and normal approvals. No action from that invalid reply is
 run. If the correction is invalid too, Kairo reports the error. There is no
 automatic fallback to the free API and no automatic resend after an uncertain
@@ -160,9 +167,9 @@ showed; the logged reply is what the bridge delivered to Kairo.
    **Teach** mode and **Meta AI (experimental)**. Avoid private content and
    ensure other Kairo chats are not using the bridge.
 2. Ask: `Reply with exactly: ALPHA BRAVO CHARLIE DELTA END-OF-TEST`. Compare
-   Kairo's entire answer with the `answer` value in the final JSON reply in the
+   Kairo's entire answer with the `answer` value in the final object-literal reply in the
    Meta AI WhatsApp chat, including `END-OF-TEST` (Kairo displays the answer,
-   not the surrounding JSON envelope). If there is an error, missing ending, extra/partial
+   not the surrounding object envelope). If there is an error, missing ending, extra/partial
    result, or mismatched response, stop. A valid reply can still be wrong; this
    only checks one short example, not all future messages.
 3. Ask Kairo to list the files in this disposable workspace, without editing

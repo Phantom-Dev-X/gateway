@@ -180,12 +180,25 @@ test('the exact index.html replies parse; one wrapper is recovered, multiple obj
   for (const wrapped of ['Here is the JSON: '+valid, '```json\n'+valid+'\n```', '('+valid+')']) {
     assert.equal(parseMetaActionResponse(wrapped,write).toolCalls[0].name,'write_file');
   }
-  assert.throws(()=>parseMetaActionResponse(valid+'\n'+valid,write),/more than one valid Kairo JSON object/);
+  assert.throws(()=>parseMetaActionResponse(valid+'\n'+valid,write),/more than one valid Kairo response object/);
   const prompt=buildMetaPrompt([{role:'user',content:'make HTML'}],write);
-  assert.match(prompt,/STRICT OUTPUT CONTRACT/);assert.match(prompt,/first character must be \{/);assert.match(prompt,/last character must be \}/);assert.match(prompt,/silently run this checklist/);assert.match(prompt,/no explanation, greeting/i);assert.match(prompt,/Ordinary JSON strings must escape quotes/i);assert.match(prompt,/Put every tool parameter inside arguments/i);
+  assert.match(prompt,/STRICT OUTPUT CONTRACT/);assert.match(prompt,/First character \{/);assert.match(prompt,/last character \}/);assert.match(prompt,/silently verify/);assert.match(prompt,/no explanation, greeting/i);assert.match(prompt,/backtick template literal with no interpolation/i);assert.match(prompt,/exact parameter schemas/);
 });
 
-test('raw file-text blocks preserve HTML quotes/newlines in edit_file without JSON string escaping', () => {
+test('object-literal replies normalize with JSON stringify and preserve HTML quotes/newlines', () => {
+  const defs=[{type:'function',function:{name:'edit_file',parameters:{type:'object',properties:{path:{type:'string'},target:{type:'string'},replacement:{type:'string'}},required:['path','target','replacement']}}}];
+  const target='<head>';
+  const replacement='<head>\n<link rel="stylesheet" href="styles.css">';
+  const reply='{status: "needs_results", actions: [{action: "edit_file", arguments: {path: "index.html", target: `<head>`, replacement: `<head>\n<link rel="stylesheet" href="styles.css">`}}]}';
+  const parsed=parseMetaActionResponse(reply,defs);
+  assert.deepEqual(JSON.parse(parsed.toolCalls[0].arguments),{path:'index.html',target,replacement});
+  assert.throws(()=>parseMetaActionResponse('{status: "needs_results", actions: getActions()}',defs),/invalid JSON\/object syntax|no usable response object/);
+  assert.throws(()=>parseMetaActionResponse('{status: "needs_results", /* not data */ actions: []}',defs),/invalid JSON\/object syntax|no usable response object/);
+  assert.throws(()=>parseMetaActionResponse('{status: "needs_results", status: "complete", answer: "wrong"}',defs),/invalid JSON\/object syntax|no usable response object/);
+  assert.throws(()=>parseMetaActionResponse('{status: "needs_results", actions: [{action: "edit_file", arguments: {path: "x", target: `<x>`, replacement: `${process.exit()}`}}]}',defs),/invalid JSON\/object syntax|no usable response object/);
+});
+
+test('raw file-text blocks remain a safe fallback for code containing backticks or interpolation', () => {
   const token='123e4567-e89b-12d3-a456-426614174000';
   const defs=[
     {type:'function',function:{name:'edit_file',parameters:{type:'object',properties:{path:{type:'string'},target:{type:'string'},replacement:{type:'string'}},required:['path','target','replacement']}}},
@@ -205,19 +218,20 @@ test('raw file-text blocks preserve HTML quotes/newlines in edit_file without JS
   assert.throws(()=>parseMetaActionResponse(reply,defs),/invalid JSON|no usable response object/);
 });
 
-test('GatewayClient passes its per-request raw marker and restores the exact edit text through the bridge', async () => {
+test('GatewayClient normalizes a Meta object literal with raw HTML quotes through the bridge', async () => {
   const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));
   const auth='r'.repeat(43),prompts=[];
   const defs=[{type:'function',function:{name:'edit_file',parameters:{type:'object',properties:{path:{type:'string'},target:{type:'string'},replacement:{type:'string'}},required:['path','target','replacement']}}}];
   const target='<head>',replacement='<head>\n<link rel="stylesheet" href="styles.css">';
-  const server=createKairoBridge({token:auth,metaTransport:{async request(prompt){prompts.push(prompt);const token=/marker token: ([0-9a-f-]{36})/i.exec(prompt)?.[1];assert.ok(token);return `{"status":"needs_results","actions":[{"action":"edit_file","arguments":{"path":"index.html","target":<|KAIRO_RAW_BEGIN:${token}:1|>${target}<|KAIRO_RAW_END:${token}:1|>,"replacement":<|KAIRO_RAW_BEGIN:${token}:2|>${replacement}<|KAIRO_RAW_END:${token}:2|>}}]}`},detach(){}}});
+  const server=createKairoBridge({token:auth,metaTransport:{async request(prompt){prompts.push(prompt);return '{status: "needs_results", actions: [{action: "edit_file", arguments: {path: "index.html", target: `<head>`, replacement: `<head>\n<link rel="stylesheet" href="styles.css">`}}]}'},detach(){}}});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   try {
     const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>auth,getPort:()=>server.address().port});
-    const result=await client.chatStream({model:'META',messages:[{role:'user',content:'Link the stylesheet'}],tools:defs,stream:true,gateway_meta_chat_id:'raw-block',gateway_turn_id:'raw-block'},()=>{});
+    const result=await client.chatStream({model:'META',messages:[{role:'user',content:'Link the stylesheet'}],tools:defs,stream:true,gateway_meta_chat_id:'object-literal',gateway_turn_id:'object-literal'},()=>{});
     assert.equal(result.tool_calls[0].name,'edit_file');
     assert.deepEqual(JSON.parse(result.tool_calls[0].arguments),{path:'index.html',target,replacement});
-    assert.match(prompts[0],/RAW FILE-TEXT BLOCKS/);
+    assert.match(prompts[0],/JavaScript-style object literal as DATA/);
+    assert.match(prompts[0],/RAW-TEXT FALLBACK/);
   }finally{await new Promise(r=>server.close(r))}
 });
 
@@ -461,7 +475,7 @@ test('one Kairo object is recovered from common wrappers; multiple replies still
   for (const wrapped of ['Here is the JSON: '+valid, '```json\\n'+valid+'\\n```', '('+valid+')', '<think>unfinished wrapper '+valid]) {
     assert.equal(parseMetaActionResponse(wrapped,tools).toolCalls[0].name,'read_file');
   }
-  assert.throws(()=>parseMetaActionResponse('<think>ok</think>'+valid+'\\n'+valid,tools),/more than one valid Kairo JSON object/);
+  assert.throws(()=>parseMetaActionResponse('<think>ok</think>'+valid+'\\n'+valid,tools),/more than one valid Kairo response object/);
 });
 
 test('the pasted multi-object Meta responses are rejected, but the final plan object matches the actual plan schema', () => {
@@ -470,7 +484,7 @@ test('the pasted multi-object Meta responses are rejected, but the final plan ob
   const plan=TOOL_DEFS.filter(t=>t.function.name==='offer_plan_finalization');
   assert.equal(parseMetaActionResponse(last,plan).toolCalls[0].name,'offer_plan_finalization');
   const sample='<think>Next: create it.</think>\n'+JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html',symbol:''}}]})+' does not apply.\n<think>Plan instead.</think>\n'+last;
-  assert.throws(()=>parseMetaActionResponse(sample,TOOL_DEFS),/more than one valid Kairo JSON object/);
+  assert.throws(()=>parseMetaActionResponse(sample,TOOL_DEFS),/more than one valid Kairo response object/);
   assert.equal(parseMetaActionResponse('{"status":"complete","answer":"{"title":"Create index.html"} is not needed"} is not needed; here is the proper response:\n'+last,plan).toolCalls[0].name,'offer_plan_finalization');
   assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/parameters are invalid for create_file: arguments.path is required/);
 });
@@ -612,7 +626,7 @@ test('Meta can recover after a duplicate-read warning and finish normally', asyn
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
-test('Meta corrections require one exact JSON object and tool feedback distinguishes failure, rejection, and redirection', () => {
+test('Meta corrections require one exact data object and tool feedback distinguishes failure, rejection, and redirection', () => {
   const {META_JSON_CORRECTION,metaInvalidFeedback,metaToolFailureFeedback}=load('src/gateway/meta.ts','meta-short-correction');
   assert.match(META_JSON_CORRECTION,/OUTPUT EXACTLY ONE OBJECT/);
   assert.match(META_JSON_CORRECTION,/first character \{, last character \}/);
@@ -621,7 +635,8 @@ test('Meta corrections require one exact JSON object and tool feedback distingui
   assert.match(META_JSON_CORRECTION,/latest user request/);
   assert.match(META_JSON_CORRECTION,/none of its actions ran/);
   assert.match(META_JSON_CORRECTION,/do not claim completion until successful tool results confirm the work/);
-  assert.match(META_JSON_CORRECTION,/backslashes/);
+  assert.match(META_JSON_CORRECTION,/JSON.stringify\/JSON.parse/);
+  assert.match(META_JSON_CORRECTION,/template literal/);
   assert.match(META_JSON_CORRECTION,/status=needs_results/);
   assert.match(metaInvalidFeedback(),/^\[Kairo: your previous response was rejected;/);
   const failed=metaToolFailureFeedback('list_files','Directory not found: src');
