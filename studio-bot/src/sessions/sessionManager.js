@@ -93,7 +93,7 @@ function openSessionSocket(session, options = {}, dependencies = {}) {
 
         if (
             connection !== 'close' ||
-            session.disconnectKind !== 'restart-required' ||
+            session.disconnectKind === 'logged-out' ||
             session.status !== 'disconnected' ||
             restartRequested
         ) {
@@ -109,9 +109,21 @@ function openSessionSocket(session, options = {}, dependencies = {}) {
             return
         }
 
-        restartSession(session.id, options, dependencies).catch(() => {
-            console.error('Could not restart the session.')
-        })
+        // Back off on ordinary disconnects; WhatsApp may need time before it
+        // accepts a replacement connection.
+        const delay = session.disconnectKind === 'restart-required'
+            ? 0
+            : 5_000 * session.restartAttempts
+
+        setTimeout(() => {
+            if (session.socket !== socket || getSession(session.id) !== session) {
+                return
+            }
+
+            restartSession(session.id, options, dependencies).catch(() => {
+                console.error('Could not restart the session.')
+            })
+        }, delay)
     })
 
     return session
@@ -138,8 +150,8 @@ export async function restartSession(sessionId, options = {}, dependencies = {})
     }
 
     if (
-        session.status !== 'disconnected' ||
-        session.disconnectKind !== 'restart-required'
+        (session.disconnectKind !== 'restart-required' && session.disconnectKind !== 'other') ||
+        session.status !== 'disconnected'
     ) {
         throw new Error('Session is not ready for a restart')
     }
