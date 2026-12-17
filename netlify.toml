@@ -1,0 +1,20 @@
+# The deployable app in this repository is the Studio Bot WhatsApp pairing site
+# in studio-bot/ (a long-running Express server). It runs on Netlify Server from
+# studio-bot/netlify/server/index.mjs. Dependencies are installed automatically
+# with pnpm (studio-bot/pnpm-lock.yaml, packageManager pnpm@12.29.0).
+[build]
+  base = "studio-bot"
+  # There is no static frontend: the server renders every page. The build only
+  # creates an empty publish folder so the bot's source files are never served
+  # as static files.
+  command = "mkdir -p dist"
+  publish = "dist"
+
+[build.environment]
+  # Netlify Server needs Node.js 24 or later.
+  NODE_VERSION = "24"
+
+[server]
+  # The bot holds a single WhatsApp session, so it must run as one instance.
+  [server.scale]
+    max = 1
