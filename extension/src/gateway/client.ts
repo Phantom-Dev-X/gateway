@@ -288,9 +288,11 @@ export class GatewayClient {
       const prompt = buildMetaPrompt(body.messages, body.tools, {
         followUp, refreshSystem: true, refreshTools: true,
       });
+      try { this.meta?.trace?.("prompt", prompt); } catch { /* diagnostics never interrupt requests */ }
       let raw: string;
       try { raw = await callMetaBridge(this.meta, prompt, signal); }
       catch (error) { if (epoch === this.metaEpoch) this.metaContext = undefined; throw error; }
+      try { this.meta?.trace?.("reply", raw); } catch { /* diagnostics never interrupt requests */ }
       const next: MetaContext | undefined = chatId ? { chatId, systemHash, toolsHash } : undefined;
       let parsed: ReturnType<typeof parseMetaActionResponse>;
       try { parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools) : { content: raw, toolCalls: [], finishReason: "stop" }; }

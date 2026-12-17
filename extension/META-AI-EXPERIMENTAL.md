@@ -72,15 +72,26 @@ available for people who deliberately start `terminal.js` with the secure env.
 
 ## Diagnostic log
 
-Use **Kairo: Open Meta AI diagnostic log** in the VS Code Command Palette, then
-save/share the file if needed after reviewing it. Kairo records reply shape,
-trimmed byte count and SHA-256 digest, validation category, and bridge/tool error
-categories. It does not intentionally log prompts, response bodies, tool arguments,
-file names, phone numbers or tokens. A hash can reveal whether a known short
-message matches; share only if comfortable. The log is limited to about 1 MB plus
-one rotated previous file. The command opens the current file, which contains
-only events recorded after this version was installed. It cannot identify earlier
-errors. No content is sent anywhere automatically.
+Run **Kairo: Open Meta AI diagnostic log** from the VS Code Command Palette. The
+file `meta-diagnostics.jsonl` is in VS Code's global extension storage, not the
+project folder. By default it contains metadata only: validation categories,
+lengths, reply digests and tool/bridge errors, not prompts or response bodies.
+A digest can reveal whether a known short message matches. It cannot recover
+responses from before diagnostics were enabled.
+
+For a reproducible error, run **Kairo: Start Meta AI detailed diagnostics** and
+confirm the warning. For the next 10 minutes (or until **Kairo: Stop Meta AI
+detailed diagnostics** or extension restart), Kairo adds the actual prompts and
+replies to the same log. A record is capped at 100,000 characters and says when
+it is truncated. This may include user requests, thinking text, source code,
+filenames, tool results, personal information and secrets present in conversation
+or files. HTTP authorization headers are not captured, but secrets in message
+content can be. The log is local and never sent automatically: reproduce once,
+stop capture, open the log, and review/redact it before sharing. Restarting does
+not erase old records. You can remove the log after sharing if desired; rotation
+keeps the current file and a previous file around 5 MB. Share the previous file
+too if it contains the relevant events. Capture is not proof of what WhatsApp
+showed; the logged reply is what the bridge delivered to Kairo.
 
 ## Live check: harmless only
 

@@ -5,6 +5,8 @@ export interface MetaBridgeConfig {
   getToken: () => Promise<string | undefined>;
   getPort: () => number;
   log?: (entry: MetaDiagnostic) => void;
+  /** Opt-in, temporary local capture. Never includes HTTP auth headers. */
+  trace?: (event: "prompt" | "reply", text: string) => void;
 }
 export interface MetaDiagnostic {
   event: "reply" | "bridge_error" | "tool_error";

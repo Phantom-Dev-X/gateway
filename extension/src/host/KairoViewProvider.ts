@@ -108,7 +108,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   ) {
     this.chats = new ChatStore(this.workspaceState);
     this.model = config.defaultModel();
-    this.gateway = new GatewayClient(config.gatewayUrl(), { getToken: async () => await secrets?.get("kairo.metaBridgeToken"), getPort: config.metaBridgePort, log: entry => metaDiagnostics?.record(entry) });
+    this.gateway = new GatewayClient(config.gatewayUrl(), { getToken: async () => await secrets?.get("kairo.metaBridgeToken"), getPort: config.metaBridgePort, log: entry => metaDiagnostics?.record(entry), trace: (event, text) => metaDiagnostics?.trace(event, text) });
     this.supabase = new SupabaseSettings(this.gateway, this.workspaceState, (m) => this.post(m));
     this.recoverInterrupted();
     this.queue = this.loadQueue();

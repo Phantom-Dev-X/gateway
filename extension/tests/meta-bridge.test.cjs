@@ -367,3 +367,26 @@ test('Kairo reaches an explicit local-test bridge without a pasted token', async
   try { assert.equal(await callMetaBridge({getToken:async()=>undefined,getPort:()=>server.address().port},'hello'),'{"status":"complete","answer":"hi"}'); }
   finally {server.closeAllConnections();await new Promise(r=>server.close(r))}
 });
+
+test('detailed diagnostics are opt-in, bounded, stop on request and expire after ten minutes', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-detail-'));const originalNow=Date.now;
+  try {
+    const {MetaDiagnosticLog}=load('src/host/metaDiagnostics.ts','meta-detail-log'); const log=new MetaDiagnosticLog(root);let clock=1_700_000_000_000;Date.now=()=>clock;
+    log.trace('prompt','OFF_SECRET');log.startDetailed();log.trace('prompt','PROMPT_SECRET');log.trace('reply','R'.repeat(100_001));
+    clock+=10*60*1000;log.trace('reply','EXPIRED_SECRET');log.startDetailed();log.stopDetailed();log.trace('reply','STOPPED_SECRET');
+    const data=fs.readFileSync(await log.ensure(),'utf8');assert.doesNotMatch(data,/OFF_SECRET|EXPIRED_SECRET|STOPPED_SECRET/);
+    const lines=data.trim().split('\n').map(JSON.parse);assert.equal(lines.length,2);assert.equal(lines[0].text,'PROMPT_SECRET');assert.equal(lines[1].text.length,100000);assert.equal(lines[1].truncated,true);
+  } finally {Date.now=originalNow;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('one opt-in log contains the actual bridge prompt, exact reply and metadata', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-trace-'));const {MetaDiagnosticLog}=load('src/host/metaDiagnostics.ts','meta-trace-log');
+  const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const raw='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}';
+  const server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(){return raw},detach(){}});const log=new MetaDiagnosticLog(root);
+  try {
+    const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port,log:e=>log.record(e),trace:(e,t)=>log.trace(e,t)});
+    log.startDetailed();await assert.rejects(client.chatStream({model:'META',messages:[{role:'system',content:'RULES'},{role:'user',content:'Please create index.html'}],tools,stream:true},()=>{}),/unavailable action/);log.stopDetailed();
+    const entries=fs.readFileSync(await log.ensure(),'utf8').trim().split('\n').map(JSON.parse);const prompt=entries.find(x=>x.event==='detailed_prompt'),reply=entries.find(x=>x.event==='detailed_reply');
+    assert.match(prompt.text,/Please create index.html/);assert.match(prompt.text,/"name":"read_file"/);assert.equal(reply.text,raw);assert.ok(entries.some(x=>x.code==='unavailable_action'));
+  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));fs.rmSync(root,{recursive:true,force:true})}
+});

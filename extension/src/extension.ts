@@ -15,6 +15,19 @@ export function activate(context: vscode.ExtensionContext) {
       provider?.refreshMetaInstructions();
       void vscode.window.showInformationMessage("Kairo will resend the Meta AI instructions on the next request. No chat was cleared.");
     }),
+    vscode.commands.registerCommand("kairo.startMetaDetailedDiagnostics", async () => {
+      const choice = await vscode.window.showWarningMessage(
+        "Detailed Meta diagnostics will save full prompts and replies locally for 10 minutes. They may contain private files, paths, conversations or secrets. Review and remove anything sensitive before sharing. Continue?",
+        { modal: true }, "Start capture"
+      );
+      if (choice !== "Start capture") return;
+      try { await metaDiagnostics.ensure(); metaDiagnostics.startDetailed(); void vscode.window.showInformationMessage("Meta detailed capture is on for 10 minutes. Reproduce once, then open the Meta AI diagnostic log and review it before sharing."); }
+      catch { void vscode.window.showErrorMessage("Could not create the Meta AI diagnostic log; capture was not started."); }
+    }),
+    vscode.commands.registerCommand("kairo.stopMetaDetailedDiagnostics", () => {
+      metaDiagnostics.stopDetailed();
+      void vscode.window.showInformationMessage("Meta detailed capture stopped. The log remains on your computer until you remove it.");
+    }),
     vscode.commands.registerCommand("kairo.openMetaDiagnostics", async () => {
       try { const file = await metaDiagnostics.ensure(); await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file))); }
       catch { void vscode.window.showErrorMessage("Could not open the Meta AI diagnostic log."); }

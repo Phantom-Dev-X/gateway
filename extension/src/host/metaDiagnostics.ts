@@ -2,13 +2,23 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import type { MetaDiagnostic } from "../gateway/meta";
 
-/** Metadata only. No reply bodies, tool arguments/results, paths, IDs or tokens. */
+/** Metadata by default. Detailed local content capture requires explicit opt-in. */
 export class MetaDiagnosticLog {
   private queue: Promise<void> = Promise.resolve();
+  private detailedUntil = 0;
   readonly file: string;
   constructor(directory: string) { this.file = path.join(directory, "meta-diagnostics.jsonl"); }
+  startDetailed(): void { this.detailedUntil = Date.now() + 10 * 60 * 1000; }
+  stopDetailed(): void { this.detailedUntil = 0; }
+  trace(event: "prompt" | "reply", text: string): void {
+    if (Date.now() >= this.detailedUntil || typeof text !== "string") return;
+    // Bound each record. Prompts and replies may still contain secrets or private
+    // workspace contents: users explicitly consent and review before sharing.
+    const limit = 100_000;
+    this.append({ time: new Date().toISOString(), version: "0.16.49", event: `detailed_${event}`, text: text.slice(0, limit), truncated: text.length > limit });
+  }
   record(entry: MetaDiagnostic): void {
-    const data: Record<string, unknown> = { time: new Date().toISOString(), version: "0.16.48" };
+    const data: Record<string, unknown> = { time: new Date().toISOString(), version: "0.16.49" };
     const events = ["reply", "bridge_error", "tool_error"];
     const outcomes = ["accepted", "invalid", "error", "rejected"];
     if (!events.includes(entry.event) || !outcomes.includes(entry.outcome)) return;
@@ -25,14 +35,17 @@ export class MetaDiagnosticLog {
     if (["network_error", "cancelled", "http_error", "invalid_bridge_reply", "user_rejected", "tool_failed", "invalid_json", "unavailable_action", "invalid_parameters", "invalid_envelope", "other_validation", "not_found", "permission_error", "editor_conflict"].includes(entry.code || "")) data.code = entry.code;
     if (["read_file", "write_file", "edit_file", "list_files", "run_command", "get_problems", "other"].includes(entry.tool || "")) data.tool = entry.tool;
     if (Number.isInteger(entry.httpStatus) && (entry.httpStatus as number) >= 100 && (entry.httpStatus as number) <= 599) data.httpStatus = entry.httpStatus;
+    this.append(data);
+  }
+  private append(data: Record<string, unknown>): void {
     const line = JSON.stringify(data) + "\n";
     this.queue = this.queue.then(async () => {
       await fs.mkdir(path.dirname(this.file), { recursive: true });
       const size = await fs.stat(this.file).then(s => s.size).catch(() => 0);
-      if (size + Buffer.byteLength(line) > 1_000_000) {
+      if (size + Buffer.byteLength(line) > 5_000_000) {
         await fs.rename(this.file, this.file + ".previous").catch(() => undefined);
       }
-      await fs.appendFile(this.file, line, "utf8");
+      await fs.appendFile(this.file, line, { encoding: "utf8", mode: 0o600 });
     }).catch(() => undefined);
   }
   async ensure(): Promise<string> {
