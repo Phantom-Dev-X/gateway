@@ -11,4 +11,5 @@ await import(app)
 export const config = {
   // Files the app reads at runtime, relative to this file.
   includedFiles: ['../../web.js', '../../src/**', '../../certs/**'],
+  scale: { max: 1 },
 }

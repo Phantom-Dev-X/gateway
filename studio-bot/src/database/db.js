@@ -1,6 +1,7 @@
 import pg from 'pg'
 import { readFileSync } from 'node:fs'
 import { rootCertificates } from 'node:tls'
+import { normalizePostgresUrl } from './normalizeUrl.js'
 
 const { Pool } = pg
 
@@ -16,7 +17,7 @@ const databaseCertificate = readFileSync(
 
 // The web deployment supports public-CA PostgreSQL providers as well as the
 // bundled Supabase CA. Never allow URL SSL flags to disable verification.
-let connectionString = process.env.DATABASE_URL
+let connectionString = normalizePostgresUrl(process.env.DATABASE_URL)
 const webMode = process.env.STUDIO_BOT_WEB_MODE === 'true'
 if (webMode) {
     const url = new URL(connectionString)
@@ -28,6 +29,8 @@ if (webMode) {
 export const pool = new Pool({
     connectionString,
     max: 5,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
 
     ssl: {
         ca: webMode ? [...rootCertificates, databaseCertificate] : databaseCertificate,

@@ -1,13 +1,15 @@
 import { randomBytes, hkdfSync } from 'node:crypto'
 import { createPairingApp } from './src/web/pairingServer.js'
 import { createPairingController } from './src/web/pairingController.js'
+import { normalizePostgresUrl } from './src/database/normalizeUrl.js'
 
 async function main() {
-    const url = process.env.DATABASE_URL
-    if (!url) throw new Error('DATABASE_URL must point to a NEW, separate PostgreSQL database')
+    const rawUrl = process.env.DATABASE_URL
+    if (!rawUrl) throw new Error('DATABASE_URL must point to a NEW, separate PostgreSQL database')
     // One-variable deployment tradeoff: encryption key depends on the URL.
     // Changing the URL/password makes existing session entries unreadable.
-    process.env.SESSION_ENCRYPTION_KEY ||= Buffer.from(hkdfSync('sha256', Buffer.from(url), Buffer.from('studio-bot-web-v1'), Buffer.from('whatsapp-session-key'), 32)).toString('base64')
+    process.env.SESSION_ENCRYPTION_KEY ||= Buffer.from(hkdfSync('sha256', Buffer.from(rawUrl), Buffer.from('studio-bot-web-v1'), Buffer.from('whatsapp-session-key'), 32)).toString('base64')
+    process.env.DATABASE_URL = normalizePostgresUrl(rawUrl)
     process.env.STUDIO_BOT_WEB_MODE = 'true'
     const [{ pool }, { startSession, getSession }] = await Promise.all([
         import('./src/database/db.js'),
