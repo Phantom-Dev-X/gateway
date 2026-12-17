@@ -319,7 +319,7 @@ export class GatewayClient {
       try { parsed = body.tools?.length ? parseMetaActionResponse(raw, body.tools) : { content: raw, toolCalls: [], finishReason: "stop" }; }
       catch (e: any) {
         const message = String(e?.message || "");
-        const code = /invalid JSON/i.test(message) ? "invalid_json" : /unavailable action/i.test(message) ? "unavailable_action" : /parameters are invalid/i.test(message) ? "invalid_parameters" : /invalid action response|invalid final answer|invalid response object|invalid action\./i.test(message) ? "invalid_envelope" : "other_validation";
+        const code = /invalid JSON|more than one valid Kairo JSON object/i.test(message) ? "invalid_json" : /unavailable action/i.test(message) ? "unavailable_action" : /parameters are invalid/i.test(message) ? "invalid_parameters" : /invalid action response|invalid final answer|invalid response object|invalid action\./i.test(message) ? "invalid_envelope" : "other_validation";
         logMeta(this.meta, { ...describeMetaReply(raw, "invalid"), code });
         next.correctionTurn = body.gateway_turn_id;
         if (epoch === this.metaEpoch) this.metaContext = next;

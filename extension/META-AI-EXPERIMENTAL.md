@@ -24,7 +24,7 @@ claim success or retry an unchanged call, and preserves a user's rejection. Vali
 and use read-only live tests first. If Kairo rejects a Meta response, a VS Code notification offers
 **View received reply**. This opens the exact captured text (capped at 100,000 characters) in a local
 unsaved plaintext editor only after you click; it is not added to the chat or persisted in diagnostics.
-The reply may contain private prompts, code or file contents. The bridge refuses messages over
+For JSON syntax failures, Kairo now reports the parser offset and offending Unicode code point when the runtime provides it; it never echoes the reply fragment in that diagnostic. The reply may contain private prompts, code or file contents. The bridge refuses messages over
 60,000 bytes rather than silently truncating them.
 
 ## Visible messages and questions
@@ -59,10 +59,14 @@ an empty file; review the approval and ensure it is actually intended. Plan and
 Teach are read-only, so neither tool name is offered there. Kairo never invents
 file content. A correction may fail if Meta forgets context.
 
-A single leading `<think>...</think>` block is ignored only when the entire
-remaining response is one valid JSON object; all tools and arguments are still
-validated normally. Multiple responses, interleaved commentary, partial JSON,
-and unknown actions are rejected instead of guessed. The retry sends the specific
+Kairo strongly instructs Meta to return one bare JSON object, with `{` as the
+first character and `}` as the last, no wrapper or prose, and to verify JSON
+syntax, escaping, status, and tool arguments before sending. As a recovery path,
+if the reply is wrapped in prose, a Markdown fence, parentheses, or a think block,
+the parser can extract one complete Kairo protocol object. It never repairs
+malformed JSON or chooses between multiple valid response objects; those, partial
+JSON, and unknown actions are rejected. The recovered object's tools and arguments
+are still validated normally. The retry sends the specific
 validation error and a compact list of offered action names, not the full prompt. Do not send secrets,
 private files or other material you do not want Meta to process or retain.
 

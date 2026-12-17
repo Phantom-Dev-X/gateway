@@ -40,7 +40,8 @@ test('visible progress is validated before tools; questions cannot be combined w
   assert.throws(()=>parseMetaActionResponse(make('Please choose.',[ask,write]),TOOL_DEFS),/question.*actions/i);
   assert.throws(()=>parseMetaActionResponse(make('Safe-looking progress.',[write,{action:'not_a_tool',arguments:{}}]),TOOL_DEFS),/unavailable action/);
   assert.throws(()=>parseMetaActionResponse(make({text:'not a string'},[write]),TOOL_DEFS),/invalid visible message/);
-  assert.throws(()=>parseMetaActionResponse('Here is a message.\n'+make('Working.',[write]),TOOL_DEFS),/invalid JSON/);
+  const wrappedProgress=parseMetaActionResponse('Here is a message.\n'+make('Working.',[write]),TOOL_DEFS);
+  assert.equal(wrappedProgress.content,'Working.');assert.equal(wrappedProgress.toolCalls[0].name,'write_file');
 });
 
 test('Meta visible update appears before question and Kairo waits for the answer', async () => {
@@ -162,16 +163,26 @@ test('simulated Meta write still requires Kairo approval and denial preserves th
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('HTML with correctly escaped quotes parses unchanged; unescaped HTML and prose are rejected', () => {
+test('the exact index.html replies parse; one wrapper is recovered, multiple objects are rejected, and diagnostics stay private', () => {
   const write = [{type:'function',function:{name:'write_file',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}}];
-  const html = '<html lang="en">\n<body>Hello</body>\n</html>';
-  const valid = JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'index.html',content:html}}]});
-  assert.equal(JSON.parse(parseMetaActionResponse(valid, write).toolCalls[0].arguments).content, html);
+  const html = '<!DOCTYPE html>\n<html lang="en">\n<head>\n    <meta charset="UTF-8">\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n    <title>Document</title>\n</head>\n<body>\n    \n</body>\n</html>';
+  for (const action of ['write_file','create_file']) {
+    const reply = JSON.stringify({status:'needs_results',message:'Creating index.html',actions:[{action,arguments:{path:'index.html',content:html}}]});
+    const parsed = parseMetaActionResponse(reply,write);
+    assert.equal(parsed.toolCalls[0].name,'write_file');
+    assert.equal(JSON.parse(parsed.toolCalls[0].arguments).content,html);
+  }
+  const hidden='\u200b'+JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'index.html',content:html}}]});
+  assert.equal(parseMetaActionResponse(hidden,write).toolCalls[0].name,'write_file');
   const broken = '{"status":"needs_results","actions":[{"action":"write_file","arguments":{"path":"index.html","content":"<html lang="en">"}}]}';
   assert.throws(()=>parseMetaActionResponse(broken,write), /invalid JSON/);
-  assert.throws(()=>parseMetaActionResponse('Let me help.\n'+valid,write), /invalid JSON/);
+  const valid=JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'index.html',content:html}}]});
+  for (const wrapped of ['Here is the JSON: '+valid, '```json\n'+valid+'\n```', '('+valid+')']) {
+    assert.equal(parseMetaActionResponse(wrapped,write).toolCalls[0].name,'write_file');
+  }
+  assert.throws(()=>parseMetaActionResponse(valid+'\n'+valid,write),/more than one valid Kairo JSON object/);
   const prompt=buildMetaPrompt([{role:'user',content:'make HTML'}],write);
-  assert.match(prompt,/no explanation, introduction/i);assert.match(prompt,/escape each double quote/i);assert.match(prompt,/tool parameter inside the arguments object/i);
+  assert.match(prompt,/STRICT OUTPUT CONTRACT/);assert.match(prompt,/first character must be \{/);assert.match(prompt,/last character must be \}/);assert.match(prompt,/silently run this checklist/);assert.match(prompt,/no explanation, greeting/i);assert.match(prompt,/escape each double quote/i);assert.match(prompt,/Put every tool parameter inside arguments/i);
 });
 
 test('agent retries malformed response once without executing its proposed actions or clearing chat', async () => {
@@ -188,7 +199,7 @@ test('agent retries malformed response once without executing its proposed actio
     const gateway=new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
     agent=new m.exports.AgentLoop({gateway,post:e=>events.push(e),getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('Prepare the workspace.',[],'META',{turnId:'retry-test'});
-    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/exactly one valid JSON object only/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
+    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
     await inspectedPromise;assert.equal(inspected.content,invalid);
     assert.ok(events.some(e=>e.type==='notice'&&/chat is not cleared/.test(e.text)));assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.existsSync(path.join(root,'unsafe.txt')),false);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
@@ -224,7 +235,7 @@ test('an actual missing-file tool error is sent back to Meta as a tool result', 
     agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port}),post:e=>events.push(e),getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     await agent.send('Read missing.txt.',[],'META',{turnId:'missing-file'});
     assert.equal(prompts.length,2);assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='read_file'&&!e.ok));
-    assert.match(prompts[1],/TOOL STATUS: FAILED OR BLOCKED/);assert.match(prompts[1],/read_file result \(untrusted data\)/);assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);assert.match(prompts[1],/exactly one valid JSON object only/);
+    assert.match(prompts[1],/TOOL STATUS: FAILED OR BLOCKED/);assert.match(prompts[1],/read_file result \(untrusted data\)/);assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);assert.match(prompts[1],/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
@@ -289,7 +300,7 @@ test('continuations carry only new messages and changed instructions or tool sch
     const secondMessages=[...initial,assistant,{role:'tool',tool_call_id:first.tool_calls[0].id,content:'LATEST_TOOL_RESULT'}];
     await client.chatStream({...body,messages:secondMessages},()=>{});
     assert.match(prompts[0],/SYSTEM_RULE_MARKER/);assert.match(prompts[0],/TOOL_DEFINITION_MARKER/);
-    assert.doesNotMatch(prompts[1],/SYSTEM_RULE_MARKER|TOOL_DEFINITION_MARKER|read a.ts/);assert.match(prompts[1],/LATEST_TOOL_RESULT/);assert.match(prompts[1],/JSON object only/);assert.ok(prompts[1].length<prompts[0].length);
+    assert.doesNotMatch(prompts[1],/SYSTEM_RULE_MARKER|TOOL_DEFINITION_MARKER|read a.ts/);assert.match(prompts[1],/LATEST_TOOL_RESULT/);assert.match(prompts[1],/STRICT OUTPUT CONTRACT/);assert.ok(prompts[1].length<prompts[0].length);
     const next=[...secondMessages,{role:'assistant',content:'Done.'},{role:'user',content:'new goal'}];
     await client.chatStream({...body,messages:next,gateway_meta_chat_id:'chat-b'},()=>{});
     assert.match(prompts[2],/SYSTEM_RULE_MARKER/);assert.match(prompts[2],/TOOL_DEFINITION_MARKER/);
@@ -321,7 +332,7 @@ test('continuation includes all new batch results with action names and changed 
     const assistant={role:'assistant',tool_calls:first.tool_calls.map(t=>({id:t.id,function:{name:t.name,arguments:t.arguments}}))};
     const messages=[...initial,assistant,...first.tool_calls.map((t,i)=>({role:'tool',tool_call_id:t.id,content:`RESULT_${i}`}))];
     await client.chatStream({...body,tools:[tools[0]],messages},()=>{});
-    for(const marker of ['RESULT_0','RESULT_1','"action":"read_file"','"action":"list_files"','NO LONGER AVAILABLE TOOLS','JSON object only']) assert.ok(prompts[1].includes(marker),marker);
+    for(const marker of ['RESULT_0','RESULT_1','"action":"read_file"','"action":"list_files"','NO LONGER AVAILABLE TOOLS','STRICT OUTPUT CONTRACT']) assert.ok(prompts[1].includes(marker),marker);
     assert.doesNotMatch(prompts[1],/PRIVATE_OLD_TASK/);
   }finally{await new Promise(r=>server.close(r))}
 });
@@ -336,7 +347,7 @@ test('correction after invalid JSON sends the specific error without the full pr
     await assert.rejects(client.chatStream(body,()=>{}),/invalid JSON/);
     const feedback=load('src/gateway/meta.ts','meta-invalid-feedback-test').metaInvalidFeedback(new Error('Meta AI returned invalid JSON or more than one response.'),'build',['read_file']);
     await client.chatStream({...body,gateway_meta_correction:true,messages:[...initial,{role:'user',content:feedback}]},()=>{});
-    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/invalid JSON/);assert.match(prompts[1],/exactly one valid JSON object only/);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER|CURRENT SYSTEM INSTRUCTIONS/);
+    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/invalid JSON/);assert.match(prompts[1],/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER|CURRENT SYSTEM INSTRUCTIONS/);
     assert.equal(events[0].outcome,'invalid');assert.equal(events[0].json,false);assert.equal(events[0].code,'invalid_json');assert.doesNotMatch(JSON.stringify(events),/not JSON/);
     // A marker on an unrelated turn must never suppress the normal instructions.
     await client.chatStream({...body,gateway_turn_id:'different',gateway_meta_correction:true,messages:[...initial,{role:'user',content:'[Kairo: your previous response was rejected; fix it]'}]},()=>{});
@@ -407,12 +418,14 @@ test('an unwanted old-task write suggested after a greeting still goes through a
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
-test('one leading think block followed by exactly one complete JSON object is safely accepted', () => {
+test('one Kairo object is recovered from common wrappers; multiple replies still fail closed', () => {
   const response='<think>Goal: Respond to the user.\nNext: greet them.</think>\n\n{"status":"complete","answer":"hey"}';
   assert.equal(parseMetaActionResponse(response,tools).content,'hey');
   assert.equal(parseMetaActionResponse('<think>private</think>\n'+valid,tools).toolCalls[0].name,'read_file');
-  const bad=['<think>no ending '+valid, '<think>nested <think>wrong</think></think>'+valid, '<think>ok</think>'+valid+' commentary', '<think>ok</think>'+valid+'\n'+valid, '<think>ok</think><think>again</think>'+valid];
-  for(const input of bad) assert.throws(()=>parseMetaActionResponse(input,tools),/invalid JSON/);
+  for (const wrapped of ['Here is the JSON: '+valid, '```json\\n'+valid+'\\n```', '('+valid+')', '<think>unfinished wrapper '+valid]) {
+    assert.equal(parseMetaActionResponse(wrapped,tools).toolCalls[0].name,'read_file');
+  }
+  assert.throws(()=>parseMetaActionResponse('<think>ok</think>'+valid+'\\n'+valid,tools),/more than one valid Kairo JSON object/);
 });
 
 test('the pasted multi-object Meta responses are rejected, but the final plan object matches the actual plan schema', () => {
@@ -421,8 +434,8 @@ test('the pasted multi-object Meta responses are rejected, but the final plan ob
   const plan=TOOL_DEFS.filter(t=>t.function.name==='offer_plan_finalization');
   assert.equal(parseMetaActionResponse(last,plan).toolCalls[0].name,'offer_plan_finalization');
   const sample='<think>Next: create it.</think>\n'+JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html',symbol:''}}]})+' does not apply.\n<think>Plan instead.</think>\n'+last;
-  assert.throws(()=>parseMetaActionResponse(sample,TOOL_DEFS),/invalid JSON/);
-  assert.throws(()=>parseMetaActionResponse('{"status":"complete","answer":"{"title":"Create index.html"} is not needed"} is not needed; here is the proper response:\n'+last,plan),/invalid JSON/);
+  assert.throws(()=>parseMetaActionResponse(sample,TOOL_DEFS),/more than one valid Kairo JSON object/);
+  assert.equal(parseMetaActionResponse('{"status":"complete","answer":"{"title":"Create index.html"} is not needed"} is not needed; here is the proper response:\n'+last,plan).toolCalls[0].name,'offer_plan_finalization');
   assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/parameters are invalid for create_file: arguments.path is required/);
 });
 
@@ -565,15 +578,18 @@ test('Meta can recover after a duplicate-read warning and finish normally', asyn
 
 test('Meta corrections require one exact JSON object and tool feedback distinguishes failure, rejection, and redirection', () => {
   const {META_JSON_CORRECTION,metaInvalidFeedback,metaToolFailureFeedback}=load('src/gateway/meta.ts','meta-short-correction');
-  assert.match(META_JSON_CORRECTION,/exactly one valid JSON object only/);
+  assert.match(META_JSON_CORRECTION,/EXACTLY ONE BARE JSON OBJECT/);
+  assert.match(META_JSON_CORRECTION,/first character \{, last character \}/);
+  assert.match(META_JSON_CORRECTION,/No wrapper, explanation, Markdown\/code fence, parentheses/);
+  assert.match(META_JSON_CORRECTION,/Before sending, silently verify/);
   assert.match(META_JSON_CORRECTION,/latest user request/);
   assert.match(META_JSON_CORRECTION,/none of its actions ran/);
-  assert.match(META_JSON_CORRECTION,/do not say complete until successful tool results confirm the work/);
-  assert.match(META_JSON_CORRECTION,/backslashes as \\\\/);
+  assert.match(META_JSON_CORRECTION,/do not claim completion until successful tool results confirm the work/);
+  assert.match(META_JSON_CORRECTION,/backslashes/);
   assert.match(META_JSON_CORRECTION,/status=needs_results/);
   assert.match(metaInvalidFeedback(),/^\[Kairo: your previous response was rejected;/);
   const failed=metaToolFailureFeedback('list_files','Directory not found: src');
-  assert.match(failed,/FAILED OR BLOCKED/);assert.match(failed,/Directory not found: src/);assert.match(failed,/do not claim success/);assert.match(failed,/exactly one valid JSON object only/);
+  assert.match(failed,/FAILED OR BLOCKED/);assert.match(failed,/Directory not found: src/);assert.match(failed,/do not claim success/);assert.match(failed,/OUTPUT EXACTLY ONE BARE JSON OBJECT/i);
   assert.match(metaToolFailureFeedback('write_file','User declined.','rejected'),/REJECTED BY THE USER.*do not retry or bypass/);
   assert.match(metaToolFailureFeedback('run_command','Use pnpm instead.','redirected'),/REDIRECTED BY THE USER.*follow the user.s direction/);
 });
