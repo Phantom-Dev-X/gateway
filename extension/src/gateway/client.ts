@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, META_CORRECTION_MARKER, describeMetaReply, logMeta } from "./meta";
+import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, META_CORRECTION_MARKER, rejectedMetaActionNames, describeMetaReply, logMeta } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
@@ -323,7 +323,7 @@ export class GatewayClient {
         logMeta(this.meta, { ...describeMetaReply(raw, "invalid"), code });
         next.correctionTurn = body.gateway_turn_id;
         if (epoch === this.metaEpoch) this.metaContext = next;
-        throw new MetaResponseError(String(e?.message || "Meta AI returned an invalid reply. No actions were run."));
+        throw new MetaResponseError(String(e?.message || "Meta AI returned an invalid reply. No actions were run."), rejectedMetaActionNames(raw));
       }
       logMeta(this.meta, describeMetaReply(raw, "accepted"));
       if (parsed.toolCalls.length) next.expectedIds = parsed.toolCalls.map(t => t.id);

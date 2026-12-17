@@ -234,11 +234,35 @@ test('reported JSON: create_file is unavailable; write_file with empty content i
   let error;try{parseMetaActionResponse(first,TOOL_DEFS)}catch(e){error=e}
   assert.match(error.message,/unavailable action \(create_file\)/);
   const build=metaInvalidFeedback(error,'build',TOOL_DEFS.map(t=>t.function.name));
-  assert.match(build,/write_file creates a file/);assert.match(build,/complete content/);assert.match(build,/empty placeholder/);assert.match(build,/No actions from that response ran/);
+  assert.match(build,/write_file creates a file/);assert.match(build,/complete content/);assert.match(build,/empty placeholder/);assert.match(build,/NONE of the actions in that response ran/);
   assert.equal(parseMetaActionResponse(second,TOOL_DEFS).toolCalls[0].name,'write_file');
   assert.throws(()=>parseMetaActionResponse(second,TOOL_DEFS.filter(t=>t.function.name!=='write_file')),/unavailable action \(write_file\)/);
   const missing='{"status":"needs_results","actions":[{"action":"write_file","arguments":{"path":"style.css"}}]}';
   assert.throws(()=>parseMetaActionResponse(missing,TOOL_DEFS),/parameters are invalid for write_file: arguments.content is required/);
+});
+
+test('all invalid action reasons are reported and rejected action names contain no arguments', () => {
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-multi-error-defs');
+  const {rejectedMetaActionNames,MetaResponseError,metaInvalidFeedback}=load('src/gateway/meta.ts','meta-multi-error-helpers');
+  const response=JSON.stringify({status:'needs_results',actions:[{action:'create_file',arguments:{path:'PRIVATE_PATH'}},{action:'write_file',arguments:{path:'PRIVATE_PATH2'}},{action:'read_file',arguments:{path:'PRIVATE_SOURCE'}}]});
+  let error;try{parseMetaActionResponse(response,TOOL_DEFS)}catch(e){error=e}
+  assert.match(error.message,/unavailable action \(create_file\)/);assert.match(error.message,/invalid for write_file: arguments.content is required/);
+  const names=rejectedMetaActionNames(response);assert.deepEqual(names,['create_file','write_file','read_file']);
+  const feedback=metaInvalidFeedback(new MetaResponseError(error.message,names),'build',TOOL_DEFS.map(t=>t.function.name));
+  assert.match(feedback,/Rejected response requested: create_file, write_file, read_file/);assert.match(feedback,/previous response was invalid/);assert.match(feedback,/otherwise valid actions/);assert.match(feedback,/Do not repeat successful actions from earlier responses/);assert.doesNotMatch(feedback,/PRIVATE_PATH|PRIVATE_SOURCE/);
+  assert.deepEqual(rejectedMetaActionNames('bad json'),[]);
+});
+
+test('default Meta system and offered tool schemas do not advertise create_file', () => {
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?{}:old.call(this,r,p,i)};
+  let buildSystemPrompt;try{({buildSystemPrompt}=load('src/agent/prompts.ts','meta-no-create-prompt'))}finally{Module._load=old}
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-no-create-defs');
+  assert.equal(TOOL_DEFS.some(t=>t.function.name==='create_file'),false);
+  assert.ok(TOOL_DEFS.some(t=>t.function.name==='write_file'));
+  for(const mode of ['build','plan','teach']) {
+    const prompt=buildMetaPrompt([{role:'system',content:buildSystemPrompt('fixture',mode,undefined,{metaJson:true,verify:[]})},{role:'user',content:'Create a stylesheet.'}],TOOL_DEFS);
+    assert.doesNotMatch(prompt,/\bcreate_file\b/);
+  }
 });
 
 test('the user’s exact valid list_files JSON passes the real current tool schema', () => {
@@ -443,12 +467,12 @@ test('reported create_file batch gets specific feedback; a corrected write still
     const m=new Module(path.resolve('tests/meta-reported-correction.cjs'),module);m.filename=path.resolve('tests/meta-reported-correction.cjs');m.paths=module.paths;m._compile(code,m.filename);
     const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[],events=[];
     const reply='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"path":"style.css"}},{"action":"read_file","arguments":{"path":"index.html"}}]}';
-    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return prompts.length===1?reply:prompts.length===2?JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'style.css',content:'body { color: red; }'}}]}):JSON.stringify({status:'complete',answer:'The write was declined.'})},detach(){}});
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);if(prompts.length===2)assert.ok(!events.some(e=>e.type==='toolStart'));return prompts.length===1?reply:prompts.length===2?JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html'}}]}):prompts.length===3?JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'style.css',content:'body { color: red; }'}}]}):JSON.stringify({status:'complete',answer:'The write was declined.'})},detach(){}});
     agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'reported',post:e=>{events.push(e);if(e.type==='approvalRequest')setImmediate(()=>agent.approve(e.callId,false))},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     await agent.send('Add styles.',[],'META',{turnId:'reported'});
-    assert.equal(prompts.length,3);assert.match(prompts[1],/unavailable action \(create_file\)/);assert.match(prompts[1],/write_file creates a file/);assert.match(prompts[1],/complete content/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
-    assert.match(prompts[2],/not allow|not applied|not permitted/i);assert.equal(events.filter(e=>e.type==='approvalRequest').length,1);
-    assert.ok(!events.some(e=>e.type==='toolStart'&&e.name==='read_file'));assert.equal(fs.existsSync(path.join(root,'style.css')),false);assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'original');
+    assert.equal(prompts.length,4);assert.match(prompts[1],/unavailable action \(create_file\)/);assert.match(prompts[1],/Rejected response requested: create_file, read_file/);assert.match(prompts[1],/NONE of the actions in that response ran/);assert.match(prompts[1],/If still needed, request them again/);assert.match(prompts[1],/write_file creates a file/);assert.match(prompts[1],/complete content/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
+    assert.match(prompts[2],/original/);assert.match(prompts[3],/not allow|not applied|not permitted/i);assert.equal(events.filter(e=>e.type==='approvalRequest').length,1);
+    assert.equal(events.filter(e=>e.type==='toolStart'&&e.name==='read_file').length,1);assert.equal(fs.existsSync(path.join(root,'style.css')),false);assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'original');
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 

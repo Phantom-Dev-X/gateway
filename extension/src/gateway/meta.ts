@@ -40,7 +40,21 @@ export function logMeta(config: MetaBridgeConfig | undefined, entry: MetaDiagnos
 
 /** Only a received final reply that fails validation uses this error. */
 export class MetaResponseError extends Error {
-  constructor(message: string) { super(message); this.name = "MetaResponseError"; }
+  constructor(message: string, public readonly rejectedActions: string[] = []) { super(message); this.name = "MetaResponseError"; }
+}
+
+/** Names only; never echo model-supplied arguments or attempt to repair malformed JSON. */
+export function rejectedMetaActionNames(raw: string): string[] {
+  let candidate = raw.trim();
+  if (candidate.startsWith("<think>")) {
+    const end = candidate.indexOf("</think>", 7);
+    if (end >= 0 && !candidate.slice(7, end).includes("<think>")) candidate = candidate.slice(end + 8).trim();
+  }
+  try {
+    const response = JSON.parse(candidate);
+    if (!Array.isArray(response?.actions)) return [];
+    return response.actions.map((a: any) => a?.action).filter((n: unknown): n is string => typeof n === "string" && /^[A-Za-z0-9_:-]{1,80}$/.test(n)).slice(0, 20);
+  } catch { return []; }
 }
 
 /** Keep invalid-response feedback small; never execute or replay the rejected batch. */
@@ -55,7 +69,9 @@ export function metaInvalidFeedback(error?: Error, mode?: string, availableTools
       ? " There is no create_file: write_file creates a file using path and complete content, subject to approval. Do not use an empty placeholder unless explicitly requested."
       : " create_file is unavailable; this mode may not permit file creation. Do not invent a write tool; explain or ask the user to use Build mode."
     : "";
-  return `${META_CORRECTION_MARKER} ${META_JSON_CORRECTION} Error: ${JSON.stringify(reason)} No actions from that response ran. Mode: ${modeLabel}. Available actions: ${names.join(", ") || "none"}.${advice} Correct the error; use only offered tools and exact arguments.`;
+  const rejected = error instanceof MetaResponseError ? error.rejectedActions : [];
+  const prior = rejected.length ? ` Rejected response requested: ${rejected.join(", ")}.` : "";
+  return `${META_CORRECTION_MARKER} ${META_JSON_CORRECTION} Your previous response was invalid. Error: ${JSON.stringify(reason)}${prior} NONE of the actions in that response ran, including otherwise valid actions. Do not claim they ran. If still needed, request them again using offered actions and exact arguments. Do not repeat successful actions from earlier responses or actions the user declined. Mode: ${modeLabel}. Available actions: ${names.join(", ") || "none"}.${advice}`;
 }
 
 /** Keep the model's schemas and the newest exchange. WhatsApp holds its own
@@ -161,15 +177,27 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
   }
   const definitions = new Map<string, ToolDef>();
   for (const def of tools as ToolDef[]) if (typeof def?.function?.name === "string") definitions.set(def.function.name, def);
-  const toolCalls = response.actions.map((action: any) => {
-    if (!action || typeof action !== "object" || Array.isArray(action) || typeof action.action !== "string") throw new Error("Meta AI returned an invalid action. No actions were run.");
+  const errors: string[] = [];
+  const toolCalls: MetaToolCall[] = [];
+  for (const action of response.actions) {
+    if (!action || typeof action !== "object" || Array.isArray(action) || typeof action.action !== "string") {
+      errors.push("Meta AI returned an invalid action");
+      continue;
+    }
     const def = definitions.get(action.action);
-    if (!def) throw new Error(`Meta AI requested an unavailable action (${String(action.action).slice(0, 80)}). No actions were run.`);
+    if (!def) {
+      errors.push(`Meta AI requested an unavailable action (${String(action.action).slice(0, 80)})`);
+      continue;
+    }
     const args = action.arguments;
     const issue = checkSchema(args, def.function?.parameters || { type: "object" });
-    if (issue) throw new Error(`Meta AI action parameters are invalid for ${String(action.action).slice(0, 80)}: ${issue}. No actions were run.`);
-    return { id: `meta_${randomUUID()}`, name: action.action, arguments: JSON.stringify(args) };
-  });
+    if (issue) {
+      errors.push(`Meta AI action parameters are invalid for ${String(action.action).slice(0, 80)}: ${issue}`);
+      continue;
+    }
+    toolCalls.push({ id: `meta_${randomUUID()}`, name: action.action, arguments: JSON.stringify(args) });
+  }
+  if (errors.length) throw new Error(`${errors.slice(0, 10).join("; ")}${errors.length > 10 ? "; additional action errors omitted" : ""}. No actions were run.`);
   return { content: response.message || "", toolCalls, finishReason: "tool_calls" };
 }
 

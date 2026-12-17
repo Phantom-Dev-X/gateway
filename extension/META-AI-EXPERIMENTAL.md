@@ -13,8 +13,11 @@ and any changed instructions or tool schemas. They rely on WhatsApp/Meta retaini
 prior context; this cannot be guaranteed. If continuity is uncertain after a reset,
 provider switch or chat change, Kairo sends current instructions and the current
 task again, not completed prior exchanges. When Meta replies invalidly, the single
-correction sends a short JSON reminder, the specific validation error, the current
-mode and available action names—not the whole prompt. If context is missing, Meta
+correction sends a short JSON reminder, the validation error, the rejected action
+names, the current mode and available action names—not the whole prompt. It says
+that none of the actions in that response ran, even otherwise-valid ones, and asks
+Meta to request still-needed actions again without repeating earlier successful
+or user-declined actions. Rejected arguments and file content are not echoed. If context is missing, Meta
 should ask rather than guess. Validate results
 and use read-only live tests first. The bridge refuses messages over 60,000 bytes
 rather than silently truncating them.
@@ -41,8 +44,10 @@ understanding guarantee: a question phrased without a question mark may not be
 detected. Continue reviewing proposed writes and approvals.
 
 Meta must use the offered action names; valid JSON alone is not enough. There is
-no `create_file` action. Build mode may offer `write_file` with both `path` and
-`content` subject to normal approvals. Plan and Teach are read-only, so neither
+no `create_file` action in the Meta tool schema. There is an internal alias for
+other model paths, but strict Meta validation rejects an unoffered action before
+that alias is considered; it never silently creates a file. Build mode may offer
+`write_file` with both `path` and `content` subject to normal approvals. Plan and Teach are read-only, so neither
 can create the file. If Meta asks for `create_file`, the correction names the
 unavailable action and, if offered in Build mode, explains that `write_file`
 requires a path and complete content. In read-only modes it must not invent an
