@@ -43,18 +43,11 @@ export class MetaResponseError extends Error {
   constructor(message: string) { super(message); this.name = "MetaResponseError"; }
 }
 
-/** Give the model actionable validation feedback without echoing its reply or file content. */
-export function metaInvalidFeedback(error: MetaResponseError, mode?: "build" | "plan" | "teach", offeredTools: string[] = []): string {
-  const detail = /invalid JSON/i.test(error.message)
-    ? "The response is not valid JSON. Check for unescaped quotes or newlines in strings and missing closing braces or brackets."
-    : error.message.replace(/[^a-zA-Z0-9_ .():-]/g, "").slice(0, 240);
-  const createFile = /unavailable action \(create_file\)/i.test(error.message);
-  const modeHint = createFile && mode === "plan" && offeredTools.includes("offer_plan_finalization")
-    ? " This is PLAN mode, which cannot create or change files. Do not call create_file or write_file. If a plan is appropriate, use the offered offer_plan_finalization tool with its exact schema; otherwise ask a question or answer."
-    : createFile && mode === "build" && offeredTools.includes("write_file")
-      ? " There is no create_file tool. In BUILD mode, use the offered write_file tool with its exact path and content schema if the user requested that edit and the content is known; otherwise ask. Preserve the exact requested filename. Normal approvals still apply."
-      : createFile && mode === "teach" ? " This is TEACH mode, which cannot change files; explain the approach or ask the user to switch to Build mode." : "";
-  return `[Kairo: your previous response was rejected; NONE of its proposed actions were run. Validation detail: ${detail}${modeHint} Retry the same current step, using actual previous tool results. Return ONLY a complete JSON object: no explanation or Markdown. Put tool fields inside arguments. Escape quotes, backslashes and newlines in JSON strings, especially code. Do not repeat an earlier completed tool action.]`;
+/** Only this short reminder is sent to WhatsApp for a malformed response.
+ * The internal marker stays in Kairo's history and is not sent as the prompt. */
+export const META_JSON_CORRECTION = "Please give me JSON and JSON only. Always remember this rule.";
+export function metaInvalidFeedback(): string {
+  return "[Kairo: your previous response was rejected; correct it.]";
 }
 
 /** Keep the model's schemas and the newest exchange. WhatsApp holds its own

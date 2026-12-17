@@ -1277,6 +1277,7 @@ export class AgentLoop {
             ...(avoidModel ? { gateway_retry_cut_off: true } : {}),
             gateway_mode: mode,
             ...(model === "META" && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
+            ...(model === "META" && metaFormatRetries > 0 && retryHint.startsWith("[Kairo: your previous response was rejected;") ? { gateway_meta_correction: true } : {}),
           },
           onDelta,
           signal,
@@ -1290,7 +1291,7 @@ export class AgentLoop {
             // that case, never an ambiguous send, timeout, disconnect or cancellation.
             if (e instanceof MetaResponseError && !signal.aborted && metaFormatRetries < 1) {
               metaFormatRetries++;
-              retryHint = metaInvalidFeedback(e, mode, toolsForTurn.map(t => t.function.name));
+              retryHint = metaInvalidFeedback();
               if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: `Meta returned a response Kairo cannot use (the JSON, action, or arguments may be wrong). No actions from that response were run; asking Meta once to correct it.${touched.length ? " Earlier edits in this request already succeeded; check the work log before retrying." : ""} Your WhatsApp chat is not cleared.` });
               continue;
             }

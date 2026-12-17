@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { buildMetaPrompt, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, describeMetaReply, logMeta } from "./meta";
+import { buildMetaPrompt, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, describeMetaReply, logMeta } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
@@ -253,6 +253,8 @@ export class GatewayClient {
       gateway_mode?: GatewayMode;
       /** Local-only continuity marker; never sent to WhatsApp or the free gateway. */
       gateway_meta_chat_id?: string;
+      /** Internal bounded correction, never sent to the free gateway. */
+      gateway_meta_correction?: boolean;
     },
     onDelta: (text: string) => void,
     signal?: AbortSignal,
@@ -282,10 +284,11 @@ export class GatewayClient {
       const lastAssistant = [...msgs].reverse().find(m => m?.role === "assistant");
       const previous = this.metaContext;
       const last = msgs.at(-1);
-      const correction = !!previous?.correctionTurn && previous.correctionTurn === body.gateway_turn_id && last?.role === "user" && typeof last.content === "string" && last.content.startsWith("[Kairo: your previous response was rejected;");
+      const sameFailedTurn = !chatId || (!!previous && previous.chatId === chatId && previous.correctionTurn === body.gateway_turn_id);
+      const correction = body.gateway_meta_correction === true && sameFailedTurn && last?.role === "user" && typeof last.content === "string" && last.content.startsWith("[Kairo: your previous response was rejected;");
       const matchingReply = !!previous && (!!previous.expectedText && lastAssistant?.content === previous.expectedText || !!previous.expectedIds?.length && previous.expectedIds.every(id => lastAssistant?.tool_calls?.some((t: any) => t.id === id)));
       const followUp = !!chatId && previous?.chatId === chatId && (!!matchingReply || correction);
-      const prompt = buildMetaPrompt(body.messages, body.tools, {
+      const prompt = correction ? META_JSON_CORRECTION : buildMetaPrompt(body.messages, body.tools, {
         followUp, refreshSystem: true, refreshTools: true,
       });
       try { this.meta?.trace?.("prompt", prompt); } catch { /* diagnostics never interrupt requests */ }
