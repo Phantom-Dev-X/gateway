@@ -13,8 +13,9 @@ and any changed instructions or tool schemas. They rely on WhatsApp/Meta retaini
 prior context; this cannot be guaranteed. If continuity is uncertain after a reset,
 provider switch or chat change, Kairo sends current instructions and the current
 task again, not completed prior exchanges. When Meta replies invalidly, the single
-correction sends only "Please give me JSON and JSON only. Always remember this
-rule." If context is missing, Meta should ask rather than guess. Validate results
+correction sends a short JSON reminder, the specific validation error, the current
+mode and available action names—not the whole prompt. If context is missing, Meta
+should ask rather than guess. Validate results
 and use read-only live tests first. The bridge refuses messages over 60,000 bytes
 rather than silently truncating them.
 
@@ -42,16 +43,18 @@ detected. Continue reviewing proposed writes and approvals.
 Meta must use the offered action names; valid JSON alone is not enough. There is
 no `create_file` action. Build mode may offer `write_file` with both `path` and
 `content` subject to normal approvals. Plan and Teach are read-only, so neither
-can create the file. If Meta asks for `create_file`, the single correction is
-only the short JSON reminder; Kairo still reports the mode/tool issue locally
-if correction fails. Kairo never silently converts the action or invents file
-content. A short correction may fail if Meta does not retain the prior prompt.
+can create the file. If Meta asks for `create_file`, the correction names the
+unavailable action and, if offered in Build mode, explains that `write_file`
+requires a path and complete content. In read-only modes it must not invent an
+edit tool. Kairo never silently converts the action or invents file content.
+Empty content is schema-valid and can create an empty file; review the approval
+and ensure it is actually intended. A correction may fail if Meta forgets context.
 
 A single leading `<think>...</think>` block is ignored only when the entire
 remaining response is one valid JSON object; all tools and arguments are still
 validated normally. Multiple responses, interleaved commentary, partial JSON,
-and unknown actions are rejected instead of guessed. The retry sends only the
-short JSON reminder; it does not repeat the instructions or tools. Do not send secrets,
+and unknown actions are rejected instead of guessed. The retry sends the specific
+validation error and a compact list of offered action names, not the full prompt. Do not send secrets,
 private files or other material you do not want Meta to process or retain.
 
 Existing Kairo tool permissions and unsaved-editor safety still apply; a model

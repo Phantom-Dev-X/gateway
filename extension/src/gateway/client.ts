@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, describeMetaReply, logMeta } from "./meta";
+import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, META_CORRECTION_MARKER, describeMetaReply, logMeta } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
 
@@ -306,7 +306,7 @@ export class GatewayClient {
       const changedTools = followUp ? (body.tools || []).filter((d: any) => previous!.toolDefs.get(d?.function?.name) !== JSON.stringify(d)) : [];
       const removedTools = followUp ? [...previous!.toolDefs.keys()].filter(name => !toolDefs.has(name)) : [];
       const changedSystem = followUp && previous!.systemHash !== systemHash ? msgs.filter(m => m?.role === "system") : [];
-      const prompt = correction ? META_JSON_CORRECTION : followUp && newMessages.length && body.tools?.length
+      const prompt = correction ? (last.content.slice(META_CORRECTION_MARKER.length).trim() || META_JSON_CORRECTION) : followUp && newMessages.length && body.tools?.length
         ? buildMetaContinuation(newMessages, changedSystem, changedTools, removedTools)
         : buildMetaPrompt(body.messages, body.tools, { refreshSystem: true, refreshTools: true });
       try { this.meta?.trace?.("prompt", prompt); } catch { /* diagnostics never interrupt requests */ }

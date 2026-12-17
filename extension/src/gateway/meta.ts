@@ -43,11 +43,19 @@ export class MetaResponseError extends Error {
   constructor(message: string) { super(message); this.name = "MetaResponseError"; }
 }
 
-/** Only this short reminder is sent to WhatsApp for a malformed response.
- * The internal marker stays in Kairo's history and is not sent as the prompt. */
+/** Keep invalid-response feedback small; never execute or replay the rejected batch. */
 export const META_JSON_CORRECTION = "Please give me JSON and JSON only. Always remember this rule.";
-export function metaInvalidFeedback(): string {
-  return "[Kairo: your previous response was rejected; correct it.]";
+export const META_CORRECTION_MARKER = "[Kairo: your previous response was rejected;";
+export function metaInvalidFeedback(error?: Error, mode?: string, availableTools: string[] = []): string {
+  const reason = String(error?.message || "Invalid response.").replace(/[\r\n\t]/g, " ").slice(0, 450);
+  const names = availableTools.filter(n => /^[A-Za-z0-9_:-]{1,80}$/.test(n)).slice(0, 80);
+  const modeLabel = mode === "build" ? "Build" : mode === "plan" ? "Plan" : mode === "teach" ? "Teach" : "current";
+  const advice = /unavailable action \(create_file\)/i.test(reason)
+    ? names.includes("write_file")
+      ? " There is no create_file: write_file creates a file using path and complete content, subject to approval. Do not use an empty placeholder unless explicitly requested."
+      : " create_file is unavailable; this mode may not permit file creation. Do not invent a write tool; explain or ask the user to use Build mode."
+    : "";
+  return `${META_CORRECTION_MARKER} ${META_JSON_CORRECTION} Error: ${JSON.stringify(reason)} No actions from that response ran. Mode: ${modeLabel}. Available actions: ${names.join(", ") || "none"}.${advice} Correct the error; use only offered tools and exact arguments.`;
 }
 
 /** Keep the model's schemas and the newest exchange. WhatsApp holds its own
@@ -159,7 +167,7 @@ export function parseMetaActionResponse(text: string, tools: unknown[]): { conte
     if (!def) throw new Error(`Meta AI requested an unavailable action (${String(action.action).slice(0, 80)}). No actions were run.`);
     const args = action.arguments;
     const issue = checkSchema(args, def.function?.parameters || { type: "object" });
-    if (issue) throw new Error(`Meta AI action parameters are invalid: ${issue}. No actions were run.`);
+    if (issue) throw new Error(`Meta AI action parameters are invalid for ${String(action.action).slice(0, 80)}: ${issue}. No actions were run.`);
     return { id: `meta_${randomUUID()}`, name: action.action, arguments: JSON.stringify(args) };
   });
   return { content: response.message || "", toolCalls, finishReason: "tool_calls" };

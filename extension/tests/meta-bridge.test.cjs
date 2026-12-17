@@ -188,7 +188,7 @@ test('agent retries malformed response once without executing its proposed actio
     const gateway=new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port});
     agent=new m.exports.AgentLoop({gateway,post:e=>events.push(e),getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('Prepare the workspace.',[],'META',{turnId:'retry-test'});
-    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.equal(prompts[1],'Please give me JSON and JSON only. Always remember this rule.');
+    assert.equal(result.error,undefined);assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(not_a_tool\)/);assert.match(prompts[1],/JSON only/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
     assert.ok(events.some(e=>e.type==='notice'&&/chat is not cleared/.test(e.text)));assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.existsSync(path.join(root,'unsafe.txt')),false);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
@@ -225,6 +225,20 @@ test('an actual missing-file tool error is sent back to Meta as a tool result', 
     assert.equal(prompts.length,2);assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='read_file'&&!e.ok));
     assert.match(prompts[1],/missing\.txt/);assert.match(prompts[1],/not found|ENOENT|does not exist|no such file/i);
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('reported JSON: create_file is unavailable; write_file with empty content is schema-valid only when offered', () => {
+  const {TOOL_DEFS,metaInvalidFeedback}=(()=>({...load('src/tools/definitions.ts','meta-example-defs'),...load('src/gateway/meta.ts','meta-example-feedback')}))();
+  const first='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"path":"style.css"}},{"action":"read_file","arguments":{"path":"index.html"}}]}';
+  const second='{"status":"needs_results","actions":[{"action":"write_file","arguments":{"path":"style.css","content":""}}]}';
+  let error;try{parseMetaActionResponse(first,TOOL_DEFS)}catch(e){error=e}
+  assert.match(error.message,/unavailable action \(create_file\)/);
+  const build=metaInvalidFeedback(error,'build',TOOL_DEFS.map(t=>t.function.name));
+  assert.match(build,/write_file creates a file/);assert.match(build,/complete content/);assert.match(build,/empty placeholder/);assert.match(build,/No actions from that response ran/);
+  assert.equal(parseMetaActionResponse(second,TOOL_DEFS).toolCalls[0].name,'write_file');
+  assert.throws(()=>parseMetaActionResponse(second,TOOL_DEFS.filter(t=>t.function.name!=='write_file')),/unavailable action \(write_file\)/);
+  const missing='{"status":"needs_results","actions":[{"action":"write_file","arguments":{"path":"style.css"}}]}';
+  assert.throws(()=>parseMetaActionResponse(missing,TOOL_DEFS),/parameters are invalid for write_file: arguments.content is required/);
 });
 
 test('the user’s exact valid list_files JSON passes the real current tool schema', () => {
@@ -284,7 +298,7 @@ test('continuation includes all new batch results with action names and changed 
   }finally{await new Promise(r=>server.close(r))}
 });
 
-test('correction after invalid JSON sends only the short reminder', async () => {
+test('correction after invalid JSON sends the specific error without the full prompt', async () => {
   const {createKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const token='i'.repeat(43),prompts=[],events=[];
   const transport={async request(msg){prompts.push(msg);return prompts.length===1?'not JSON':JSON.stringify({status:'complete',answer:'okay'})},detach(){}};
   const server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -292,8 +306,9 @@ test('correction after invalid JSON sends only the short reminder', async () => 
     const client=new GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port,log:e=>events.push(e)});
     const initial=[{role:'system',content:'SYSTEM_PRIMER_MARKER'},{role:'user',content:'task'}];const body={model:'META',messages:initial,tools,stream:true,gateway_meta_chat_id:'chat',gateway_turn_id:'turn'};
     await assert.rejects(client.chatStream(body,()=>{}),/invalid JSON/);
-    await client.chatStream({...body,gateway_meta_correction:true,messages:[...initial,{role:'user',content:'[Kairo: your previous response was rejected; fix it]'}]},()=>{});
-    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.equal(prompts[1],'Please give me JSON and JSON only. Always remember this rule.');
+    const feedback=load('src/gateway/meta.ts','meta-invalid-feedback-test').metaInvalidFeedback(new Error('Meta AI returned invalid JSON or more than one response.'),'build',['read_file']);
+    await client.chatStream({...body,gateway_meta_correction:true,messages:[...initial,{role:'user',content:feedback}]},()=>{});
+    assert.match(prompts[0],/SYSTEM_PRIMER_MARKER/);assert.match(prompts[1],/invalid JSON/);assert.match(prompts[1],/JSON only/);assert.doesNotMatch(prompts[1],/SYSTEM_PRIMER_MARKER|CURRENT SYSTEM INSTRUCTIONS/);
     assert.equal(events[0].outcome,'invalid');assert.equal(events[0].json,false);assert.equal(events[0].code,'invalid_json');assert.doesNotMatch(JSON.stringify(events),/not JSON/);
     // A marker on an unrelated turn must never suppress the normal instructions.
     await client.chatStream({...body,gateway_turn_id:'different',gateway_meta_correction:true,messages:[...initial,{role:'user',content:'[Kairo: your previous response was rejected; fix it]'}]},()=>{});
@@ -400,7 +415,7 @@ test('initial prompt retains current task evidence but does not replay older com
   for(const marker of ['rules','read_file','Change that to red.','FIRST_RESULT','SECOND_RESULT']) assert.ok(prompt.includes(marker),marker);assert.doesNotMatch(prompt,/What color\?|The button is blue/);
 });
 
-test('unavailable tool receives a short correction and a corrected read succeeds', async () => {
+test('unavailable tool receives mode-specific feedback and a corrected read succeeds', async () => {
   const fs=require('node:fs'),os=require('node:os'); const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-correct-tool-'));
   fs.writeFileSync(path.join(root,'fixture.txt'),'untouched');
   const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
@@ -413,10 +428,28 @@ test('unavailable tool receives a short correction and a corrected read succeeds
     server=createKairoBridge({token,metaTransport:transport});await new Promise(r=>server.listen(0,'127.0.0.1',r));
     agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>token,getPort:()=>server.address().port}),chatId:'correction-chat',post:e=>events.push(e),getMode:()=> 'teach',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('List files.',[],'META',{turnId:'correction-turn'});
-    assert.equal(result.error,undefined);assert.equal(prompts.length,3);assert.equal(prompts[1],'Please give me JSON and JSON only. Always remember this rule.');
+    assert.equal(result.error,undefined);assert.equal(prompts.length,3);assert.match(prompts[1],/unavailable action \(create_file\)/);assert.match(prompts[1],/Mode: Teach/);assert.match(prompts[1],/Build mode/);assert.doesNotMatch(prompts[1],/write_file creates/);
     assert.match(prompts[2],/fixture.txt/);assert.ok(events.some(e=>e.type==='toolEnd'&&e.name==='list_files'&&e.ok));
     assert.ok(!fs.existsSync(path.join(root,'index.html')));assert.equal(fs.readFileSync(path.join(root,'fixture.txt'),'utf8'),'untouched');
   }finally{agent?.dispose();if(server)await new Promise(r=>server.close(r));Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});
+
+test('reported create_file batch gets specific feedback; a corrected write still needs approval', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-example-fix-'));fs.writeFileSync(path.join(root,'index.html'),'original');
+  const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-reported-correction.cjs'),module);m.filename=path.resolve('tests/meta-reported-correction.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[],events=[];
+    const reply='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"path":"style.css"}},{"action":"read_file","arguments":{"path":"index.html"}}]}';
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return prompts.length===1?reply:prompts.length===2?JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'style.css',content:'body { color: red; }'}}]}):JSON.stringify({status:'complete',answer:'The write was declined.'})},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'reported',post:e=>{events.push(e);if(e.type==='approvalRequest')setImmediate(()=>agent.approve(e.callId,false))},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    await agent.send('Add styles.',[],'META',{turnId:'reported'});
+    assert.equal(prompts.length,3);assert.match(prompts[1],/unavailable action \(create_file\)/);assert.match(prompts[1],/write_file creates a file/);assert.match(prompts[1],/complete content/);assert.doesNotMatch(prompts[1],/CURRENT SYSTEM INSTRUCTIONS/);
+    assert.match(prompts[2],/not allow|not applied|not permitted/i);assert.equal(events.filter(e=>e.type==='approvalRequest').length,1);
+    assert.ok(!events.some(e=>e.type==='toolStart'&&e.name==='read_file'));assert.equal(fs.existsSync(path.join(root,'style.css')),false);assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'original');
+  }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
 
 test('full actual mode instructions and all tool definitions fit the bridge for a small request', () => {
@@ -508,7 +541,7 @@ test('internal correction marker is separate from the short WhatsApp message', (
   assert.match(metaInvalidFeedback(),/^\[Kairo: your previous response was rejected;/);
 });
 
-test('the exact unavailable create_file in Plan mode gets a short correction and cannot edit', async () => {
+test('the exact unavailable create_file in Plan mode gets useful feedback and cannot edit', async () => {
   const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-mode-plan-'));const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
   const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
   try {
@@ -519,7 +552,7 @@ test('the exact unavailable create_file in Plan mode gets a short correction and
     server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return reply},detach(){}});
     agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'plan-mode',post:e=>events.push(e),getMode:()=> 'plan',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
     const result=await agent.send('Please create an index.html file.',[],'META',{turnId:'mode-test'});
-    assert.equal(prompts.length,2);assert.equal(prompts[1],'Please give me JSON and JSON only. Always remember this rule.');
+    assert.equal(prompts.length,2);assert.match(prompts[1],/unavailable action \(create_file\)/);assert.match(prompts[1],/Mode: Plan/);assert.match(prompts[1],/Build mode/);assert.doesNotMatch(prompts[1],/write_file creates/);
     assert.match(result.error,/Plan mode/);assert.match(result.error,/Build mode/);assert.doesNotMatch(result.error,/invalid JSON/);assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.readdirSync(root).length,0);
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
