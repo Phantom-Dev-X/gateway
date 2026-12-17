@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 
 const page = readFileSync(new URL('./pair.html', import.meta.url), 'utf8')
 export function createPairingApp({ accessKey, controller }) {
-    if (typeof accessKey !== 'string' || accessKey.length < 32) throw new Error('Invalid access key')
+    if (typeof accessKey !== 'string' || accessKey.length < 8) throw new Error('Invalid access key')
     const app = express()
     app.disable('x-powered-by')
     app.use((req, res, next) => {

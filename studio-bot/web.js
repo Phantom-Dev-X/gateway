@@ -1,4 +1,4 @@
-import { randomBytes, hkdfSync } from 'node:crypto'
+import { hkdfSync } from 'node:crypto'
 import { createPairingApp } from './src/web/pairingServer.js'
 import { createPairingController } from './src/web/pairingController.js'
 import { normalizePostgresUrl } from './src/database/normalizeUrl.js'
@@ -30,13 +30,19 @@ async function main() {
             )`)
         },
     })
-    const accessKey = randomBytes(32).toString('base64url')
+    // Temporary public testing PIN. Anyone can discover this value in the repo.
+    // Set PAIRING_SITE_KEY to a unique 32+ character secret to protect the site.
+    const configuredKey = process.env.PAIRING_SITE_KEY
+    if (configuredKey !== undefined && !/^[A-Za-z0-9_-]{32,128}$/.test(configuredKey)) {
+        throw new Error('PAIRING_SITE_KEY must be a 32–128 character base64url secret')
+    }
+    const accessKey = configuredKey ?? '11223344'
     const port = Number(process.env.PORT ?? 3000)
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT')
     const app = createPairingApp({ accessKey, controller })
     app.listen(port, '0.0.0.0', () => {
         console.log(`Studio Bot pairing site listening on port ${port}.`)
-        console.log(`PAIRING SITE ACCESS KEY (private; changes on restart): ${accessKey}`)
+        if (configuredKey === undefined) console.warn('Pairing site uses the public test PIN and is not secure.')
         controller.resumeIfPresent(async id => {
             const result = await pool.query('SELECT 1 FROM bot_private.auth_entries WHERE session_id = $1 AND entry_type = $2 AND entry_id = $3', [id, 'creds', 'main'])
             return result.rowCount > 0

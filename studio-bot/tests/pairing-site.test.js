@@ -43,3 +43,24 @@ test('controller prevents concurrent pairing and resumes existing credentials', 
     await resume.resumeIfPresent(async () => true)
     assert.equal(resumed, true)
 })
+
+test('public test PIN allows a valid pairing request; wrong PIN is rejected', async () => {
+    const calls = []
+    const controller = {
+        status: () => ({ status: 'ready', pairingCode: '1234-5678', error: null }),
+        pair: async phone => { calls.push(phone); return { status: 'ready', pairingCode: '1234-5678', error: null } },
+    }
+    const server = createPairingApp({ accessKey: '11223344', controller }).listen(0, '127.0.0.1')
+    await new Promise(resolve => server.once('listening', resolve))
+    const base = `http://127.0.0.1:${server.address().port}`
+    const send = key => fetch(base + '/api/pair', { method: 'POST', headers: { 'x-pairing-key': key, 'content-type': 'application/json' }, body: JSON.stringify({ phone: '15551234567' }) })
+    try {
+        assert.equal((await send('11223345')).status, 401)
+        assert.deepEqual(calls, [])
+        const response = await send('11223344')
+        assert.equal(response.status, 202)
+        assert.equal((await response.json()).pairingCode, '1234-5678')
+        assert.deepEqual(calls, ['15551234567'])
+        assert.equal((await fetch(base + '/api/status', { headers: { 'x-pairing-key': '11223344' } })).status, 200)
+    } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+})
