@@ -1290,11 +1290,16 @@ export class AgentLoop {
             // that case, never an ambiguous send, timeout, disconnect or cancellation.
             if (e instanceof MetaResponseError && !signal.aborted && metaFormatRetries < 1) {
               metaFormatRetries++;
-              retryHint = metaInvalidFeedback(e);
-              if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: "Meta returned an invalid response. No actions from that response were run; asking Meta once to correct the format. Your WhatsApp chat is not cleared." });
+              retryHint = metaInvalidFeedback(e, mode, toolsForTurn.map(t => t.function.name));
+              if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: "Meta returned a response Kairo cannot use (the JSON, action, or arguments may be wrong). No actions from that response were run; asking Meta once to correct it. Your WhatsApp chat is not cleared." });
               continue;
             }
-            if (e instanceof MetaResponseError && metaFormatRetries) throw new Error(`Meta returned an invalid response again: ${e.message} No actions from either invalid response were run; the WhatsApp chat was not cleared.`);
+            if (e instanceof MetaResponseError && metaFormatRetries) {
+              const hint = /unavailable action \(create_file\)/i.test(e.message)
+                ? mode === "plan" ? " You are in Plan mode, which cannot create files; select Build mode for edits with normal approvals." : mode === "teach" ? " Teach mode cannot create files; select Build mode for edits with normal approvals." : " Kairo has no create_file tool; Meta must use an offered tool and its actual schema."
+                : "";
+              throw new Error(`Meta returned a response Kairo cannot use again: ${e.message}${hint} No actions from either invalid response were run; the WhatsApp chat was not cleared.`);
+            }
             throw e;
           }
           // The provider broke off its reply (e.g. "all generated tool calls were hallucinated").

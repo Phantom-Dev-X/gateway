@@ -14,6 +14,13 @@ Kairo cannot guarantee the model will obey. If the request exceeds the 60,000-by
 bridge limit, Kairo refuses to send it rather than silently cutting the task or
 its latest available context. Narrow the request if that happens.
 
+Meta must use the offered action names; valid JSON alone is not enough. There is
+no `create_file` action. Build mode may offer `write_file` with both `path` and
+`content` subject to normal approvals. Plan and Teach are read-only, so neither
+can create the file. If Meta asks for `create_file`, the single correction
+explains the current mode and the actual available next step; it never silently
+converts the action or invents file content.
+
 A single leading `<think>...</think>` block is ignored only when the entire
 remaining response is one valid JSON object; all tools and arguments are still
 validated normally. Multiple responses, interleaved commentary, partial JSON,

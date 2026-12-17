@@ -431,3 +431,27 @@ test('Meta can recover after a duplicate-read warning and finish normally', asyn
     const result=await agent.send('List files',[],'META',{turnId:'recover-test'});assert.equal(result.error,undefined);assert.equal(result.output,'The folder is empty.');assert.equal(prompts.length,4);assert.match(prompts[3],/did not run the same list_files again/);
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
+
+test('create_file correction uses actual mode and offered tools without inventing a call', () => {
+  const {MetaResponseError,metaInvalidFeedback}=load('src/gateway/meta.ts','meta-mode-correction');
+  const err=new MetaResponseError('Meta AI requested an unavailable action (create_file). No actions were run.');
+  const plan=metaInvalidFeedback(err,'plan',['offer_plan_finalization']);assert.match(plan,/PLAN mode/);assert.match(plan,/cannot create or change files/);assert.match(plan,/offer_plan_finalization/);assert.doesNotMatch(plan,/use the offered write_file/);
+  const build=metaInvalidFeedback(err,'build',['write_file']);assert.match(build,/no create_file tool/i);assert.match(build,/use the offered write_file/);assert.match(build,/exact requested filename/);
+  assert.doesNotMatch(metaInvalidFeedback(err,'build',[]),/use the offered write_file/);
+});
+
+test('the exact unavailable create_file response in Plan mode gets mode-aware correction and cannot edit', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-mode-plan-'));const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-mode-plan-bundle.cjs'),module);m.filename=path.resolve('tests/meta-mode-plan-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[],events=[];
+    const reply='{"status":"needs_results","actions":[{"action":"create_file","arguments":{"path":"index.html"}}]}';
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return reply},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'plan-mode',post:e=>events.push(e),getMode:()=> 'plan',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});
+    const result=await agent.send('Please create an index.html file.',[],'META',{turnId:'mode-test'});
+    assert.equal(prompts.length,2);assert.match(prompts[1],/PLAN mode/);assert.match(prompts[1],/cannot create or change files/);assert.match(prompts[1],/offer_plan_finalization/);
+    assert.match(result.error,/Plan mode/);assert.match(result.error,/Build mode/);assert.doesNotMatch(result.error,/invalid JSON/);assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.readdirSync(root).length,0);
+  }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});

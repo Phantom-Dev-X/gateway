@@ -44,11 +44,17 @@ export class MetaResponseError extends Error {
 }
 
 /** Give the model actionable validation feedback without echoing its reply or file content. */
-export function metaInvalidFeedback(error: MetaResponseError): string {
+export function metaInvalidFeedback(error: MetaResponseError, mode?: "build" | "plan" | "teach", offeredTools: string[] = []): string {
   const detail = /invalid JSON/i.test(error.message)
     ? "The response is not valid JSON. Check for unescaped quotes or newlines in strings and missing closing braces or brackets."
     : error.message.replace(/[^a-zA-Z0-9_ .():-]/g, "").slice(0, 240);
-  return `[Kairo: your previous response was rejected; NONE of its proposed actions were run. Validation detail: ${detail} Retry the same current step, using actual previous tool results. Return ONLY a complete JSON object: no explanation or Markdown. Put tool fields inside arguments. Escape quotes, backslashes and newlines in JSON strings, especially code. Do not repeat an earlier completed tool action.]`;
+  const createFile = /unavailable action \(create_file\)/i.test(error.message);
+  const modeHint = createFile && mode === "plan" && offeredTools.includes("offer_plan_finalization")
+    ? " This is PLAN mode, which cannot create or change files. Do not call create_file or write_file. If a plan is appropriate, use the offered offer_plan_finalization tool with its exact schema; otherwise ask a question or answer."
+    : createFile && mode === "build" && offeredTools.includes("write_file")
+      ? " There is no create_file tool. In BUILD mode, use the offered write_file tool with its exact path and content schema if the user requested that edit and the content is known; otherwise ask. Preserve the exact requested filename. Normal approvals still apply."
+      : createFile && mode === "teach" ? " This is TEACH mode, which cannot change files; explain the approach or ask the user to switch to Build mode." : "";
+  return `[Kairo: your previous response was rejected; NONE of its proposed actions were run. Validation detail: ${detail}${modeHint} Retry the same current step, using actual previous tool results. Return ONLY a complete JSON object: no explanation or Markdown. Put tool fields inside arguments. Escape quotes, backslashes and newlines in JSON strings, especially code. Do not repeat an earlier completed tool action.]`;
 }
 
 /** Keep the model's schemas and the newest exchange. WhatsApp holds its own
