@@ -2,6 +2,8 @@ import { sendDirectText } from './directMessage.js'
 
 export const META_TEST_JID = '11111111111@bot'
 export const META_TEST_NUMBER = '13135550002@s.whatsapp.net'
+// Observed as the recipient of the owner's real Meta AI chat.
+export const META_REAL_JID = '867051314767696@bot'
 const KNOWN_META_SENDERS = new Set([META_TEST_JID, META_TEST_NUMBER, '13135550002@c.us', '867051314767696@bot'])
 const BOT_MARKER = '\u200B\u2060\u200C\u200D\u2063'
 const TEST_WINDOW_MS = 120_000
@@ -9,11 +11,13 @@ const TEST_WINDOW_MS = 120_000
 let active
 
 export function parseMetaTestCommand(text) {
-    const match = /^\.(sendmetajid|sendmetanum)(?:\s+([\s\S]*))?$/i.exec(text)
+    const match = /^\.(sendmetajid|sendmetanum|sendmetareal)(?:\s+([\s\S]*))?$/i.exec(text)
     if (!match) return null
     const prompt = (match[2] ?? '').trim() || 'Hello from Studio Bot'
     if (prompt.length > 8000) return { error: `Use a message of at most 8000 characters.` }
-    return { destination: match[1].toLowerCase() === 'sendmetajid' ? META_TEST_JID : META_TEST_NUMBER, prompt }
+    const command = match[1].toLowerCase()
+    const destination = command === 'sendmetareal' ? META_REAL_JID : command === 'sendmetajid' ? META_TEST_JID : META_TEST_NUMBER
+    return { destination, prompt }
 }
 
 export async function startMetaTest(socket, chatId, test) {

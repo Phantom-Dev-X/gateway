@@ -7,7 +7,8 @@
     "test": "node --experimental-strip-types --test tests/test-permissions.ts",
     "start": "node web.js",
     "test:pairing": "node --test tests/pairing-site.test.js tests/meta-test.test.js tests/direct-message.test.js",
-    "terminal": "node terminal.js"
+    "terminal": "node terminal.js",
+    "test:meta-native": "node --experimental-test-module-mocks --test tests/meta-native-offline.test.js tests/meta-test.test.js"
   },
   "keywords": [],
   "author": "",
@@ -22,7 +23,7 @@
   "packageManager": "pnpm@12.29.0",
   "type": "module",
   "dependencies": {
-    "@whiskeysockets/baileys": "7.2.0",
+    "@whiskeysockets/baileys": "file:vendor/whiskeysockets-baileys-7.2.0.tgz",
     "express": "^5.3.0",
     "pg": "^8.23.1",
     "pino": "^10.4.0",

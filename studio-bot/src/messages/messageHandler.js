@@ -36,6 +36,9 @@ export async function handleMessage(socket, message, now) {
         return
     }
 
+    // Avoid running commands typed in a native bot chat as owner commands.
+    if (chatId.endsWith('@bot') && message.key?.fromMe) return
+
     // Regular chat pathway: only accept our own messages.
     if (!message.key?.fromMe) {
         await forwardMetaTestReply(socket, message)

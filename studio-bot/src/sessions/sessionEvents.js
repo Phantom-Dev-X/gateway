@@ -5,44 +5,47 @@ import { classifyDisconnect } from './disconnect.js'
 export function attachSessionEvents(socket, session) {
     let saveQueue = Promise.resolve()
     let saveFailed = false
-    // TEMPORARY META AI DIAGNOSTICS — remove after testing.
-    socket.ws.on('CB:message', (node) => {
-        const a = node?.attrs ?? {}
+    // Existing diagnostics are opt-in: identifiers are sensitive.
+    if (process.env.STUDIO_META_DIAGNOSTICS === '1' && socket.ws?.on) {
+        socket.ws.on('CB:message', (node) => {
+            const a = node?.attrs ?? {}
 
-        // Only log incoming stanzas mentioning a bot JID.
-        if (![a.from, a.recipient, a.participant].some(
-            value => typeof value === 'string' && value.endsWith('@bot')
-        )) return
+            // Only log incoming stanzas mentioning a bot JID.
+            if (![a.from, a.recipient, a.participant].some(
+                value => typeof value === 'string' && value.endsWith('@bot')
+            )) return
 
-        console.log('\n[META RAW ADDRESS]', {
-            from: a.from,
-            to: a.to,
-            recipient: a.recipient,
-            participant: a.participant,
-            id: a.id,
-            children: Array.isArray(node.content)
-                ? node.content.map(child => ({
-                    tag: child.tag,
-                    type: child.attrs?.type,
-                }))
-                : [],
-        })
-    })
-
-    socket.ev.on('messages.upsert', ({ type, messages }) => {
-        for (const m of messages ?? []) {
-            const text = m.message?.conversation
-                ?? m.message?.extendedTextMessage?.text
-
-            console.log('\n[MESSAGE ADDRESS]', {
-                eventType: type,
-                key: m.key,
-                messageTypes: Object.keys(m.message ?? {}),
-                // Only print our harmless test text, not other conversations.
-                testText: text?.startsWith('studio-diag-') ? text : undefined,
+            console.log('\n[META RAW ADDRESS]', {
+                from: a.from,
+                to: a.to,
+                recipient: a.recipient,
+                participant: a.participant,
+                id: a.id,
+                children: Array.isArray(node.content)
+                    ? node.content.map(child => ({
+                        tag: child.tag,
+                        type: child.attrs?.type,
+                    }))
+                    : [],
             })
-        }
-    })
+        })
+
+        socket.ev.on('messages.upsert', ({ type, messages }) => {
+            for (const m of messages ?? []) {
+                const text = m.message?.conversation
+                    ?? m.message?.extendedTextMessage?.text
+
+                console.log('\n[MESSAGE ADDRESS]', {
+                    eventType: type,
+                    key: m.key,
+                    messageTypes: Object.keys(m.message ?? {}),
+                    // Only print our harmless test text, not other conversations.
+                    testText: text?.startsWith('studio-diag-') ? text : undefined,
+                })
+            }
+        })
+
+    }
 
     socket.ev.on('creds.update', () => {
         if (saveFailed) {

@@ -1,0 +1,109 @@
+diff -ruN pristine/package/lib/Socket/messages-recv.js modified/package/lib/Socket/messages-recv.js
+--- pristine/package/lib/Socket/messages-recv.js	1985-10-26 08:15:00.000000000 +0000
++++ modified/package/lib/Socket/messages-recv.js	2026-12-17 10:06:51.988369412 +0000
+@@ -12,7 +12,7 @@
+ import { makeOfflineNodeProcessor } from '../Utils/offline-node-processor.js';
+ import { buildAckStanza } from '../Utils/stanza-ack.js';
+ import { commitTcTokenWithIndex, isTcTokenExpired, readTcTokenIndex, resolveIssuanceJid, resolveTcTokenJid, storeTcTokensFromIqResult, TC_TOKEN_INDEX_KEY } from '../Utils/tc-token-utils.js';
+-import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, getBinaryNodeChildUInt, isHostedLidUser, isHostedPnUser, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
++import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, getBinaryNodeChildUInt, isHostedLidUser, isHostedPnUser, isJidGroup, isJidMetaAI, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
+ import { extractGroupMetadata } from './groups.js';
+ import { makeMessagesSocket, messageAckKey } from './messages-send.js';
+ const ENFORCEMENT_TYPE_VALUES = new Set(Object.values(ReachoutTimelockEnforcementType));
+@@ -1844,7 +1844,7 @@
+                             // message was sent by us from a different device
+                             type = 'sender';
+                             // need to specially handle this case
+-                            if (isLidUser(msg.key.remoteJid) || isLidUser(msg.key.remoteJidAlt)) {
++                            if (isLidUser(msg.key.remoteJid) || isLidUser(msg.key.remoteJidAlt) || isJidMetaAI(msg.key.remoteJid)) {
+                                 participant = author; // TODO: investigate sending receipts to LIDs and not PNs
+                             }
+                         }
+diff -ruN pristine/package/lib/Socket/messages-send.js modified/package/lib/Socket/messages-send.js
+--- pristine/package/lib/Socket/messages-send.js	1985-10-26 08:15:00.000000000 +0000
++++ modified/package/lib/Socket/messages-send.js	2026-12-17 10:06:51.976349617 +0000
+@@ -15,7 +15,7 @@
+ import { isSameNewsletterUpload, newsletterMediaHandles } from '../Utils/newsletter-media.js';
+ import { getMessageReportingToken, shouldIncludeReportingToken } from '../Utils/reporting-utils.js';
+ import { issueTcTokenIfNeeded, isTcTokenExpired, resolveTcTokenJid } from '../Utils/tc-token-utils.js';
+-import { areJidsSameUser, assertNodeErrorFree, getBinaryNodeChild, isHostedLidUser, isHostedPnUser, isJidBot, isJidBroadcast, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidEncode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
++import { areJidsSameUser, assertNodeErrorFree, getBinaryNodeChild, isHostedLidUser, isHostedPnUser, isJidBot, isJidBroadcast, isJidGroup, isJidMetaAI, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidEncode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
+ import { USyncQuery, USyncUser } from '../WAUSync/index.js';
+ import { makeNewsletterSocket } from './newsletter.js';
+ const { AssociationType } = proto.MessageAssociation;
+@@ -164,7 +164,7 @@
+         if (isReadReceipt) {
+             node.attrs.t = unixTimestampSeconds().toString();
+         }
+-        if (type === 'sender' && (isPnUser(jid) || isLidUser(jid))) {
++        if (type === 'sender' && (isPnUser(jid) || isLidUser(jid) || isJidMetaAI(jid))) {
+             node.attrs.recipient = jid;
+             node.attrs.to = participant;
+         }
+@@ -244,6 +244,11 @@
+                 });
+                 return null;
+             }
++            // Native bots have no USync device list: address the bot itself.
++            if (isJidMetaAI(jid) && user) {
++                deviceResults.push({ user, device: 0, jid });
++                return null;
++            }
+             jid = jidNormalizedUser(jid);
+             return { jid, user };
+         })
+@@ -404,7 +409,7 @@
+         if (jidsRequiringFetch.length) {
+             // LID if mapped, otherwise original
+             const wireJids = [
+-                ...jidsRequiringFetch.filter(jid => !!isLidUser(jid) || !!isHostedLidUser(jid)),
++                ...jidsRequiringFetch.filter(jid => !!isLidUser(jid) || !!isHostedLidUser(jid) || !!isJidMetaAI(jid)),
+                 ...((await signalRepository.lidMapping.getLIDsForPNs(jidsRequiringFetch.filter(jid => !!isPnUser(jid) || !!isHostedPnUser(jid)))) || []).map(a => a.lid)
+             ];
+             logger.debug({ jidsRequiringFetch, wireJids }, 'fetching sessions');
+@@ -592,6 +597,13 @@
+         const isNewsletter = server === 'newsletter';
+         const isGroupOrStatus = isGroup || isStatus;
+         const finalJid = jid;
++        // Native Meta AI needs a per-message secret and its default persona.
++        // The existing secret store records this before the stanza is sent.
++        if (jidNormalizedUser(jid) === '867051314767696@bot') {
++            const context = message.messageContextInfo ||= {};
++            if (!context.messageSecret?.length) context.messageSecret = randomBytes(32);
++            if (!context.botMetadata) context.botMetadata = { personaId: '867051314767696$760019659443059' };
++        }
+         msgId = msgId || generateMessageIDV2(meId);
+         useUserDevicesCache = useUserDevicesCache !== false;
+         useCachedGroupMetadata = useCachedGroupMetadata !== false && !isStatus;
+diff -ruN pristine/package/lib/Utils/decode-wa-message.js modified/package/lib/Utils/decode-wa-message.js
+--- pristine/package/lib/Utils/decode-wa-message.js	1985-10-26 08:15:00.000000000 +0000
++++ modified/package/lib/Utils/decode-wa-message.js	2026-12-17 10:06:51.981209989 +0000
+@@ -143,7 +143,7 @@
+     const isMeLid = (jid) => areJidsSameUser(jid, meLid);
+     // Meta AI replies come from the bot's own `@bot` JID
+     if (isPnUser(from) || isLidUser(from) || isHostedLidUser(from) || isHostedPnUser(from) || isJidMetaAI(from)) {
+-        if (recipient && !isJidMetaAI(recipient)) {
++        if (recipient && (!isJidMetaAI(recipient) || isMe(from) || isMeLid(from))) {
+             if (!isMe(from) && !isMeLid(from)) {
+                 throw new Boom('receipient present, but msg not from me', { data: stanza });
+             }
+@@ -204,7 +204,7 @@
+     const pushname = stanza?.attrs?.notify;
+     const key = {
+         remoteJid: chatId,
+-        remoteJidAlt: !isJidGroup(chatId) && !isJidBroadcast(chatId) ? addressingContext.senderAlt : undefined,
++        remoteJidAlt: !isJidGroup(chatId) && !isJidBroadcast(chatId) && !isJidMetaAI(chatId) ? addressingContext.senderAlt : undefined,
+         remoteJidUsername: !isJidGroup(chatId)
+             ? stanza.attrs.peer_recipient_username || stanza.attrs.recipient_username
+             : undefined,
+diff -ruN pristine/package/package.json modified/package/package.json
+--- pristine/package/package.json	1985-10-26 08:15:00.000000000 +0000
++++ modified/package/package.json	2026-12-17 10:12:00.333977719 +0000
+@@ -39,7 +39,6 @@
+     "lint": "tsc && eslint src --ext .js,.ts",
+     "lint:fix": "npm run format && npm run lint -- --fix",
+     "prepack": "npm run build",
+-    "preinstall": "node ./engine-requirements.js",
+     "release": "release-it",
+     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --testMatch '**/*.test.ts'",
+     "test:e2e": "NODE_TLS_REJECT_UNAUTHORIZED=0 node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand --forceExit --testMatch '**/*.test-e2e.ts'",
