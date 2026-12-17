@@ -15,10 +15,10 @@ export class MetaDiagnosticLog {
     // Bound each record. Prompts and replies may still contain secrets or private
     // workspace contents: users explicitly consent and review before sharing.
     const limit = 100_000;
-    this.append({ time: new Date().toISOString(), version: "0.16.51", event: `detailed_${event}`, text: text.slice(0, limit), truncated: text.length > limit });
+    this.append({ time: new Date().toISOString(), version: "0.16.52", event: `detailed_${event}`, text: text.slice(0, limit), truncated: text.length > limit });
   }
   record(entry: MetaDiagnostic): void {
-    const data: Record<string, unknown> = { time: new Date().toISOString(), version: "0.16.51" };
+    const data: Record<string, unknown> = { time: new Date().toISOString(), version: "0.16.52" };
     const events = ["reply", "bridge_error", "tool_error"];
     const outcomes = ["accepted", "invalid", "error", "rejected"];
     if (!events.includes(entry.event) || !outcomes.includes(entry.outcome)) return;

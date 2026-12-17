@@ -455,3 +455,26 @@ test('the exact unavailable create_file response in Plan mode gets mode-aware co
     assert.match(result.error,/Plan mode/);assert.match(result.error,/Build mode/);assert.doesNotMatch(result.error,/invalid JSON/);assert.ok(!events.some(e=>e.type==='toolStart'));assert.equal(fs.readdirSync(root).length,0);
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
+
+test('previous completed exchange is clearly separated from current tool evidence', () => {
+  const msgs=[{role:'system',content:'RULES'},{role:'user',content:'List files'},{role:'assistant',content:'empty directory'},{role:'user',content:'Create index.html'},{role:'assistant',tool_calls:[{id:'x'}]},{role:'tool',content:'Wrote index.html (0 chars)'}];
+  const prompt=buildMetaPrompt(msgs,tools);const prior=prompt.indexOf('OLDER COMPLETED CONVERSATION');const current=prompt.indexOf('CURRENT SYSTEM INSTRUCTIONS');
+  assert.ok(prior>=0&&prior<current);assert.match(prompt.slice(prior,current),/empty directory/);assert.doesNotMatch(prompt.slice(current),/empty directory/);assert.match(prompt.slice(current),/Wrote index.html/);assert.match(prompt,/actual current tool results take precedence/i);
+});
+
+test('after an approved successful write, two invalid replies report the earlier edit remains', async () => {
+  const fs=require('node:fs'),os=require('node:os');const root=fs.mkdtempSync(path.join(os.tmpdir(),'meta-write-error-'));const vscode={Uri:{file:p=>({fsPath:p,scheme:'file'})},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:root}}],textDocuments:[],getConfiguration:()=>({get:(_k,d)=>d})}};
+  const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?vscode:old.call(this,r,p,i)};let server,agent;
+  try {
+    const code=esbuild.buildSync({stdin:{contents:'export {AgentLoop} from "./src/agent/loop";export {GatewayClient} from "./src/gateway/client";',resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,platform:'node',format:'cjs',external:['vscode']}).outputFiles[0].text;
+    const m=new Module(path.resolve('tests/meta-write-error-bundle.cjs'),module);m.filename=path.resolve('tests/meta-write-error-bundle.cjs');m.paths=module.paths;m._compile(code,m.filename);
+    const {startKairoBridge}=await import(path.resolve('../studio-bot/src/kairo/bridge.js'));const prompts=[],events=[];
+    const replies=[JSON.stringify({status:'complete',answer:'The project is empty.'}),JSON.stringify({status:'needs_results',actions:[{action:'write_file',arguments:{path:'index.html',content:''}}]}),JSON.stringify({status:'complete',answer:'The project is empty.'}),'explanation before {}','another invalid response'];
+    server=await startKairoBridge({localNoToken:true,port:0},()=> 'connected',{async request(msg){prompts.push(msg);return replies[prompts.length-1]},detach(){}});
+    agent=new m.exports.AgentLoop({gateway:new m.exports.GatewayClient('http://127.0.0.1:1',{getToken:async()=>undefined,getPort:()=>server.address().port}),chatId:'write-check',post:e=>{events.push(e);if(e.type==='approvalRequest')setImmediate(()=>agent.approve(e.callId,true))},getMode:()=> 'build',getRootName:()=> 'fixture',getPermissions:()=>({autoReads:true,autoEdits:false,autoTerminal:false,autoChecks:false,autoReview:false,confirmDestructive:true,planFirst:false})});agent.diagnostics=()=>null;
+    await agent.send('List files',[],'META',{turnId:'old-turn'});const result=await agent.send('Create index.html',[],'META',{turnId:'write-turn'});
+    assert.equal(fs.readFileSync(path.join(root,'index.html'),'utf8'),'');assert.deepEqual(result.touched,['index.html']);assert.match(result.error,/Earlier edits in this request succeeded/);
+    assert.equal(events.filter(e=>e.type==='approvalRequest').length,1);assert.equal(events.filter(e=>e.type==='toolStart'&&e.name==='write_file').length,1);assert.equal(prompts.length,5);
+    assert.match(prompts[3],/A file edit already succeeded/);assert.match(prompts[3],/Do not repeat it/);assert.match(prompts[3],/Wrote index.html/);
+  }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
+});

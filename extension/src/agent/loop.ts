@@ -1291,14 +1291,14 @@ export class AgentLoop {
             if (e instanceof MetaResponseError && !signal.aborted && metaFormatRetries < 1) {
               metaFormatRetries++;
               retryHint = metaInvalidFeedback(e, mode, toolsForTurn.map(t => t.function.name));
-              if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: "Meta returned a response Kairo cannot use (the JSON, action, or arguments may be wrong). No actions from that response were run; asking Meta once to correct it. Your WhatsApp chat is not cleared." });
+              if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: `Meta returned a response Kairo cannot use (the JSON, action, or arguments may be wrong). No actions from that response were run; asking Meta once to correct it.${touched.length ? " Earlier edits in this request already succeeded; check the work log before retrying." : ""} Your WhatsApp chat is not cleared.` });
               continue;
             }
             if (e instanceof MetaResponseError && metaFormatRetries) {
               const hint = /unavailable action \(create_file\)/i.test(e.message)
                 ? mode === "plan" ? " You are in Plan mode, which cannot create files; select Build mode for edits with normal approvals." : mode === "teach" ? " Teach mode cannot create files; select Build mode for edits with normal approvals." : " Kairo has no create_file tool; Meta must use an offered tool and its actual schema."
                 : "";
-              throw new Error(`Meta returned a response Kairo cannot use again: ${e.message}${hint} No actions from either invalid response were run; the WhatsApp chat was not cleared.`);
+              throw new Error(`Meta returned a response Kairo cannot use again: ${e.message}${hint} No actions from either invalid response were run.${touched.length ? " Earlier edits in this request succeeded and remain in the workspace; review the work log and files before retrying." : ""} The WhatsApp chat was not cleared.`);
             }
             throw e;
           }
@@ -1488,7 +1488,10 @@ export class AgentLoop {
           // Final check: the reply ends but the code changed since the last check, or the last check failed.
           if (mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet && !signal.aborted && (checkState === "needed" || checkState === "failed") && checkReminders < 2) {
             checkReminders++;
-            const note: ChatMessage = { role: "user", content: finalCheckPrompt(checkState, verifyTracked ? verify.commands : undefined, lastCheck) };
+            const checkNote = model === "META" && checkState === "needed" && verifyTracked && !verify.commands.length
+              ? "[Kairo: final check] A file edit already succeeded. Do not repeat it. Check the edited files with get_problems and read_file as appropriate. Run an existing relevant check only if one applies; do not invent a command. If no meaningful check exists or diagnostics are unavailable, say so honestly. Report what the actual tool results show, not an earlier outdated answer. Return only the required JSON object."
+              : finalCheckPrompt(checkState, verifyTracked ? verify.commands : undefined, lastCheck) + (model === "META" ? " The edit already happened; do not repeat it. Use the actual recent tool results, not outdated answers. Return only the required JSON object." : "");
+            const note: ChatMessage = { role: "user", content: checkNote };
             messages.push(note);
             this.history.push(note);
             this.post({ type: "assistantDone" });

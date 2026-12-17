@@ -40,6 +40,10 @@ returns the same result twice, Kairo blocks a further identical read and returns
 a correction. If it is requested again without new changes, the turn pauses.
 A 16-tool-round cap also limits other loops. These limits may pause legitimate
 long tasks; review actual results and continue or split the task if needed.
+The previous completed exchange is labelled as older context; current tool results
+take priority. If a later invalid response follows a successful edit, the error
+warns that the earlier edit still exists. Always review the work log and file
+before retrying: rejection does not undo successful earlier actions.
 
 Kairo does not automatically clear your WhatsApp chat or reset Meta's copy of
 it. Clearing the visible chat and deleting Meta's copy are different operations;
