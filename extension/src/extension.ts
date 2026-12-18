@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { KairoViewProvider } from "./host/KairoViewProvider";
 import { watchEditorBuffers } from "./tools/editorBuffers";
+import { chatGPTConnection } from "./gateway/chatgpt";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
 
 let provider: KairoViewProvider | undefined;
@@ -11,6 +12,27 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     watchEditorBuffers(),
     vscode.window.registerWebviewViewProvider(KairoViewProvider.viewType, provider, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand("kairo.connectChatGPT", async () => {
+      const choice = await vscode.window.showWarningMessage("ChatGPT will receive your Kairo requests, instructions, selected context and tool results. Use a new empty chat. Existing tool approvals still apply. Continue?", { modal: true }, "Continue");
+      if (choice !== "Continue") return;
+      const id = await vscode.window.showInputBox({ title: "Kairo: Connect ChatGPT", prompt: "Paste the Chrome bridge extension ID shown in its popup.", ignoreFocusOut: true, validateInput: v => /^[a-p]{32}$/.test(v.trim()) ? undefined : "Enter the 32-letter Chrome extension ID." });
+      if (!id) return;
+      try {
+        const port = await chatGPTConnection.start(id.trim());
+        const action = await vscode.window.showInformationMessage(`Kairo ChatGPT bridge is listening locally on port ${port}. Enter this port in the Chrome bridge popup, then paste its pairing token.`, "Copy pairing token");
+        if (action) { const p=chatGPTConnection.pairing(); if (p) await vscode.env.clipboard.writeText(p.token); }
+      } catch (e: any) { void vscode.window.showErrorMessage(`Could not start the ChatGPT bridge: ${String(e?.message || "unknown error")}`); }
+    }),
+    vscode.commands.registerCommand("kairo.copyChatGPTToken", async () => {
+      const p=chatGPTConnection.pairing();
+      if (!p) { void vscode.window.showWarningMessage("ChatGPT bridge is not running. Use Kairo: Connect ChatGPT Chrome tab first."); return; }
+      await vscode.env.clipboard.writeText(p.token);
+      void vscode.window.showInformationMessage(`Pairing token copied. The local bridge port is ${p.port}. Keep the token private.`);
+    }),
+    vscode.commands.registerCommand("kairo.disconnectChatGPT", async () => {
+      await chatGPTConnection.stop();
+      void vscode.window.showInformationMessage("Kairo ChatGPT bridge disconnected. If a message was in progress, check ChatGPT before retrying.");
+    }),
     vscode.commands.registerCommand("kairo.refreshMetaInstructions", () => {
       provider?.refreshMetaInstructions();
       void vscode.window.showInformationMessage("Kairo will resend the Meta AI instructions on the next request. No chat was cleared.");
@@ -50,6 +72,7 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {
+  void chatGPTConnection.stop();
   provider?.dispose();
   provider = undefined;
 }

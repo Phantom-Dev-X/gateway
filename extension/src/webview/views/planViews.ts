@@ -65,7 +65,7 @@ export function showStagePlan(plan: StagePlan, isPaused = false, resumeNotBefore
   state.plan = plan;
   state.awaitingPlan = true;
   paused = isPaused;
-  const opts = (sel: GatewayModel) => MODELS.filter((m) => m.id !== "META").map((m) => `<option value="${m.id}"${m.id === sel ? " selected" : ""}>${esc(m.label.toUpperCase())}</option>`).join("");
+  const opts = (sel: GatewayModel) => MODELS.filter((m) => m.id !== "META" && m.id !== "CHATGPT").map((m) => `<option value="${m.id}"${m.id === sel ? " selected" : ""}>${esc(m.label.toUpperCase())}</option>`).join("");
   $("#stageBody").innerHTML =
     `<div class="step-banner">${ICON.shield}<div><strong>${isPaused ? "Plan paused" : "Plan finalized for model assignment"}</strong><p>${isPaused ? "Resuming first undoes the tracked partial edits of the interrupted stage, then retries it from the beginning." : "The draft is now split into stages. Each stage has a group by how big and delicate it is: Groq workers carry it out in the order shown, and if they all fail that group's main models take over. Change a group if you like. Nothing has started yet."}</p></div></div>` +
     `<div class="stagehead"><strong>${esc(plan.title)}</strong><span>Run sequentially · ${plan.stages.length} stage${plan.stages.length === 1 ? "" : "s"}</span></div>` +

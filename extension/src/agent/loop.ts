@@ -15,10 +15,10 @@ const execFileAsync = promisify(execFile);
 function offerMetaReplyInspection(error: MetaResponseError): void {
   if (!error.rawReply || typeof vscode.window?.showWarningMessage !== "function") return;
   const button = error.rawReplyTruncated ? "View first 100,000 characters" : "View received reply";
-  void vscode.window.showWarningMessage(
+  void Promise.resolve(vscode.window.showWarningMessage(
     `Meta's reply was rejected before any actions from it ran. The received text may contain private prompts, code, or file contents. It will open locally as an unsaved document and will not be added to the chat or diagnostics log.`,
     button,
-  ).then(async choice => {
+  )).then(async choice => {
     if (choice !== button) return;
     const document = await vscode.workspace.openTextDocument({ language: "plaintext", content: error.rawReply });
     await vscode.window.showTextDocument(document, { preview: false });
@@ -495,8 +495,8 @@ export class AgentLoop {
       if (c.afterReview && verdict === "ok") this.startCountdown(callId);
       else this.holdCountdown(callId, verdict === "issues" ? HOLD_TEXT.problems : verdict === "unclear" ? HOLD_TEXT.unclear : verdict === "error" ? HOLD_TEXT.failed : HOLD_TEXT.asked);
     };
-    if (this.turnModel === "META") {
-      this.post({ type: "reviewResult", callId, status: "error", error: "Second-opinion reviews are unavailable while using experimental Meta AI. Review manually; no free API was used." });
+    if (this.turnModel === "META" || this.turnModel === "CHATGPT") {
+      this.post({ type: "reviewResult", callId, status: "error", error: "Second-opinion reviews are unavailable for this experimental model. Review manually; no free API was used." });
       this.reviewsRunning.delete(callId);
       afterReview("error");
       return;
@@ -747,7 +747,7 @@ export class AgentLoop {
     else {
       const reviewId = `plan-final-${randomUUID()}`;
       this.reviewInfo.set(reviewId, { subject: stagePlanSubject(plan), notes: (this.lastRunLog?.notes || "").slice(-3000) });
-      const auto = fresh && this.turnModel !== "META" && this.getPermissions().autoReview !== false;
+      const auto = fresh && (this.turnModel !== "META" && this.turnModel !== "CHATGPT") && this.getPermissions().autoReview !== false;
       this.post({ type: "planReady", plan, reviewId, ...(auto ? { review: "auto" as const } : {}) });
       if (auto) void this.review(reviewId, true);
     }
@@ -763,8 +763,8 @@ export class AgentLoop {
 
   /** User approval starts an explicit, sequential stage loop. Shell auto-approval is opt-in. */
   async executePlan(_model: GatewayModel, stageModels?: GatewayModel[]) {
-    if (_model === "META") {
-      this.post({ type: "chatEnd", error: "Experimental Meta AI cannot execute staged plans yet. Switch to the free API deliberately, or keep discussing without executing the plan." });
+    if (_model === "META" || _model === "CHATGPT") {
+      this.post({ type: "chatEnd", error: "This experimental model cannot execute staged plans yet. Switch to the free API deliberately, or keep discussing without executing the plan." });
       return;
     }
     if (this.busy || this.planRunning || !this.finalizedPlan) return;
@@ -1034,7 +1034,7 @@ export class AgentLoop {
       role: "system",
       content: buildSystemPrompt(this.getRootName(), mode, this.getExtraPrompt(), {
         autoCommands: this.getAutoApproveShellCommands(),
-        metaJson: model === "META",
+        metaJson: model === "META" || model === "CHATGPT",
         stage: !!opts?.stage,
         reviewOnly: !!opts?.reviewOnly,
         hasImages,
@@ -1111,7 +1111,7 @@ export class AgentLoop {
     const baseTools = TOOLS.filter((t) => {
       const n = t.function.name;
       // Meta mode does not silently send workspace context to a free-API side model.
-      if (model === "META" && ["ask_haiku", "ask_sonnet", "ask_opus"].includes(n)) return false;
+      if ((model === "META" || model === "CHATGPT") && ["ask_haiku", "ask_sonnet", "ask_opus"].includes(n)) return false;
       // Plan mode may run commands that only look at things (checked per call below).
       if (readOnlyTools && isMutating(n) && !(n === "run_command" && inspectOnly)) return false;
       if (n === "offer_plan_finalization" && (mode !== "plan" || opts?.stage || opts?.reviewOnly)) return false;
@@ -1172,6 +1172,7 @@ export class AgentLoop {
     const editProblems = new EditProblemTracker(inspectOnly ? null : this.diagnostics(), (abs) => { try { return toWorkspaceRelative(abs); } catch { return abs; } });
 
     let error: string | undefined;
+    if (model === "CHATGPT" && !opts?.quiet) this.post({ type: "notice", caption: "ChatGPT privacy & context", text: "Your request, instructions, selected content and tool results are sent to ChatGPT in your selected Chrome tab. Avoid secrets. Existing approvals still apply. No automatic fallback to another model." });
     if (model === "META" && !opts?.quiet) this.post({ type: "notice", caption: "Meta AI privacy & context", text: "This request, instructions, selected content and recent tool results go to Meta through WhatsApp. Older Kairo messages may be omitted; WhatsApp history can be unrelated. Avoid secrets. Existing approvals still apply." });
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
     let offeredDraft: PlanDraft | null = null; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
@@ -1185,6 +1186,7 @@ export class AgentLoop {
     try {
       const parts: string[] = [];
       for (const attachment of attachments) {
+        if (model === "CHATGPT" && attachment.kind === "image") throw new Error("Image analysis is not supported by the experimental ChatGPT browser bridge; no image was sent to another model.");
         if (model === "META" && attachment.kind === "image") throw new Error("Image analysis is not supported with experimental Meta AI; no image was sent to another model. Remove the image or explicitly select a free API model.");
         if (attachment.kind === "image") {
           const result = await this.gateway.analyzeImage(attachment.content, attachment.name, signal);
@@ -1248,7 +1250,7 @@ export class AgentLoop {
         const workflowReminder = mode === "plan" && !opts?.quiet && !opts?.reviewOnly && !offeredDraft ? PLAN_DRAFT_REMINDER : planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "";
         let outgoing = [...compactOlderResults(opts?.stage && !opts.reviewOnly
           ? withReminder(messages, STAGE_REMINDER)
-          : model === "META" ? (workflowReminder ? withReminder(messages, workflowReminder) : messages)
+          : (model === "META" || model === "CHATGPT") ? (workflowReminder ? withReminder(messages, workflowReminder) : messages)
           : withThinkReminder(messages, thinkState, workflowReminder, mode === "build" && !opts?.reviewOnly))];
         const toolsForTurn = toolsNow();
         // Close to filling the model's window (or the last reply ran out of room): move older steps
@@ -1290,7 +1292,7 @@ export class AgentLoop {
             gateway_min_output_tokens: MIN_REPLY_ROOM,
             ...(avoidModel ? { gateway_retry_cut_off: true } : {}),
             gateway_mode: mode,
-            ...(model === "META" && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
+            ...((model === "META" || model === "CHATGPT") && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
             ...(model === "META" && metaFormatRetries > 0 && retryHint.startsWith("[Kairo: your previous response was rejected;") ? { gateway_meta_correction: true } : {}),
           },
           onDelta,
@@ -1300,6 +1302,8 @@ export class AgentLoop {
         );
         } catch (e: any) {
           closeThinking();
+          // Browser sends may have happened even when a connection fails. Never retry or fall back.
+          if (model === "CHATGPT") throw e;
           if (model === "META") {
             if (e instanceof MetaResponseError && !signal.aborted && !opts?.quiet) offerMetaReplyInspection(e);
             // Validation occurs before ANY action from the reply can run. Only retry
@@ -1565,12 +1569,12 @@ export class AgentLoop {
 
         // Do not keep asking WhatsApp indefinitely when a valid response makes
         // no progress. Stop before executing any part of a repeated batch.
-        if (model === "META") {
+        if (model === "META" || model === "CHATGPT") {
           metaToolRounds++;
-          if (metaToolRounds > 16) throw new Error("Kairo paused this Meta request after 16 tool rounds to prevent a loop. The task may be incomplete; review the work before continuing.");
+          if (metaToolRounds > 16) throw new Error(`Kairo paused this ${model === "META" ? "Meta" : "ChatGPT"} request after 16 tool rounds to prevent a loop. The task may be incomplete; review the work before continuing.`);
           for (const call of toolCalls) {
             const seen = metaReads.get(`${call.name}\0${call.arguments}`);
-            if (seen && seen.same >= 2 && seen.warned) throw new Error(`Kairo paused because Meta repeatedly requested the same ${call.name} despite the previous results. The repeated call was not run again. The task may be incomplete; review before continuing.`);
+            if (seen && seen.same >= 2 && seen.warned) throw new Error(`Kairo paused because ${model === "META" ? "Meta" : "ChatGPT"} repeatedly requested the same ${call.name} despite the previous results. The repeated call was not run again. The task may be incomplete; review before continuing.`);
           }
         }
 
@@ -1601,7 +1605,7 @@ export class AgentLoop {
             continue;
           }
           const metaReadKey = `${tc.name}\0${tc.arguments}`;
-          const metaReadSeen = model === "META" ? metaReads.get(metaReadKey) : undefined;
+          const metaReadSeen = (model === "META" || model === "CHATGPT") ? metaReads.get(metaReadKey) : undefined;
           if (metaReadSeen && metaReadSeen.same >= 2) {
             metaReadSeen.warned = true;
             const toolOutput = `Kairo did not run the same ${tc.name} again: it already returned the same result twice. Use the actual results above. Choose a different next step, ask the user, or finish; do not repeat the unchanged call. In Plan mode do not write files.`;
@@ -1769,7 +1773,7 @@ export class AgentLoop {
             const res = await this.runTool(tc.name, tc.arguments);
             toolOk = res.ok;
             toolOutput = res.output;
-            if (model === "META" && ["read_file", "list_files", "search_files", "find_symbol", "search_code", "find_references", "symbol_info", "package_exports"].includes(tc.name)) {
+            if ((model === "META" || model === "CHATGPT") && ["read_file", "list_files", "search_files", "find_symbol", "search_code", "find_references", "symbol_info", "package_exports"].includes(tc.name)) {
               const seen = metaReads.get(metaReadKey);
               metaReads.set(metaReadKey, { output: toolOutput, same: seen?.output === toolOutput ? seen.same + 1 : 1, warned: false });
             }
@@ -1785,7 +1789,7 @@ export class AgentLoop {
           }
 
           // After real changes, prior read results may no longer be current.
-          if (model === "META" && toolOk && isMutating(tc.name)) metaReads.clear();
+          if ((model === "META" || model === "CHATGPT") && toolOk && isMutating(tc.name)) metaReads.clear();
 
           // A redirected search command is a wrong-tool choice, not a failed change: it never stops the turn or stage.
           const readOnlyFailure = !toolOk && (!isMutating(tc.name) || !!redirect) && !userRejected;
@@ -1922,7 +1926,7 @@ export class AgentLoop {
       if ((error || signal.aborted) && !opts?.quiet && !opts?.internal) { this.resumePlanFiles = acceptedPlanFiles; this.resumeAllowedFiles = [...allowedFiles]; }
       if (!opts?.internal) {
         const stopped = signal.aborted && !error;
-        const afterTurnReview = model !== "META" && mode === "build" && !opts?.quiet && !opts?.reviewOnly && !opts?.stage && !error && !stopped && this.getPermissions().autoReview !== false
+        const afterTurnReview = (model !== "META" && model !== "CHATGPT") && mode === "build" && !opts?.quiet && !opts?.reviewOnly && !opts?.stage && !error && !stopped && this.getPermissions().autoReview !== false
           ? turnReviewMessages(userText || this.reviewGoal(), this.history.slice(reviewHistoryStart), runLog.notes, runLog.actions) : null;
         this.post({ type: "chatEnd", error, ...(stopped ? { stopped } : {}), ...((error || stopped) && !opts?.quiet && !this.capturingPlan ? { resumable: true } : {}) });
         this.post({ type: "busy", busy: false });
@@ -2087,7 +2091,7 @@ export class AgentLoop {
       // Supabase, terminal and file cards can get a second opinion (the button, or started here).
       const reviewable = kind === "supabase" || kind === "file" || kind === "planFile" || name === "run_command";
       const preparedReview = reviewable && this.prepareReview(callId, name, args, supabase, flow.secondOpinion);
-      const autoReview = this.turnModel !== "META" && preparedReview;
+      const autoReview = (this.turnModel !== "META" && this.turnModel !== "CHATGPT") && preparedReview;
       if (flow.countdown) this.countdowns.set(callId, { go: () => this.approve(callId, true), afterReview: autoReview });
       // run_command is approved on its own terminal card (Run once / Allow this session / Reject).
       if (name !== "run_command") {

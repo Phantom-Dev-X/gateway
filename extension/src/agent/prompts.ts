@@ -195,7 +195,7 @@ Learn before you ${readOnly ? "conclude" : "change"}, like a careful engineer ne
 - Prefer the root cause over a patch on the symptom; if you only patch the symptom, say why.`);
 
   sections.push(opts.metaJson ? `# Response format
-Reason privately and return only the JSON object required by Kairo's Meta transport. Never output reasoning tags, a preface, or markdown.` : `# Response format (MANDATORY for every response)
+Reason privately and return only the JSON object required by Kairo's JSON transport. Never output reasoning tags, a preface, or markdown.` : `# Response format (MANDATORY for every response)
 EVERY response — including responses that only call tools — starts with your thinking, then the response.
 
 Where to think:

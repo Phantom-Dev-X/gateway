@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "crypto";
+import { chatGPTConnection } from "./chatgpt";
+const { buildChatGPTPrompt } = require("./chatgpt-prompt.cjs") as { buildChatGPTPrompt: (messages: unknown[], tools: unknown[]) => string };
 import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, META_CORRECTION_MARKER, metaRawBlockInstruction, rejectedMetaActionNames, describeMetaReply, logMeta } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
 import { ThinkTagSplitter, reasoningFromDelta, splitGatewayTag } from "./reasoning";
@@ -275,6 +277,35 @@ export class GatewayClient {
     /** "Provider / modelId" of the model that answered (X-Gateway-Model). */
     modelName?: string;
   }> {
+    if (body.model === "CHATGPT") {
+      const session = body.gateway_meta_chat_id;
+      if (!session) throw new Error("ChatGPT session identity is missing. Nothing was sent.");
+      const tools = body.tools || [];
+      const prompt = buildChatGPTPrompt(body.messages, tools);
+      const raw = await chatGPTConnection.request(session, prompt, signal);
+      let parsed: ReturnType<typeof parseMetaActionResponse>;
+      if (tools.length) {
+        try {
+          const obj = JSON.parse(raw.trim());
+          if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("Expected one JSON object");
+          const allowed = obj.status === "complete" ? ["status", "answer"] : ["status", "message", "actions"];
+          if (Object.keys(obj).some(k => !allowed.includes(k))) throw new Error("Unexpected response field");
+          if (Array.isArray(obj.actions)) {
+            const names = new Set(tools.map((t: any) => t?.function?.name));
+            for (const action of obj.actions) {
+              if (!action || typeof action !== "object" || Array.isArray(action) || Object.keys(action).some(k => !["action", "arguments"].includes(k)) || !names.has(action.action)) throw new Error("Invalid or unavailable action");
+            }
+          }
+          parsed = parseMetaActionResponse(JSON.stringify(obj), tools);
+        } catch (error: any) {
+          const reason = String(error?.message || "invalid JSON or action").replace(/Meta AI/g, "ChatGPT").replace(/[\r\n\t]/g, " ").slice(0, 450);
+          throw new Error(`ChatGPT returned an invalid response: ${reason} No actions from that response were run. Review the ChatGPT chat before trying again.`);
+        }
+      } else parsed = { content: raw, toolCalls: [], finishReason: "stop" };
+      const route = {group:"CHATGPT",label:"Chrome / ChatGPT"};
+      onRoute?.(route); if (parsed.content) onDelta(parsed.content);
+      return {content:parsed.content,reasoning:"",nativeReasoning:false,tool_calls:parsed.toolCalls,finish_reason:parsed.finishReason,route,modelName:"Chrome / ChatGPT"};
+    }
     if (body.model === "META") {
       const epoch = this.metaEpoch;
       const msgs: any[] = Array.isArray(body.messages) ? body.messages : [];
@@ -480,6 +511,7 @@ export class GatewayClient {
    * back as `thinking` (with any <think> text), never inside `text`.
    */
   async complete(model: string, messages: unknown[], opts: { signal?: AbortSignal; maxTokens?: number; reasoning?: boolean } = {}): Promise<{ text: string; model?: string; usage?: TokenUsage; thinking?: string; finishReason?: string }> {
+    if (model === "CHATGPT") throw new Error("Background completions are unavailable for experimental ChatGPT; no other model was used.");
     if (model === "META") {
       const text = await callMetaBridge(this.meta, buildMetaPrompt(messages), opts.signal);
       return { text, model: "WhatsApp / Meta AI", finishReason: "stop" };

@@ -38,6 +38,8 @@ interface ChatSession {
   starting: boolean;
   /** Mode of the request in progress (the mode buttons can change meanwhile). */
   runMode: GatewayMode;
+  /** Prevent browser-model conversations going to the summary side model. */
+  runModel?: GatewayModel;
   /** The request in progress changes files (holds the single "writer" place). */
   writer: boolean;
   /** Live events of the request in progress, for playing back when the chat is opened. */
@@ -326,6 +328,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   /** Start a request in a chat (the caller checked that it may start). */
   private async startSend(s: ChatSession, text: string, attachments: Attachment[], model: GatewayModel, mode: GatewayMode) {
+    s.runModel = model;
     s.runMode = mode;
     s.writer = mode === "build";
     if (s.writer) this.writerId = s.chatId;
@@ -366,6 +369,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
    * if files the plan relies on were changed since it was worked out, offer to rethink it.
    */
   private async startPlan(s: ChatSession, model: GatewayModel, stageModels?: GatewayModel[], fromQueue = false) {
+    s.runModel = model;
     const title = this.planTitle(s);
     const notStarted = (text?: string) => { if (this.isOpen(s)) this.post({ type: "planNotStarted", ...(text ? { text } : {}) }); };
     if (!s.loop.plan) {
@@ -719,8 +723,10 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const chat = this.chats.get(s.chatId);
     if (!chat) throw new Error("That chat no longer exists.");
     s.loop.normalizeHistory();
-    try { await this.maybeArchive(s, chat); } catch (err) { console.error("Kairo archive:", err); }
-    this.backfillSummaries(chat.id);
+    if (s.runModel !== "CHATGPT") {
+      try { await this.maybeArchive(s, chat); } catch (err) { console.error("Kairo archive:", err); }
+      this.backfillSummaries(chat.id);
+    }
     const turns = (chat.turns ||= []);
     const turn: TurnInfo = { id: randomUUID(), n: (turns.at(-1)?.n ?? chat.archivedTurns ?? 0) + 1, text: text.slice(0, 2000), kind, ts: Date.now(), histStart: this.absLen(chat), usage: emptyTurnUsage() };
     if (this.history) {
@@ -768,7 +774,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     }
     const snap = s.loop.conversationSnapshot();
     this.chats.setConversation(chat.id, snap.messages, snap.imageRefs);
-    this.preSummarize(snap.messages, s);
+    if (s.runModel !== "CHATGPT") this.preSummarize(snap.messages, s);
     // Teach mode is a conversation, not a task: no "Task done?" after every explanation.
     const askComplete = config.historySettings().askTaskComplete && !error && turn.kind === "send" && !s.loop.awaitingPlanDecision && s.runMode !== "teach";
     this.postFrom(s, { type: "turnEnd", turnId: turn.id, files: turn.files || 0, failed: !!error, askComplete: askComplete && !stopped, ...(turn.usage?.requests ? { usage: turn.usage } : {}) });
@@ -1015,6 +1021,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     // Interrupted before anything was saved (VS Code closed mid-request): send the request again.
     const nothingSaved = this.absLen(chat) <= last.histStart;
     const original = last.kind === "resume" ? last.text.replace(/^Continue: /, "") : last.text;
+    s.runModel = this.model;
     s.runMode = mode;
     s.writer = mode === "build";
     if (s.writer) this.writerId = s.chatId;
@@ -1237,6 +1244,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "setModel":
         if (!isGatewayModel(msg.model)) break;
         this.model = msg.model;
+        if (msg.model === "CHATGPT") this.post({ type: "notice", caption: "Experimental ChatGPT", text: "Requests, instructions and selected content go to ChatGPT through your chosen Chrome tab. Tool permissions still apply. Run Kairo: Connect ChatGPT Chrome tab to pair. No automatic model fallback." });
         if (msg.model === "META") this.post({ type: "notice", caption: "Experimental Meta AI", text: "Requests, instructions and recent tool results are sent to Meta over WhatsApp. Older context may be omitted and WhatsApp history may be unrelated. Avoid secrets. Reviews and staged execution are unavailable; free API is not used as a fallback." });
         await config.saveDefaultModel(msg.model).catch(() => undefined);
         this.post({ type: "model", model: this.model });
