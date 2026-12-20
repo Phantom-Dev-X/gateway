@@ -357,6 +357,24 @@ test('a huge catch-up delta collapses old results to read_output markers, keepin
   assert.match(p2, /read_output with id "c0"/, 'but recoverable word for word by id');
 });
 
+test('the 60% rule still fires when the footer text has no "%" (progress fraction carries it)', async () => {
+  const fetchFn = makeFetch(() => sseStream([
+    'data: {"p": "response/usage_breakdown", "o": "SET", "v": {"footer": {"text": "Context nearly full", "progress": 0.72}}}',
+    '',
+    'data: {"p": "response/status", "o": "SET", "v": "FINISHED"}',
+    '',
+    'data: {"p": "response/fragments", "o": "APPEND", "v": [{"id": 1, "type": "RESPONSE", "content": "{\\"status\\":\\"complete\\",\\"answer\\":\\"ok\\"}"}]}',
+    '',
+  ].join('\n')));
+  const conn = freshConn(fetchFn);
+  const msgs = [{ role: 'user', content: 'a' }];
+  const r1 = await conn.turn({ chatId: 'pg', messages: msgs });
+  assert.equal(r1.contextPercent, 72, 'percent recovered from footer.progress');
+
+  await conn.turn({ chatId: 'pg', messages: [...msgs, { role: 'user', content: 'b' }] });
+  assert.equal(fetchFn.calls.create, 2, 'and the wrap still fired');
+});
+
 /* ---------------- shared thinking state ---------------- */
 
 test('DeepThink is shared across accounts, not stuck to one connection', () => {

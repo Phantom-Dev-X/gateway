@@ -229,7 +229,12 @@ export function createDecoder(): { feed(text: string): DSEvent[]; flush(): DSEve
     if (full === "response/usage_breakdown") {
       const text = (v as any)?.footer?.text || "";
       const m = /(\d+(?:\.\d+)?)\s*%/.exec(text);
-      out.push({ type: "usageBreakdown", text, contextPercent: m ? Number(m[1]) : null, progress: (v as any)?.footer?.progress });
+      // The 60% wrap rule depends on this number, so never rely on the footer's wording
+      // alone: DeepSeek also ships the same figure as `footer.progress`, a 0..1 fraction.
+      // If the text is reworded or localised without a "%", the fraction still carries it.
+      const prog = Number((v as any)?.footer?.progress);
+      const fromProgress = Number.isFinite(prog) && prog > 0 ? (prog <= 1 ? prog * 100 : prog) : null;
+      out.push({ type: "usageBreakdown", text, contextPercent: m ? Number(m[1]) : fromProgress, progress: (v as any)?.footer?.progress });
     }
   };
 
