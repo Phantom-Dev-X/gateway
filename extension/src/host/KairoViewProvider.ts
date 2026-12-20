@@ -502,6 +502,39 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
    * A fresh token was pasted for a profile whose login died. It is TESTED before the
    * profile rejoins, so a bad paste cannot poison the rotation.
    */
+  /**
+   * A token pasted during the link wizard. Tested exactly like a panel paste — the wizard
+   * used to accept whatever it was given and say "Token accepted", so a dead token entered
+   * the ring and only failed later, mid-run, as a parked profile.
+   */
+  async dsLinkTokenPasted(login: {
+    token: string; deviceId: string; hifLeim: string; shumeiDeviceId: string; timezoneOffset?: number;
+  }): Promise<void> {
+    if (!login.token) return;
+    const probe = new DeepSeekConnection();
+    try {
+      probe.setLogin(login);
+      const verdict = await probe.checkLogin();
+      if (!verdict.ok) {
+        this.post({ type: "notice", caption: "Token not accepted",
+          text: `That token did not work: ${verdict.error || "rejected"}. Open the Kairo bridge popup in that Chrome profile, press Copy token, and paste the whole value here (the login JSON also works).` });
+        return;
+      }
+    } finally {
+      probe.dispose();
+    }
+    const id = deepseekAccounts.upsert(login);
+    deepseekAccounts.relabel(id, "Pasted account");
+    deepseekAccounts.replaceByLabel("Pasted account", id);
+    if (!deepseekConnection.accountId) {
+      deepseekConnection.setLogin(login);
+      deepseekConnection.accountId = id;
+    }
+    this.post({ type: "notice", caption: "Account linked",
+      text: "Token checked and accepted — account linked. The bridge in that Chrome profile keeps it fresh automatically." });
+    this.post({ type: "deepseekAccounts", accounts: this.dsAccountList() });
+  }
+
   async dsAddToken(accountId: string, rawToken: string): Promise<void> {
     const token = String(rawToken || "").trim();
     if (!accountId || !token) return;

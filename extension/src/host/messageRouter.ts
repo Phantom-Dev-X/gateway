@@ -240,22 +240,14 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
           : typeof parsed.userToken === "string" ? parsed.userToken
           : typeof parsed.store?.userToken === "string" ? parsed.store.userToken : "";
         if (!token) throw new Error("missing token");
-        const login = {
+        // Verified against DeepSeek before it joins the ring (same rule as a panel paste).
+        void self.dsLinkTokenPasted({
           token,
           deviceId: String(parsed.deviceId ?? parsed.xDeviceId ?? ""),
           hifLeim: String(parsed.hifLeim ?? parsed.xHifLeim ?? ""),
           shumeiDeviceId: String(parsed.shumeiDeviceId ?? ""),
           timezoneOffset: typeof parsed.timezoneOffset === "number" ? parsed.timezoneOffset : undefined,
-        };
-        const id = deepseekAccounts.upsert(login);
-        deepseekAccounts.relabel(id, "Pasted account");
-        deepseekAccounts.replaceByLabel("Pasted account", id);
-        if (!deepseekConnection.accountId) {
-          deepseekConnection.setLogin(login);
-          deepseekConnection.accountId = id;
-        }
-        self.post({ type: "notice", caption: "Account linked", text: "Token accepted \u2014 account linked. The bridge in that Chrome profile keeps it fresh automatically." });
-        self.post({ type: "deepseekAccounts", accounts: self.dsAccountList() });
+        });
       } catch {
         self.post({ type: "notice", caption: "Token not accepted", text: "Open the Kairo bridge popup in that profile, press Copy token, and paste the whole value here (the login JSON also works)." });
       }
