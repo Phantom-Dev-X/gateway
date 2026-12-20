@@ -1,10 +1,10 @@
 <!doctype html><meta charset="utf-8"><title>Kairo ChatGPT Bridge</title>
 <style>body{width:330px;background:#111827;color:#f0fdfa;font:14px system-ui;padding:16px;line-height:1.4}input,button{box-sizing:border-box;width:100%;margin:5px 0 12px;padding:9px;border:1px solid #526478;border-radius:6px}button{background:#a7f3d0;color:#111827;font-weight:bold;cursor:pointer}input{background:#1f2937;color:white}.small{font-size:12px;color:#cbd5e1}#status{white-space:pre-wrap;overflow-wrap:anywhere}</style>
 <h2>Kairo ChatGPT Bridge</h2>
-<p class="small">Experimental; sends Kairo prompts and selected context to ChatGPT. Use a new empty ChatGPT chat in the profile you chose. This browser extension only connects to your own local Kairo bridge.</p>
+<p class="small">Experimental; sends Kairo prompts and selected context to ChatGPT. Pair this profile once with your local Kairo bridge. Kairo will manage a separate ChatGPT conversation for each Kairo chat.</p>
 <p class="small">Extension ID: <code id="extid"></code></p>
 <label>Local bridge port<input id="port" inputmode="numeric" autocomplete="off"></label>
 <label>Pairing token<input id="token" type="password" autocomplete="off"></label>
-<button id="connect">Connect this ChatGPT tab</button><button id="disconnect">Disconnect</button>
-<p id="status" role="status"></p><p class="small">No automatic resend. After an uncertain send, check ChatGPT before reconnecting. Do not share your pairing token.</p>
+<button id="connect">Pair this Chrome profile</button><button id="disconnect">Disconnect</button><button id="inspect">Inspect current tab (no message)</button>
+<p id="status" role="status"></p><p class="small">Last diagnostic (redacted; no prompt, URL or token):</p><pre id="diagnostic" class="small">No diagnostic yet.</pre><button id="copyDiag" disabled>Copy diagnostic</button><button id="clearDiag" disabled>Clear diagnostic</button><p class="small">No automatic resend. After an uncertain send, check ChatGPT before reconnecting. Do not share your pairing token.</p>
 <script src="popup.js"></script>

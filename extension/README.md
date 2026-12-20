@@ -100,3 +100,8 @@ npx tsc --noEmit -p .
 ```
 
 Images, chunks and plans are stored unencrypted on the gateway machine, in the git-ignored `data/images/`, `data/chunks/` and `data/plans/` folders. Keep the gateway bound to localhost.
+
+
+### ChatGPT browser response correction
+
+With Kairo 0.16.65 and the paired ChatGPT Chrome bridge, a fully received but invalid action/JSON response is rejected as a whole. Kairo sends the specific validation error back to the same ChatGPT conversation once, without resending the full system prompt. If the correction is invalid too, Kairo stops and reports the error. No action from either invalid response is run; earlier successful actions may remain. A transport timeout, uncertain browser send, cancellation, or disconnect is never automatically retried. Corrected actions still go through schema validation and ordinary approvals. This does not recover a response rejected before the update was installed.

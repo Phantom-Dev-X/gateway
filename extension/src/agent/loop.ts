@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import * as fs from "fs/promises";
 import { randomUUID } from "crypto";
 import * as fsSync from "fs";
-import { planModeCommandCheck, PlanCommandCheck, searchCommandRedirect } from "../tools/shell";
+import { planModeCommandCheck, PlanCommandCheck, searchCommandRedirect, stopShellRun } from "../tools/shell";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
@@ -330,6 +330,8 @@ export class AgentLoop {
   /** The editor's problem list (replaceable in tests). */
   diagnostics: () => DiagnosticsApi | null = vscodeDiagnosticsApi;
   private abort: AbortController | null = null;
+  /** Terminal commands this chat is running right now (their tool call ids), for the Stop buttons. */
+  private activeTerminalRuns = new Set<string>();
   private busy = false;
   private pendingApproval: PendingApproval | null = null;
   private pendingQuestion: PendingQuestion | null = null;
@@ -763,7 +765,7 @@ export class AgentLoop {
 
   /** User approval starts an explicit, sequential stage loop. Shell auto-approval is opt-in. */
   async executePlan(_model: GatewayModel, stageModels?: GatewayModel[]) {
-    if (_model === "META" || _model === "CHATGPT") {
+    if (_model === "META" || _model === "CHATGPT" || _model === "DEEPSEEK") {
       this.post({ type: "chatEnd", error: "This experimental model cannot execute staged plans yet. Switch to the free API deliberately, or keep discussing without executing the plan." });
       return;
     }
@@ -927,8 +929,15 @@ export class AgentLoop {
     return checks;
   }
 
+  /** Stop one running terminal command (its own Stop button) without stopping the run. */
+  stopCommand(callId: string) {
+    stopShellRun(String(callId || ""));
+  }
+
   stop() {
     this.dropCountdown();
+    for (const id of this.activeTerminalRuns) stopShellRun(id);
+    this.activeTerminalRuns.clear();
     if (this.planAbort) this.planAbort.abort();
     if (this.abort) {
       this.abort.abort();
@@ -1034,7 +1043,7 @@ export class AgentLoop {
       role: "system",
       content: buildSystemPrompt(this.getRootName(), mode, this.getExtraPrompt(), {
         autoCommands: this.getAutoApproveShellCommands(),
-        metaJson: model === "META" || model === "CHATGPT",
+        metaJson: model === "META" || model === "CHATGPT" || model === "DEEPSEEK",
         stage: !!opts?.stage,
         reviewOnly: !!opts?.reviewOnly,
         hasImages,
@@ -1111,7 +1120,7 @@ export class AgentLoop {
     const baseTools = TOOLS.filter((t) => {
       const n = t.function.name;
       // Meta mode does not silently send workspace context to a free-API side model.
-      if ((model === "META" || model === "CHATGPT") && ["ask_haiku", "ask_sonnet", "ask_opus"].includes(n)) return false;
+      if ((model === "META" || model === "CHATGPT" || model === "DEEPSEEK") && ["ask_haiku", "ask_sonnet", "ask_opus"].includes(n)) return false;
       // Plan mode may run commands that only look at things (checked per call below).
       if (readOnlyTools && isMutating(n) && !(n === "run_command" && inspectOnly)) return false;
       if (n === "offer_plan_finalization" && (mode !== "plan" || opts?.stage || opts?.reviewOnly)) return false;
@@ -1174,6 +1183,7 @@ export class AgentLoop {
     let error: string | undefined;
     if (model === "CHATGPT" && !opts?.quiet) this.post({ type: "notice", caption: "ChatGPT privacy & context", text: "Your request, instructions, selected content and tool results are sent to ChatGPT in your selected Chrome tab. Avoid secrets. Existing approvals still apply. No automatic fallback to another model." });
     if (model === "META" && !opts?.quiet) this.post({ type: "notice", caption: "Meta AI privacy & context", text: "This request, instructions, selected content and recent tool results go to Meta through WhatsApp. Older Kairo messages may be omitted; WhatsApp history can be unrelated. Avoid secrets. Existing approvals still apply." });
+    if (model === "DEEPSEEK" && !opts?.quiet) this.post({ type: "notice", caption: "DeepSeek privacy & context", text: "Your request, instructions and tool results are sent to DeepSeek's web service with your account. Avoid secrets. Existing approvals still apply. No automatic fallback to another model." });
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
     let offeredDraft: PlanDraft | null = null; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;
     const runLog: { stageNumber?: number; notes: string; actions: string[] } = { stageNumber: opts?.stage ? opts.stageNumber : undefined, notes: "", actions: [] };
@@ -1188,6 +1198,7 @@ export class AgentLoop {
       for (const attachment of attachments) {
         if (model === "CHATGPT" && attachment.kind === "image") throw new Error("Image analysis is not supported by the experimental ChatGPT browser bridge; no image was sent to another model.");
         if (model === "META" && attachment.kind === "image") throw new Error("Image analysis is not supported with experimental Meta AI; no image was sent to another model. Remove the image or explicitly select a free API model.");
+        if (model === "DEEPSEEK" && attachment.kind === "image") throw new Error("Image analysis is not supported with experimental DeepSeek; no image was sent to another model. Remove the image or explicitly select a free API model.");
         if (attachment.kind === "image") {
           const result = await this.gateway.analyzeImage(attachment.content, attachment.name, signal);
           this.imageRefs.set(result.imageId, attachment.name.replace(/[\r\n]/g, " ").slice(0, 200));
@@ -1250,7 +1261,7 @@ export class AgentLoop {
         const workflowReminder = mode === "plan" && !opts?.quiet && !opts?.reviewOnly && !offeredDraft ? PLAN_DRAFT_REMINDER : planFirst && !acceptedPlanFiles ? "Before any file edit: research, then propose_plan." : "";
         let outgoing = [...compactOlderResults(opts?.stage && !opts.reviewOnly
           ? withReminder(messages, STAGE_REMINDER)
-          : (model === "META" || model === "CHATGPT") ? (workflowReminder ? withReminder(messages, workflowReminder) : messages)
+          : (model === "META" || model === "CHATGPT" || model === "DEEPSEEK") ? (workflowReminder ? withReminder(messages, workflowReminder) : messages)
           : withThinkReminder(messages, thinkState, workflowReminder, mode === "build" && !opts?.reviewOnly))];
         const toolsForTurn = toolsNow();
         // Close to filling the model's window (or the last reply ran out of room): move older steps
@@ -1292,18 +1303,19 @@ export class AgentLoop {
             gateway_min_output_tokens: MIN_REPLY_ROOM,
             ...(avoidModel ? { gateway_retry_cut_off: true } : {}),
             gateway_mode: mode,
-            ...((model === "META" || model === "CHATGPT") && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
+            ...((model === "META" || model === "CHATGPT" || model === "DEEPSEEK") && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
             ...(model === "META" && metaFormatRetries > 0 && retryHint.startsWith("[Kairo: your previous response was rejected;") ? { gateway_meta_correction: true } : {}),
           },
           onDelta,
           signal,
           onReasoning,
-          (route) => { if (!opts?.quiet) this.post({ type: "modelInUse", group: route.group, label: route.label }); }
+          (route) => { if (!opts?.quiet) this.post({ type: "modelInUse", group: route.group, label: route.label }); },
+          (reason) => { const who = model === "DEEPSEEK" ? "DeepSeek" : "ChatGPT"; if (!opts?.quiet) this.post({ type: "notice", caption: `Correcting ${who} response`, text: `${who}'s reply was rejected (${reason}). No actions from it ran; asking ${who} once to correct it in the same conversation.${touched.length ? " Earlier successful edits remain in the workspace." : ""}` }); }
         );
         } catch (e: any) {
           closeThinking();
           // Browser sends may have happened even when a connection fails. Never retry or fall back.
-          if (model === "CHATGPT") throw e;
+          if (model === "CHATGPT" || model === "DEEPSEEK") throw e;
           if (model === "META") {
             if (e instanceof MetaResponseError && !signal.aborted && !opts?.quiet) offerMetaReplyInspection(e);
             // Validation occurs before ANY action from the reply can run. Only retry
@@ -1605,7 +1617,7 @@ export class AgentLoop {
             continue;
           }
           const metaReadKey = `${tc.name}\0${tc.arguments}`;
-          const metaReadSeen = (model === "META" || model === "CHATGPT") ? metaReads.get(metaReadKey) : undefined;
+          const metaReadSeen = (model === "META" || model === "CHATGPT" || model === "DEEPSEEK") ? metaReads.get(metaReadKey) : undefined;
           if (metaReadSeen && metaReadSeen.same >= 2) {
             metaReadSeen.warned = true;
             const toolOutput = `Kairo did not run the same ${tc.name} again: it already returned the same result twice. Use the actual results above. Choose a different next step, ask the user, or finish; do not repeat the unchanged call. In Plan mode do not write files.`;
@@ -1926,7 +1938,7 @@ export class AgentLoop {
       if ((error || signal.aborted) && !opts?.quiet && !opts?.internal) { this.resumePlanFiles = acceptedPlanFiles; this.resumeAllowedFiles = [...allowedFiles]; }
       if (!opts?.internal) {
         const stopped = signal.aborted && !error;
-        const afterTurnReview = (model !== "META" && model !== "CHATGPT") && mode === "build" && !opts?.quiet && !opts?.reviewOnly && !opts?.stage && !error && !stopped && this.getPermissions().autoReview !== false
+        const afterTurnReview = (model !== "META" && model !== "CHATGPT" && model !== "DEEPSEEK") && mode === "build" && !opts?.quiet && !opts?.reviewOnly && !opts?.stage && !error && !stopped && this.getPermissions().autoReview !== false
           ? turnReviewMessages(userText || this.reviewGoal(), this.history.slice(reviewHistoryStart), runLog.notes, runLog.actions) : null;
         this.post({ type: "chatEnd", error, ...(stopped ? { stopped } : {}), ...((error || stopped) && !opts?.quiet && !this.capturingPlan ? { resumable: true } : {}) });
         this.post({ type: "busy", busy: false });
@@ -2012,7 +2024,7 @@ export class AgentLoop {
     return { ok: false, rejected: true, output: "The user rejected the plan. Do not edit any files. Briefly ask what they would like instead." };
   }
 
-  private async runTool(name: string, rawArgs: string, imageInspectionApproved = false, onOutput?: (chunk: string) => void) {
+  private async runTool(name: string, rawArgs: string, imageInspectionApproved = false, onOutput?: (chunk: string) => void, runId?: string) {
     const invoke = () => runWithContext(this.runCtx, () => executeTool(
       name,
       rawArgs,
@@ -2020,7 +2032,8 @@ export class AgentLoop {
       this.gateway.url,
       this.abort?.signal,
       imageInspectionApproved,
-      onOutput
+      onOutput,
+      runId
     ));
     return this.planRunning && this.stageCheckpoint ? this.stageCheckpoint.run(name, rawArgs, invoke) : invoke();
   }
@@ -2145,9 +2158,16 @@ export class AgentLoop {
       }
     }
     if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "working", detail: `Running ${command.slice(0, 80)}` });
-    const res = await this.runTool("run_command", rawArgs, false, (chunk) => this.post({ type: "terminalOutput", callId, chunk }));
+    this.activeTerminalRuns.add(callId);
+    let res: { ok: boolean; output: string; userStopped?: boolean };
+    try {
+      res = await this.runTool("run_command", rawArgs, false, (chunk) => this.post({ type: "terminalOutput", callId, chunk }), callId);
+    } finally {
+      this.activeTerminalRuns.delete(callId);
+    }
     const code = /\[exit code: (-?\d+)\]\s*$/.exec(res.output);
     this.post({ type: "terminalEnd", callId, exitCode: code ? Number(code[1]) : null, ok: res.ok });
+    if (res.userStopped) return { ok: false, output: res.output + "\n\n[The user stopped this command. End your turn now and wait for the user's instruction; do not run anything else.]" };
     return res;
   }
 

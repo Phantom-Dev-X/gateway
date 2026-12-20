@@ -14,3 +14,4 @@ tests/**
 *.vsix
 pnpm-lock.yaml
 pnpm-workspace.yaml
+.kairo/**

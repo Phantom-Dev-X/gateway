@@ -18,7 +18,7 @@ function load(entry, name) {
   return m.exports;
 }
 const { gateTool } = load('src/agent/permissions.ts', 'kairo-perm-bundle');
-const { assessCommandRisk, runShell, locateGitBash, shellFor, shellDescription, searchCommandRedirect } = load('src/tools/shell.ts', 'kairo-shell-bundle');
+const { assessCommandRisk, runShell, stopShellRun, stopAllShellRuns, locateGitBash, shellFor, shellDescription, searchCommandRedirect } = load('src/tools/shell.ts', 'kairo-shell-bundle');
 const { parseDraft } = load('src/agent/plan.ts', 'kairo-plan-bundle');
 const { AgentLoop } = load('src/agent/loop.ts', 'kairo-loop-bundle');
 
@@ -70,6 +70,44 @@ test('runShell streams output and reports the exit code', async () => {
   assert.equal(res.ok, false); assert.equal(res.exitCode, 3);
   assert.match(chunks.join(''), /one/); assert.match(chunks.join(''), /two/);
   assert.match(res.output, /\[exit code: 3\]/);
+});
+
+test('stopping a command kills the whole process tree and the output stops at once', async () => {
+  const chunks = [];
+  // spin.js keeps itself alive and runs spin2.js: only a tree kill stops the printing grandchild.
+  fs.writeFileSync(path.join(root, 'spin2.js'), "setInterval(() => console.log('tick'), 40);");
+  fs.writeFileSync(path.join(root, 'spin.js'), "const{spawn}=require('child_process');spawn(process.execPath,[__dirname+'/spin2.js'],{stdio:'inherit'});setInterval(()=>{},1000);");
+  const started = Date.now();
+  const p = runShell('node spin.js', { cwd: root, id: 'stop-test-1', onOutput: c => chunks.push(c) });
+  await new Promise(r => setTimeout(r, 800));
+  assert.equal(stopShellRun('stop-test-1'), true);
+  const res = await p;
+  assert.ok(Date.now() - started < 6000, 'the result resolves promptly instead of hanging');
+  assert.equal(res.userStopped, true);
+  assert.equal(res.ok, false);
+  assert.match(chunks.join(''), /\[Stopped by user\]/);
+  await new Promise(r => setTimeout(r, 300));
+  const at = chunks.join('').length;
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(chunks.join('').length, at, 'no output arrives after the stop');
+  assert.equal(stopShellRun('stop-test-1'), false, 'the run unregisters when it ends');
+});
+
+test('a stopped command tells the model to end its turn and wait for the user', async () => {
+  fs.writeFileSync(path.join(root, 'spin2.js'), "setInterval(() => console.log('tick'), 40);");
+  fs.writeFileSync(path.join(root, 'spin.js'), "const{spawn}=require('child_process');spawn(process.execPath,[__dirname+'/spin2.js'],{stdio:'inherit'});setInterval(()=>{},1000);");
+  const { agent, events, toolMsg } = terminalAgent('node spin.js');
+  const done = agent.send('run it', [], 'SONNET', { forceMode: 'build' });
+  await waitFor(() => events.some(e => e.type === 'terminalRequest'));
+  const callId = events.find(e => e.type === 'terminalRequest').callId;
+  agent.approve(callId, true, 'once');
+  await waitFor(() => events.some(e => e.type === 'terminalOutput'));
+  agent.stopCommand(callId);
+  await done;
+  assert.match(toolMsg(), /stopped this command/i);
+  assert.match(toolMsg(), /End your turn/i);
+  const end = events.find(e => e.type === 'terminalEnd');
+  assert.equal(end.ok, false);
 });
 
 /* ---------- parseDraft ---------- */

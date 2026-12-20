@@ -6,6 +6,10 @@ import * as vscode from "vscode";
 import * as fsSync from "fs";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./definitions";
+import { deepseekAccounts } from "../gateway/deepseek-accounts";
+import { runWorkerTask, startWorkerJob } from "../gateway/deepseek-workers";
+import { currentRunContext, runWithContext } from "./runContext";
+import { createWorkerSandbox, collectSandboxChanges, diffChange, applySandboxChanges, discardSandbox, workerSandboxDir, type WorkerSandbox } from "./worker-sandbox";
 import { runShell } from "./shell";
 import { gitInfo } from "./git";
 import { findSpans, fuzzyBlock, lineStarts, lineText, wsPattern } from "../codeindex/match";
@@ -54,13 +58,15 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export interface ToolResult {
   ok: boolean;
   output: string;
+  /** The user stopped this command while it was running. */
+  userStopped?: boolean;
 }
 
 export const TOOLS = TOOL_DEFS;
 export { canonicalToolName } from "./definitions";
 
 /** Tools that mutate files or run commands (Plan mode allows run_command only for commands that change nothing). */
-export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "save_editor_file", "run_command", "save_image"]);
+export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "save_editor_file", "run_command", "save_image", "assign_task", "worker_changes"]);
 
 export function isMutating(name: string): boolean {
   return MUTATING_TOOLS.has(name) || name === "undo_changes";
@@ -834,11 +840,11 @@ async function walkSearch(root: string, start: string, single: boolean, o: { que
   return { hits, total, files: withHits.size, moreFiles, scanned, capped, mode: (spanRe ? "whitespace" : o.regex ? "regex" : "exact") as GrepMode };
 }
 
-async function run_command(args: any, signal?: AbortSignal, onOutput?: (chunk: string) => void): Promise<ToolResult> {
+async function run_command(args: any, signal?: AbortSignal, onOutput?: (chunk: string) => void, runId?: string): Promise<ToolResult> {
   const command: string = typeof args.command === "string" ? args.command : "";
   if (!command.trim()) return { ok: false, output: "run_command needs \"command\"." };
-  const res = await runShell(command, { cwd: getWorkspaceRoot(), signal, onOutput });
-  return { ok: res.ok, output: res.output };
+  const res = await runShell(command, { cwd: getWorkspaceRoot(), signal, onOutput, id: runId });
+  return { ok: res.ok, output: res.output, ...(res.userStopped ? { userStopped: true } : {}) };
 }
 
 /** GET {gateway}/api/memory?id=&query= — gateway token-saver snapshots. */
@@ -940,6 +946,17 @@ export function prepareToolCall(name: string, rawArgs: string): { name: string; 
   return { name: canonical, args };
 }
 
+/** The real project root (a fresh run-context without any sandbox). */
+function getWorkspaceRootReal(): string {
+  return runWithContext({ chatId: "", seen: new Map() }, () => getWorkspaceRoot());
+}
+
+/** Nonzero while a worker task runs: workers can never nest assign_task. */
+let workerDepth = 0;
+/** Batch 5: each dispatched piece of work has a sandbox + a worker chat (revisions continue both). */
+const workerWork = new Map<string, { sandbox: WorkerSandbox; chatId: string }>();
+
+
 export async function executeTool(
   rawName: string,
   rawArgs: string,
@@ -948,12 +965,39 @@ export async function executeTool(
   signal?: AbortSignal,
   imageInspectionApproved = false,
   /** Live terminal output for run_command (streamed to the terminal card). */
-  onOutput?: (chunk: string) => void
+  onOutput?: (chunk: string) => void,
+  /** The tool call id: lets the user stop this command on its own. */
+  runId?: string
 ): Promise<ToolResult> {
   const prepared = prepareToolCall(rawName, rawArgs);
   if (prepared.error) return { ok: false, output: prepared.error };
   const name = prepared.name;
   const args: any = prepared.args;
+
+  // Boss = the brain only. With workers linked, file work belongs to worker accounts —
+  // a busy boss account trips DeepSeek's bot detection (token invalidation) and stalls
+  // the pool. The boss delegates (assign_task), reviews (worker_changes) and corrects
+  // via revisions; workers do every implementation step inside their sandboxes.
+  const inSandbox = !!currentRunContext()?.sandboxRoot;
+  const isBossLevel = workerDepth === 0 && !inSandbox;
+  const bossAllowed = name === "assign_task" || name === "worker_changes";
+  if (isBossLevel) {
+    let workersLinked = false;
+    try { workersLinked = deepseekAccounts.list().some((a) => a.role === "worker"); } catch { /* */ }
+    try {
+      deepseekAccounts.logger?.write({
+        ev: "tool.exec", who: "boss", accountId: deepseekAccounts.bossId(),
+        tool: name, ...(typeof (args as any)?.path === "string" ? { path: (args as any).path } : {}),
+        ...(workersLinked && MUTATING_TOOLS.has(name) && !bossAllowed ? { blocked: true } : {}),
+      });
+    } catch { /* */ }
+    if (workersLinked && MUTATING_TOOLS.has(name) && !bossAllowed) {
+      return {
+        ok: false,
+        output: "As the boss you do not build directly \u2014 delegate it: {\"action\":\"assign_task\",\"arguments\":{\"task\":\"\u2026\",\"worker\":\"<account label>\",\"wait\":true}} (parallel: several assign_task with wait:false). Fix a worker's earlier work with \"revises\". Workers create and edit the files; you plan, review (worker_changes) and report.",
+      };
+    }
+  }
 
   try {
     switch (name) {
@@ -971,9 +1015,14 @@ export async function executeTool(
       case "ask_sonnet":
       case "ask_opus":
       case "fetch_url": {
+        // Node's fetch resolves "localhost" to ::1 first and never falls back to 127.0.0.1,
+        // which fails against IPv4-only dev servers (curl works, fetch says "fetch failed").
+        const fetchArgs = (args && typeof args.url === "string")
+          ? { ...args, url: args.url.replace(/^(https?:\/\/)localhost(?=[:/]|$)/i, (_m: string, scheme: string) => scheme + "127.0.0.1") }
+          : args;
         const res = await fetch(`${gatewayUrl.replace(/\/+$/, "")}/api/mcp/read-tool`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, arguments: args }), signal: signal || AbortSignal.timeout(args?.screenshot === true ? 310000 : 100000),
+          body: JSON.stringify({ name, arguments: fetchArgs }), signal: signal || AbortSignal.timeout(fetchArgs?.screenshot === true ? 310000 : 100000),
         });
         const data: any = await res.json().catch(() => ({}));
         return { ok: res.ok && data.ok === true, output: String(data.content || data.error || `MCP tool failed (HTTP ${res.status}).`) };
@@ -1023,8 +1072,143 @@ export async function executeTool(
       case "run_command": {
         // Files a command creates/changes are recorded by the host's file watcher meanwhile.
         writeObserver?.commandStart?.();
-        try { return await run_command(args, signal, onOutput); }
+        try { return await run_command(args, signal, onOutput, runId); }
         finally { await writeObserver?.commandEnd?.(String(args.command || "")); }
+      }
+      case "assign_task": {
+        const task = String(args?.task || "").trim();
+        if (!task) return { ok: false, output: "assign_task needs a task brief." };
+        if (task.length > 20000) return { ok: false, output: "The task brief is too long (20k characters max). Point the worker at the files instead of pasting whole files." };
+        if (workerDepth > 0) return { ok: false, output: 'A worker cannot assign tasks. Finish your task and return {"status":"complete","answer":...} instead.' };
+        const want = typeof args.worker === "string" && args.worker.trim() ? args.worker.trim() : "";
+        const listed = deepseekAccounts.list();
+        let accountId: string | null = null;
+        if (want) {
+          const hit = listed.find((a) => a.label === want || a.id === want || a.label.toLowerCase() === want.toLowerCase());
+          if (!hit) return { ok: false, output: `No worker account named "${want}". Connected accounts: ${listed.map((a) => a.label).join(", ") || "none"}. Connect more in the model menu (one Chrome profile per account).` };
+          if (hit.paused) return { ok: false, output: `Worker "${hit.label}" is paused (${hit.pausedReason || "captcha"}). Pick another worker or wait; the boss can retry this task later.` };
+          accountId = hit.id;
+        } else {
+          accountId = deepseekAccounts.pick();
+        }
+        if (!accountId) return { ok: false, output: "No healthy worker account is available. Connect worker accounts (one Chrome profile per account) through the model menu's DeepSeek row." };
+        const info = deepseekAccounts.get(accountId);
+        const label = info ? info.label : accountId;
+        // A revision continues the earlier work: same worker chat (full memory) + same sandbox.
+        const revises = typeof args.revises === "string" && args.revises.trim() ? args.revises.trim() : "";
+        const prior = revises ? workerWork.get(revises) : undefined;
+        const chatId = prior ? prior.chatId : `chat-w-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+        let sandbox: WorkerSandbox;
+        try {
+          sandbox = prior ? prior.sandbox : createWorkerSandbox(chatId, getWorkspaceRootReal());
+        } catch (err: any) {
+          return { ok: false, output: `Could not prepare the worker sandbox: ${String(err?.message || err).slice(0, 300)}` };
+        }
+        const workerTools = TOOLS.filter((t) => t.function.name !== "assign_task" && t.function.name !== "worker_changes");
+        const runOnWorker = (n: string, a: any) => {
+          try {
+            deepseekAccounts.logger?.write({
+              ev: "tool.exec", who: "worker", label, accountId, tool: n,
+              ...(typeof a?.path === "string" ? { path: a.path } : {}),
+            });
+          } catch { /* */ }
+          return runWithContext({ chatId, seen: new Map(), sandboxRoot: sandbox.root }, () =>
+            executeTool(n, JSON.stringify(a ?? {}), (q, o) => askQuestion(`The worker (${label}) asks: ${q}`, o), gatewayUrl, signal, imageInspectionApproved, onOutput, runId));
+        };
+        const nextConn = (failedId: string) => {
+          try { deepseekAccounts.pause(failedId, "captcha"); } catch { /* */ }
+          const next = deepseekAccounts.pick();
+          return next ? { conn: deepseekAccounts.conn(next), accountId: next } : null;
+        };
+        workerDepth++;
+        try {
+          // wait:false = fire-and-forget: the boss continues now and the worker's report
+          // lands in this chat when it finishes (parallel work across accounts).
+          if (args.wait === false) {
+            const started = startWorkerJob({
+              conn: deepseekAccounts.conn(accountId),
+              accountId,
+              label,
+              chatId: currentRunContext()?.chatId || "",
+              workerChatId: chatId,
+              task,
+              tools: workerTools,
+              executeTool: runOnWorker,
+              onProgress: (line) => { try { onOutput?.(`[${label}] ${line}\n`); } catch { /* */ } },
+              signal,
+              sandboxed: true,
+              nextConn,
+            });
+            workerWork.set(started.id, { sandbox, chatId });
+            deepseekAccounts.touch(accountId);
+            return {
+              ok: true,
+              output: `Worker "${label}" started in the background (work ${started.id}) on its own account and chat, in an isolated sandbox (the real files are untouched until you accept). Continue with other work — its report arrives in this chat when done. Review later with worker_changes {job: "${started.id}", action: "diff"}.`,
+            };
+          }
+          const result = await runWorkerTask({
+            conn: deepseekAccounts.conn(accountId),
+            accountId,
+            task,
+            tools: workerTools,
+            executeTool: runOnWorker,
+            onProgress: (line) => { try { onOutput?.(`[${label}] ${line}\n`); } catch { /* */ } },
+            signal,
+            chatId,
+            sandboxed: true,
+            nextConn,
+          });
+          deepseekAccounts.touch(accountId);
+          const workId = revises || `work-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+          workerWork.set(workId, { sandbox, chatId });
+          return {
+            ok: true,
+            output: `${!result.ok ? '⚠ FLAGGED FOR INSPECTION — the worker hit an issue before finishing. Its partial work is kept in the sandbox and nothing is applied. Show the user and wait for their verdict: "good" keeps the work (then worker_changes accept), "remove" discards it (worker_changes reject).\n\n' : ''}${result.ok ? `Worker "${label}" finished` : `Worker "${label}" did not finish`} (${result.steps} steps, its own account and chat; changes are staged in a sandbox)\n${result.report}\nReview with worker_changes {job: "${workId}", action: "diff"} — then accept, reject, or assign a revision (assign_task revises: "${workId}").`,
+          };
+        } finally {
+          workerDepth--;
+        }
+      }
+      case "worker_changes": {
+        const workId = String(args?.job || "").trim();
+        const action = String(args?.action || "").trim();
+        let entry = workerWork.get(workId);
+        if (!entry) {
+          // The sandbox survived a restart: still reviewable from disk (accept/reject/diff work).
+          try {
+            const root = getWorkspaceRootReal();
+            const dir = workerSandboxDir(root, workId);
+            if (fsSync.existsSync(dir)) {
+              entry = { sandbox: { root: dir, realRoot: root }, chatId: "" };
+              workerWork.set(workId, entry);
+            }
+          } catch { /* fall through to the not-found message */ }
+        }
+        if (!entry) return { ok: false, output: `No work item "${workId}". It may have been accepted or rejected already.` };
+        if (action === "diff") {
+          const changes = collectSandboxChanges(entry.sandbox);
+          if (!changes.length) return { ok: true, output: `Work ${workId}: no file changes staged (the worker may have only reported or run commands).` };
+          const cap = 12000;
+          let text = `Work ${workId}: ${changes.length} file(s) staged in the sandbox (real files untouched):\n` + changes.map((c) => `\u2022 ${c.rel} (${c.kind})`).join("\n");
+          for (const c of changes) {
+            const d = diffChange(c);
+            if (text.length + d.length > cap) { text += "\n\u2026 diff truncated — ask for a specific file or accept/reject."; break; }
+            text += "\n\n" + d;
+          }
+          return { ok: true, output: text };
+        }
+        if (action === "accept") {
+          const applied = applySandboxChanges(entry.sandbox);
+          discardSandbox(entry.sandbox);
+          workerWork.delete(workId);
+          return { ok: true, output: `Accepted work ${workId}: applied ${applied.length} file(s) to the project: ${applied.join(", ") || "(none)"}. The changes are recorded in the change history and can be undone with undo_changes.` };
+        }
+        if (action === "reject") {
+          discardSandbox(entry.sandbox);
+          workerWork.delete(workId);
+          return { ok: true, output: `Rejected work ${workId}: the sandbox was discarded. The real files were never touched. You can assign a fresh task or a revision (assign_task revises: "${workId}") — the worker's conversation memory continues.` };
+        }
+        return { ok: false, output: 'worker_changes action must be "diff", "accept" or "reject".' };
       }
       case "ask_question": {
         const answer = await askQuestion(String(args.question ?? ""), Array.isArray(args.options) ? args.options.map(String) : undefined);

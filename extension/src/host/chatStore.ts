@@ -19,6 +19,8 @@ export interface SavedChat {
   carryover?: string;
   /** When the user marked the task complete. */
   completedAt?: number;
+  /** Preserve even an otherwise empty Kairo chat once a ChatGPT connection was attempted. */
+  chatgptLinked?: boolean;
   /**
    * What a request did while this chat was not on screen: the live events since entry `from`.
    * Opening the chat plays them back, which draws and saves the transcript exactly as if it had
@@ -51,7 +53,7 @@ export class ChatStore {
   touch(id: string): void { const c = this.get(id); if (c) c.updatedAt = Date.now(); }
   /** Saved chats, newest first. Empty chats are left out unless `keep` says they matter (running or queued). */
   list(keep: (id: string) => boolean = () => false): ChatSummary[] {
-    return this.chats.filter(c => c.entries.length || c.messages.length || c.pending || c.turns?.length || keep(c.id)).slice().sort((a,b) => b.updatedAt-a.updatedAt).map(c => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, count: c.entries.length }));
+    return this.chats.filter(c => c.entries.length || c.messages.length || c.pending || c.turns?.length || c.chatgptLinked || keep(c.id)).slice().sort((a,b) => b.updatedAt-a.updatedAt).map(c => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, count: c.entries.length }));
   }
   /** Open a new empty chat (the current one is reused when it is still empty and not busy). */
   create(keep: (id: string) => boolean = () => false): SavedChat {
@@ -72,7 +74,7 @@ export class ChatStore {
     if (previous && previous.id !== id && this.isEmpty(previous) && !keep(previous.id)) this.chats = this.chats.filter(c => c.id !== previous.id);
     this.activeId = id; return target;
   }
-  private isEmpty(c: SavedChat): boolean { return !c.entries.length && !c.messages.length && !c.pending && !c.turns?.length; }
+  private isEmpty(c: SavedChat): boolean { return !c.entries.length && !c.messages.length && !c.pending && !c.turns?.length && !c.chatgptLinked; }
   delete(id: string): boolean {
     if (!this.chats.some(c => c.id === id)) return false;
     this.chats = this.chats.filter(c => c.id !== id);

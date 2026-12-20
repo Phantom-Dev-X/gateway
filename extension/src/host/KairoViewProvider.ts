@@ -15,6 +15,11 @@ import { addToChat, addToTurn, emptyTurnUsage, priceUsage } from "./usage";
 import type { ChatMessage, ChatSummary, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
 import { GatewayClient } from "../gateway/client";
+import { chatGPTConnection } from "../gateway/chatgpt";
+import { deepseekConnection } from "../gateway/deepseek";
+import { deepseekAccounts } from "../gateway/deepseek-accounts";
+import { chromeUserDataDir, listChromeProfiles, chromeExecutable, openChromeProfile, LinkSession } from "./chromeProfiles";
+import { setWorkerReportHandler } from "../gateway/deepseek-workers";
 import { isFinalizeCommand } from "../agent/plan";
 import { AgentLoop } from "../agent/loop";
 import { ChatStore } from "./chatStore";
@@ -89,6 +94,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
   private pollTimer?: ReturnType<typeof setInterval>;
   private disposables: vscode.Disposable[] = [];
   private permissionChanging = false;
+  private readonly chatgptConnecting = new Set<string>();
+  /** AbortControllers of in-flight ChatGPT connection attempts, by chat id. */
+  private readonly chatgptAborts = new Map<string, AbortController>();
   /** Change history + archive (only with a workspace folder and extension storage). */
   private history?: HistoryService;
   /** Saved workspace map (workspace intelligence). */
@@ -464,6 +472,12 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   /* ---------------- plumbing ---------------- */
 
+  private dsAccountList() {
+    try {
+      return deepseekAccounts.list().map((a) => ({ label: a.label, role: a.role, paused: a.paused }));
+    } catch { return []; }
+  }
+
   private postInit() {
     this.post({
       type: "init",
@@ -474,8 +488,146 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       rootName: vscode.workspace.workspaceFolders?.[0]?.name ?? "",
       permissions: config.permissions(),
       textSizes: config.textSizes(),
+      deepthink: deepseekConnection.thinkingFor(this.chats.current()?.id ?? ""),
+      deepseekAccounts: this.dsAccountList(),
+    } as any);
+    // Multi-account: refresh the account summary whenever any profile pairs.
+    const prevOnLogin = deepseekConnection.onLogin;
+    deepseekConnection.onLogin = (login, id) => {
+      try { prevOnLogin?.(login, id); } catch { /* */ }
+      this.dsLinkOnLogin(id);
+      try {
+        // the main (boss) chat must always carry the boss profile's CURRENT token
+        if (deepseekAccounts.get(id)?.role === "boss") {
+          deepseekConnection.setLogin(login);
+          deepseekConnection.accountId = id;
+        }
+      } catch { /* */ }
+      this.post({ type: "deepseekAccounts", accounts: this.dsAccountList() });
+    };
+    // Batch 4: finished worker jobs report back into the chat that dispatched them.
+    // If that chat is busy the report waits in the queue; either way the boss sees it
+    // and can assign the next task, wait, or wrap up.
+    setWorkerReportHandler((r) => {
+      const head = `WORKER REPORT \u2014 "${r.job.label}" ${r.ok ? "finished" : "did not finish"} (${r.steps} steps, its own account; task: ${r.job.task.slice(0, 220)}${r.job.task.length > 220 ? "\u2026" : ""})`;
+      const text = `${head}:\n${r.report}\n\nContinue managing this work: assign the next task (assign_task), wait for other workers, or wrap up if everything is done.`;
+      const chatId = r.job.chatId;
+      if (!chatId || !this.chats.get(chatId)) {
+        this.post({ type: "notice", caption: "Worker report", text });
+        return;
+      }
+      try {
+        this.enqueue({ chatId, kind: "send", text, attachments: [], model: this.model, mode: this.mode });
+      } catch {
+        this.post({ type: "notice", caption: "Worker report", text });
+      }
     });
+    deepseekConnection.resolveAccountId = () => deepseekConnection.accountId || deepseekAccounts.bossId();
+    deepseekConnection.onFallbackNeeded = (sessionId) => {
+      try { if (!deepseekConnection.accountId) deepseekConnection.accountId = deepseekAccounts.bossId(); } catch { /* */ }
+      this.dsRescueFor(deepseekConnection.accountId, sessionId);
+    };
+    deepseekAccounts.onFallbackNeeded = (accountId, sessionId) => this.dsRescueFor(accountId, sessionId);
     void this.currentBranch().then((branch) => this.post({ type: "branch", branch }));
+  }
+
+  /** Captcha/browser rescue: open the failing account's OWN Chrome profile at its chat. */
+  private dsRescueFor(accountId: string | null, sessionId: string | null) {
+    const meta = accountId ? deepseekAccounts.get(accountId) : null;
+    let accDir = meta?.profilePath || "";
+    if (!accDir) {
+      accDir = deepseekAccounts.list().find((x) => x.role === "boss" && x.profilePath)?.profilePath
+        || deepseekAccounts.list().find((x) => x.profilePath)?.profilePath || "";
+    }
+    try {
+      this.post({ type: "notice", caption: "DeepSeek needs a captcha", text: `Chrome is opening "${meta?.label || accDir || "the linked profile"}" at this chat. Solve the captcha there if one appears — Kairo sends the message through the page and continues automatically. Nothing is lost; the conversation stays here.` });
+    } catch { /* */ }
+    try {
+      const url = sessionId ? `https://chat.deepseek.com/a/chat/s/${sessionId}` : "https://chat.deepseek.com/";
+      if (accDir) openChromeProfile(accDir, url, chromeExecutable());
+      else void vscode.env.openExternal(vscode.Uri.parse(url));
+    } catch { /* */ }
+  }
+
+  /* ---------------- Chrome profile link wizard (Batch 3) ---------------- */
+
+  private dsLink: {
+    queue: { dir: string; name: string; role: "boss" | "worker" }[];
+    i: number;
+    current: { dir: string; name: string; role: "boss" | "worker" } | null;
+    session: LinkSession;
+    progress: string[];
+    busy: boolean;
+  } | null = null;
+
+  private postDsLinkState() {
+    const link = this.dsLink;
+    let profiles: { dir: string; name: string }[] = [];
+    try { profiles = listChromeProfiles(chromeUserDataDir()); } catch { /* */ }
+    this.post({
+      type: "dsLinkState",
+      profiles,
+      linking: !!(link && link.busy),
+      busy: !!(link && link.busy),
+      progress: link ? link.progress : [],
+      current: link?.current?.name ?? null,
+    } as any);
+  }
+
+  private dsLinkAdvance() {
+    const link = this.dsLink;
+    if (!link) return;
+    if (link.i >= link.queue.length) {
+      link.progress.push("All profiles linked \u2713 — done. You can close this panel.");
+      link.busy = false;
+      deepseekConnection.autoCloseNext = false;
+      this.postDsLinkState();
+      return;
+    }
+    const item = link.queue[link.i];
+    link.i++;
+    const chromePath = chromeExecutable();
+    if (!chromePath) {
+      link.progress.push("Chrome was not found on this machine — link profiles manually (open each profile, log into DeepSeek, the bridge pairs it).");
+      link.busy = false;
+      deepseekConnection.autoCloseNext = false;
+      this.postDsLinkState();
+      return;
+    }
+    link.current = item;
+    link.progress.push(`Opening "${item.name}" (${item.dir}) \u2014 waiting for its DeepSeek login\u2026`);
+    deepseekConnection.autoCloseNext = true;
+    try {
+      openChromeProfile(item.dir, "https://chat.deepseek.com/", chromePath);
+    } catch (err: any) {
+      link.progress.push(`Could not open ${item.dir}: ${String(err?.message || err)}`);
+    }
+    setTimeout(() => {
+      if (this.dsLink === link && link.current === item) {
+        link.progress.push(`Still waiting for "${item.name}" \u2014 check that profile is logged into chat.deepseek.com and the Kairo bridge is installed there (reload its DeepSeek tab). Use Next to skip.`);
+        this.postDsLinkState();
+      }
+    }, 45000);
+    this.postDsLinkState();
+  }
+
+  private dsLinkOnLogin(accountId: string) {
+    const link = this.dsLink;
+    if (!link || !link.current || !accountId) return;
+    // Any login heartbeat while this profile's window is open counts as its pairing —
+    // including an account linked in an earlier session (re-linking must not hang).
+    const hit = accountId;
+    const item = link.current;
+    link.current = null;
+    try {
+      deepseekAccounts.relabel(hit, item.name);
+      deepseekAccounts.replaceByLabel(item.name, hit);
+      deepseekAccounts.setRole(hit, item.role);
+        deepseekAccounts.setProfile(hit, item.dir);
+    } catch { /* */ }
+    link.progress.push(`\u2713 "${item.name}" linked as ${item.role === "boss" ? "Boss" : "Worker"}`);
+    this.postDsLinkState();
+    setTimeout(() => this.dsLinkAdvance(), 1500);
   }
 
   private currentBranch(): Promise<string | undefined> {
@@ -520,6 +672,13 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     }
     this.postChatList();
     this.postQueue();
+    this.postChatgptState();
+  }
+
+  /** Tell the webview how the ChatGPT connection controls should look right now. */
+  postChatgptState() {
+    const id = this.chats.current().id;
+    this.post({ type: "chatgptState", profileConfigured: !!chatGPTConnection.configured(), connected: chatGPTConnection.isBound(id), connecting: this.chatgptConnecting.has(id) });
   }
 
   /* ---------------- change history, turns, rewind ---------------- */
@@ -1209,6 +1368,48 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         await this.sendChanges(msg.scope === "workspace" ? "workspace" : "chat");
         break;
       }
+      case "chatgptProfile": await vscode.commands.executeCommand("kairo.connectChatGPT"); break;
+      case "chatgptConnect":
+      case "chatgptFresh": {
+        const s=this.cur;if(this.running(s)||this.chatgptConnecting.has(s.chatId)){this.post({type:"toast",text:"Wait for this Kairo chat to finish first."});break;}
+        if(!chatGPTConnection.configured()){
+          const go=await vscode.window.showWarningMessage("First, choose the Chrome profile Kairo should use.",{modal:true,detail:"One-time setup; you can change it later with Kairo: Connect ChatGPT Chrome profile."},"Choose profile");
+          if(go!=="Choose profile")break;
+          await vscode.commands.executeCommand("kairo.connectChatGPT");
+          if(!chatGPTConnection.configured())break;
+        }
+        if(msg.type==="chatgptFresh"){
+          const choice=await vscode.window.showWarningMessage("Start a fresh ChatGPT conversation for this Kairo chat?",{modal:true,detail:"First inspect the old ChatGPT conversation for any uncertain send. The old chat and its drafts are not deleted. Kairo will send a short connection-check message to the new chat."},"I checked — start fresh");
+          if(choice!=="I checked — start fresh")break;
+        }
+        if(this.chatgptConnecting.has(s.chatId))break;
+        this.chatgptConnecting.add(s.chatId);
+        const controller=new AbortController();this.chatgptAborts.set(s.chatId,controller);this.postChatgptState();
+        this.postFrom(s,{type:"notice",caption:"ChatGPT connection",text:msg.type==="chatgptFresh"?"Opening a new ChatGPT chat and sending a short connection check…":"Connecting this Kairo chat to its ChatGPT conversation…"});
+        try{
+          // Persist the empty Kairo chat before any seed can be sent, so its
+          // conversation link is not orphaned by New chat or a restart.
+          const chat=this.chats.get(s.chatId);if(!chat)throw Error("This Kairo chat no longer exists. Nothing was sent.");
+          chat.chatgptLinked=true;await this.chats.save();this.postChatList();
+          const result=await chatGPTConnection.control(s.chatId,msg.type==="chatgptFresh"?"fresh":"connect",controller.signal);
+          if(result.status==="uncertain"){
+            const response=await vscode.window.showWarningMessage("A previous ChatGPT send may have occurred.",{modal:true,detail:result.pathKnown?"The saved chat was opened in Chrome. Inspect it for the message and reply before allowing another send. Nothing will be resent automatically.":"The previous chat URL could not be recovered. Inspect ChatGPT history; use Start fresh only after checking. Nothing will be resent automatically."},...(result.pathKnown?["I checked the chat"]:[]));
+            if(response==="I checked the chat")await chatGPTConnection.control(s.chatId,"ack");
+            else break;
+          }
+          this.postFrom(s,{type:"notice",caption:"ChatGPT connected",text:"This Kairo chat is linked to its own ChatGPT conversation and saved Chrome profile."});
+        }catch(e:any){
+          if(e?.code==="CANCELLED")void vscode.window.showInformationMessage("ChatGPT connection stopped. If a message was already sent to Chrome, inspect that ChatGPT chat before connecting again.");
+          else void vscode.window.showErrorMessage(`ChatGPT connection: ${String(e?.message||e)}`);
+        }
+        finally{this.chatgptConnecting.delete(s.chatId);this.chatgptAborts.delete(s.chatId);this.postChatgptState();}
+        break;
+      }
+      case "chatgptStop": {
+        const c=this.chatgptAborts.get(this.cur.chatId);
+        if(c){c.abort();this.post({type:"toast",text:"Stopping the ChatGPT connection attempt…"});}
+        break;
+      }
       case "stop": this.cur.loop.stop(); break;
       case "newChat": this.newChat(); break;
       case "listChats": this.postChatList(); break;
@@ -1244,10 +1445,98 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       case "setModel":
         if (!isGatewayModel(msg.model)) break;
         this.model = msg.model;
-        if (msg.model === "CHATGPT") this.post({ type: "notice", caption: "Experimental ChatGPT", text: "Requests, instructions and selected content go to ChatGPT through your chosen Chrome tab. Tool permissions still apply. Run Kairo: Connect ChatGPT Chrome tab to pair. No automatic model fallback." });
+        if (msg.model === "CHATGPT") this.post({ type: "notice", caption: "Experimental ChatGPT", text: "Requests, instructions and selected content go to ChatGPT through your chosen Chrome tab. Tool permissions still apply. Use Chrome profile for one-time pairing, then Connect / refresh ChatGPT for this chat. No automatic model fallback." });
         if (msg.model === "META") this.post({ type: "notice", caption: "Experimental Meta AI", text: "Requests, instructions and recent tool results are sent to Meta over WhatsApp. Older context may be omitted and WhatsApp history may be unrelated. Avoid secrets. Reviews and staged execution are unavailable; free API is not used as a fallback." });
+        if (msg.model === "DEEPSEEK") this.post({ type: "notice", caption: "Experimental DeepSeek", text: "Requests, instructions and tool results are sent to DeepSeek's web service with your account. Use the DeepThink toggle to control reasoning per request. Set up once with the command “Kairo: Set DeepSeek login”. No automatic model fallback." });
         await config.saveDefaultModel(msg.model).catch(() => undefined);
         this.post({ type: "model", model: this.model });
+        break;
+      case "deepseekThink":
+        deepseekConnection.setThinking(s.chatId, !!msg.enabled);
+        this.post({ type: "notice", caption: `DeepThink ${msg.enabled ? "on" : "off"}`, text: `DeepSeek DeepThink is ${msg.enabled ? "on for this chat" : "off for this chat"}. It applies to your next requests in this chat.` });
+        break;
+      case "dsLinkGet":
+        this.postDsLinkState();
+        break;
+      case "dsLinkStart": {
+        const selections = Array.isArray(msg.selections) ? msg.selections : [];
+        const queue = selections
+          .filter((x: any) => x && typeof x.dir === "string" && (x.role === "boss" || x.role === "worker"))
+          .map((x: any) => ({ dir: String(x.dir), name: String(x.name || x.dir), role: x.role as "boss" | "worker" }));
+        if (!queue.length) { this.post({ type: "notice", caption: "Link profiles", text: "Pick at least one profile to link." }); break; }
+        // Boss first so the main account lands before the workers.
+        queue.sort((a: any, b: any) => (a.role === "boss" ? -1 : 0) - (b.role === "boss" ? -1 : 0));
+        this.dsLink = {
+          queue, i: 0, current: null,
+          session: new LinkSession(deepseekAccounts.list().map((a) => a.id)),
+          progress: [`Linking ${queue.length} profile(s) \u2014 keep other Chrome windows closed so the right one pairs.`],
+          busy: true,
+        };
+        deepseekConnection.ensureListening();
+        this.dsLinkAdvance();
+        break;
+      }
+      case "dsLinkNext": {
+        const link = this.dsLink;
+        if (!link) break;
+        if (link.current) link.progress.push(`Skipped waiting for "${link.current.name}" \u2014 tap Next after it links (or re-open it).`);
+        link.current = null;
+        this.dsLinkAdvance();
+        break;
+      }
+      case "dsLinkToken": {
+        const raw = String(msg.token || "").trim();
+        const role: "boss" | "worker" = msg.role === "boss" ? "boss" : "worker";
+        if (!raw) break;
+        try {
+          let parsed: any = {};
+          if (raw.startsWith("{")) parsed = JSON.parse(raw);
+          else parsed = { token: raw };
+          const token = typeof parsed.token === "string" ? parsed.token
+            : typeof parsed.userToken === "string" ? parsed.userToken
+            : typeof parsed.store?.userToken === "string" ? parsed.store.userToken : "";
+          if (!token) throw new Error("missing token");
+          const login = {
+            token,
+            deviceId: String(parsed.deviceId ?? parsed.xDeviceId ?? ""),
+            hifLeim: String(parsed.hifLeim ?? parsed.xHifLeim ?? ""),
+            shumeiDeviceId: String(parsed.shumeiDeviceId ?? ""),
+            timezoneOffset: typeof parsed.timezoneOffset === "number" ? parsed.timezoneOffset : undefined,
+          };
+          const id = deepseekAccounts.upsert(login);
+          deepseekAccounts.relabel(id, `Pasted ${role}`);
+          deepseekAccounts.replaceByLabel(`Pasted ${role}`, id);
+          deepseekAccounts.setRole(id, role);
+          if (!deepseekConnection.accountId) {
+            deepseekConnection.setLogin(login);
+            deepseekConnection.accountId = id;
+          }
+          this.post({ type: "notice", caption: "Account linked", text: `Token accepted \u2014 linked as ${role === "boss" ? "Boss" : "Worker"}. The bridge in that Chrome profile keeps it fresh automatically.` });
+          this.post({ type: "deepseekAccounts", accounts: this.dsAccountList() });
+        } catch {
+          this.post({ type: "notice", caption: "Token not accepted", text: "Open the Kairo bridge popup in that profile, press Copy token, and paste the whole value here (the login JSON also works)." });
+        }
+        break;
+      }
+      case "dsLinkStop": {
+        if (this.dsLink) this.dsLink.progress.push("Stopped.");
+        this.dsLink = null;
+        deepseekConnection.autoCloseNext = false;
+        this.postDsLinkState();
+        break;
+      }
+      case "deepseekConnect":
+        if (deepseekConnection.isConnecting()) {
+          deepseekConnection.stopConnect();
+          this.post({ type: "notice", caption: "DeepSeek connect", text: "Stopped waiting for Chrome. You can try again, or use the command “Kairo: Set DeepSeek login” to paste the login manually." });
+          break;
+        }
+        deepseekConnection.startConnect((stx) => {
+          if (stx.type === "listening") this.post({ type: "notice", caption: "Connecting to DeepSeek", text: "Chrome is opening. Log in to chat.deepseek.com there (the DeepSeek bridge 0.3 sends the login over automatically). This panel will say connected — then you can close Chrome." });
+          if (stx.type === "connected") this.post({ type: "notice", caption: "DeepSeek connected ✓", text: "Login received from Chrome. You can close Chrome now — Kairo talks to DeepSeek directly." });
+          if (stx.type === "error") this.post({ type: "notice", caption: "DeepSeek connect", text: `Could not listen for the login (${stx.message}). Use the command “Kairo: Set DeepSeek login” instead.` });
+        });
+        try { await vscode.env.openExternal(vscode.Uri.parse("https://chat.deepseek.com/")); } catch { /* */ }
         break;
       case "setMode": {
         if (!GATEWAY_MODES.includes(msg.mode)) break;
@@ -1263,6 +1552,10 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
         try { await config.setTextSize(msg.key, msg.value); }
         catch (e: any) { this.post({ type: "toast", text: `Could not save the text size: ${e?.message || e}` }); }
         this.post({ type: "textSizes", textSizes: config.textSizes() });
+        break;
+      }
+      case "stopCommand": {
+        this.cur.loop.stopCommand(msg.callId);
         break;
       }
       case "approve": {

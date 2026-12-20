@@ -1,0 +1,899 @@
+/**
+ * DeepSeek web adapter for Kairo (headless — no Chrome in the loop).
+ *
+ * Talks to chat.deepseek.com's web API directly: creates a chat session, solves the
+ * DeepSeekHashV1 proof-of-work, sends one compact prompt per turn (the SERVER keeps the
+ * history and its own wrapper), and decodes the SSE reply (THINK + RESPONSE fragments).
+ * Ports the batch-2 tested core (pow.js / ds-stream.js / deepseek-client.js).
+ *
+ * Per-chat state (session id, parent pointer, sent-up-to, DeepThink on/off, wrap-pending)
+ * is kept here and mirrored into workspace state. At >=60% context usage the chat is
+ * wrapped into a fresh DeepSeek session with a recall recap (the accepted wrap rule).
+ */
+
+const STATE_KEY = "kairo.deepseek.chats";
+const LOGIN_KEY = "kairo.deepseek.login";
+
+export interface DeepSeekLogin {
+  token: string;
+  deviceId: string;
+  hifLeim: string;
+  shumeiDeviceId: string;
+  timezoneOffset?: number;
+}
+
+/** Tokens arrive pasted or harvested — normalize to the exact bearer form DeepSeek accepts. */
+/** Stable per-account identity (token prefix + length + device) for multi-account routing. */
+export function deepSeekAccountId(login: DeepSeekLogin): string {
+  const t = normalizeDeepSeekToken((login as any)?.token) || "";
+  return `ds-${t.slice(0, 8)}${t.length}-${String((login as any)?.deviceId || "").slice(0, 6)}`;
+}
+
+export function normalizeDeepSeekToken(raw: unknown): string {
+  let t = String(raw ?? "").trim().replace(/^Bearer\s+/i, "");
+  if (t.startsWith('"') && t.endsWith('"')) {
+    try { t = JSON.parse(t); } catch { /* keep as-is */ }
+  }
+  return String(t).trim();
+}
+
+function defaultTimezoneOffset(): number {
+  return -new Date().getTimezoneOffset() * 60;
+}
+
+/* ---------------- diagnostics log (headless mode: this is the only window into what was sent) ---------------- */
+
+export interface DeepSeekLogger {
+  write(entry: Record<string, unknown>): void;
+}
+
+/** JSONL file logger. Entries never contain the token (callers pass redacted fields). */
+export function createFileLogger(filePath: string): DeepSeekLogger {
+  const fs = require("fs") as typeof import("fs");
+  const path = require("path") as typeof import("path");
+  return {
+    write(entry) {
+      try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.appendFileSync(filePath, JSON.stringify({ t: new Date().toISOString(), ...entry }) + "\n");
+      } catch { /* logging must never break a send */ }
+    },
+  };
+}
+
+export function redactLogin(login: DeepSeekLogin | undefined): Record<string, unknown> {
+  if (!login) return { loggedIn: false };
+  return { loggedIn: true, tokenChars: login.token.length, tokenHead: login.token.slice(0, 4), deviceId: login.deviceId, hasHifLeim: !!login.hifLeim, hasShumei: !!login.shumeiDeviceId, timezoneOffset: login.timezoneOffset };
+}
+
+export class DeepSeekError extends Error {
+  code: string | number;
+  constructor(message: string, code: string | number) { super(message); this.name = "DeepSeekError"; this.code = code; }
+}
+
+/* ---------------- DeepSeekHashV1 (verified against published golden vectors) ---------------- */
+
+const RC_HI = new Uint32Array(24);
+const RC_LO = new Uint32Array(24);
+{
+  const RC = [
+    "0000000000000001", "0000000000008082", "800000000000808a", "8000000080008000",
+    "000000000000808b", "0000000080000001", "8000000080008081", "8000000000008009",
+    "000000000000008a", "0000000000000088", "0000000080008009", "000000008000000a",
+    "000000008000808b", "800000000000008b", "8000000000008089", "8000000000008003",
+    "8000000000008002", "8000000000000080", "000000000000800a", "800000008000000a",
+    "8000000080008081", "8000000000008080", "0000000080000001", "8000000080008008",
+  ];
+  for (let i = 0; i < 24; i++) { RC_HI[i] = parseInt(RC[i].slice(0, 8), 16) >>> 0; RC_LO[i] = parseInt(RC[i].slice(8), 16) >>> 0; }
+}
+
+const ROT = new Uint8Array(25);
+{
+  const R = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61], [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]];
+  for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) ROT[x * 5 + y] = R[x][y];
+}
+
+function keccakF(hi: Uint32Array, lo: Uint32Array) {
+  const chi = new Uint32Array(5), clo = new Uint32Array(5);
+  const bhi = new Uint32Array(25), blo = new Uint32Array(25);
+  for (let rnd = 1; rnd < 24; rnd++) {
+    for (let x = 0; x < 5; x++) {
+      let h = 0, l = 0;
+      for (let y = 0; y < 5; y++) { const i = x * 5 + y; h ^= hi[i]; l ^= lo[i]; }
+      chi[x] = h; clo[x] = l;
+    }
+    for (let x = 0; x < 5; x++) {
+      const ph = chi[(x + 4) % 5], pl = clo[(x + 4) % 5];
+      const rh = chi[(x + 1) % 5], rl = clo[(x + 1) % 5];
+      const dh = ph ^ ((rh << 1) | (rl >>> 31));
+      const dl = pl ^ ((rl << 1) | (rh >>> 31));
+      for (let y = 0; y < 5; y++) { const i = x * 5 + y; hi[i] ^= dh; lo[i] ^= dl; }
+    }
+    for (let x = 0; x < 5; x++) {
+      for (let y = 0; y < 5; y++) {
+        const i = x * 5 + y;
+        const j = y * 5 + ((2 * x + 3 * y) % 5);
+        const n = ROT[i];
+        let nh: number, nl: number;
+        if (n === 0) { nh = hi[i]; nl = lo[i]; }
+        else if (n < 32) { nh = ((hi[i] << n) | (lo[i] >>> (32 - n))) >>> 0; nl = ((lo[i] << n) | (hi[i] >>> (32 - n))) >>> 0; }
+        else if (n === 32) { nh = lo[i]; nl = hi[i]; }
+        else { const m = n - 32; nh = ((lo[i] << m) | (hi[i] >>> (32 - m))) >>> 0; nl = ((hi[i] << m) | (lo[i] >>> (32 - m))) >>> 0; }
+        bhi[j] = nh; blo[j] = nl;
+      }
+    }
+    for (let x = 0; x < 5; x++) {
+      for (let y = 0; y < 5; y++) {
+        const i = x * 5 + y;
+        const i1 = ((x + 1) % 5) * 5 + y, i2 = ((x + 2) % 5) * 5 + y;
+        hi[i] = (bhi[i] ^ ((~bhi[i1]) & bhi[i2])) >>> 0;
+        lo[i] = (blo[i] ^ ((~blo[i1]) & blo[i2])) >>> 0;
+      }
+    }
+    hi[0] = (hi[0] ^ RC_HI[rnd]) >>> 0;
+    lo[0] = (lo[0] ^ RC_LO[rnd]) >>> 0;
+  }
+}
+
+/** DeepSeekHashV1 of a message under 136 bytes (always true for POW inputs). */
+export function dsHash(msg: string | Buffer): Buffer {
+  const buf = Buffer.from(msg as never);
+  if (buf.length >= 136) throw new Error("dsHash: single-block only (<136 bytes)");
+  const block = Buffer.alloc(136);
+  buf.copy(block);
+  block[buf.length] = 0x06;
+  block[135] ^= 0x80;
+  const hi = new Uint32Array(25), lo = new Uint32Array(25);
+  for (let j = 0; j < 17; j++) {
+    const i = (j % 5) * 5 + ((j / 5) | 0);
+    lo[i] = block.readUInt32LE(j * 8);
+    hi[i] = block.readUInt32LE(j * 8 + 4);
+  }
+  keccakF(hi, lo);
+  const out = Buffer.alloc(32);
+  for (let j = 0; j < 4; j++) {
+    const i = (j % 5) * 5 + ((j / 5) | 0);
+    out.writeUInt32LE(lo[i], j * 8);
+    out.writeUInt32LE(hi[i], j * 8 + 4);
+  }
+  return out;
+}
+
+export function solvePow(p: { salt: string; expireAt: number; challenge: string; difficulty: number }): number {
+  const target = Buffer.from(String(p.challenge), "hex");
+  const prefix = `${p.salt}_${p.expireAt}_`;
+  for (let nonce = 0; nonce < p.difficulty; nonce++) {
+    if (dsHash(prefix + nonce).equals(target)) return nonce;
+  }
+  throw new DeepSeekError(`POW: no solution below difficulty ${p.difficulty} (expired challenge?)`, "POW");
+}
+
+function buildPowResponse(p: { algorithm?: string; challenge: string; salt: string; answer: number; signature: string; targetPath: string }): string {
+  return Buffer.from(JSON.stringify({
+    algorithm: p.algorithm || "DeepSeekHashV1",
+    challenge: p.challenge, salt: p.salt, answer: p.answer, signature: p.signature, target_path: p.targetPath,
+  })).toString("base64");
+}
+
+/* ---------------- SSE decoder (JSON-patch delta protocol) ---------------- */
+
+export interface DSEvent {
+  type: "ready" | "fragment" | "usage" | "usageBreakdown" | "status" | "title" | "close" | "event" | "raw";
+  [k: string]: unknown;
+}
+
+export function createDecoder(): { feed(text: string): DSEvent[]; flush(): DSEvent[] } {
+  let buf = "";
+  let evName = "";
+  let lastPath: string | null = null;
+  let lastOp = "SET";
+  const response: any = { fragments: [] };
+
+  const emitFragments = (out: DSEvent[], list: any[]) => {
+    for (const f of list || []) out.push({ type: "fragment", id: f.id, kind: f.type, content: f.content || "" });
+  };
+
+  const applyPatch = (full: string, op: string, v: unknown, out: DSEvent[]) => {
+    const segs = String(full).split("/").filter(Boolean);
+    if (!segs.length || segs[0] !== "response") return;
+    let node: any = response;
+    let owner: any = null;
+    for (let i = 1; i < segs.length - 1; i++) {
+      const key = segs[i];
+      if (Array.isArray(node)) {
+        const idx = key === "-1" ? node.length - 1 : Number(key);
+        if (!node[idx] || typeof node[idx] !== "object") node[idx] = {};
+        node = node[idx];
+        owner = node;
+      } else {
+        const nextIsIndex = segs[i + 1] === "-1" || /^\d+$/.test(segs[i + 1]);
+        if (node[key] == null) node[key] = nextIsIndex ? [] : {};
+        node = node[key];
+        if (key === "fragments") owner = null;
+      }
+    }
+    const lastKey = segs[segs.length - 1];
+    let holder: any, key: string | number;
+    if (Array.isArray(node)) {
+      const idx = lastKey === "-1" ? node.length - 1 : Number(lastKey);
+      holder = node; key = idx;
+      owner = node[idx] && typeof node[idx] === "object" ? node[idx] : owner;
+    } else { holder = node; key = lastKey; }
+    const old = holder[key];
+    holder[key] = op === "APPEND" ? (old == null ? v : String(old) + String(v)) : v;
+
+    if (full === "response/fragments" && Array.isArray(v)) emitFragments(out, v);
+    else if (owner && owner.id != null && /content$/.test(full)) out.push({ type: "fragment", id: owner.id, kind: owner.type, content: owner.content || "" });
+    if (full === "response/accumulated_token_usage") out.push({ type: "usage", accumulated: v });
+    if (full === "response/status" || full === "response/quasi_status") out.push({ type: "status", value: v });
+    if (full === "response/usage_breakdown") {
+      const text = (v as any)?.footer?.text || "";
+      const m = /(\d+(?:\.\d+)?)\s*%/.exec(text);
+      out.push({ type: "usageBreakdown", text, contextPercent: m ? Number(m[1]) : null, progress: (v as any)?.footer?.progress });
+    }
+  };
+
+  const dispatch = (ev: string, line: string, out: DSEvent[]) => {
+    let obj: any;
+    try { obj = JSON.parse(line); } catch { out.push({ type: "raw", text: line }); return; }
+    if (!obj || typeof obj !== "object") return;
+    if (ev === "ready" || (obj.request_message_id != null && obj.response_message_id != null && obj.p == null)) {
+      out.push({ type: "ready", requestMessageId: obj.request_message_id, responseMessageId: obj.response_message_id });
+      return;
+    }
+    if (ev === "title") { out.push({ type: "title", content: obj.content || "" }); return; }
+    if (ev === "close") { out.push({ type: "close" }); return; }
+    if (ev && ev !== "ready" && ev !== "update_session" && ev !== "update_chat_status" && obj.p == null && obj.v == null) {
+      out.push({ type: "event", name: ev, content: obj.content || obj.msg || "" });
+      return;
+    }
+    if (obj.v && typeof obj.v === "object" && obj.v.response && obj.p == null) {
+      const r = obj.v.response;
+      if (Array.isArray(r.fragments)) response.fragments = r.fragments;
+      for (const k of Object.keys(r)) if (k !== "fragments") response[k] = r[k];
+      emitFragments(out, response.fragments);
+      if (r.accumulated_token_usage != null) out.push({ type: "usage", accumulated: r.accumulated_token_usage });
+      return;
+    }
+    if (obj.p != null) {
+      lastPath = obj.p;
+      lastOp = obj.o || "SET";
+      if (lastOp === "BATCH" && Array.isArray(obj.v)) {
+        for (const sub of obj.v) {
+          if (!sub || sub.p == null) continue;
+          applyPatch("response/" + String(sub.p).replace(/^response\//, ""), sub.o || "SET", sub.v, out);
+        }
+        return;
+      }
+      applyPatch(obj.p, lastOp, obj.v, out);
+      return;
+    }
+    if (obj.v !== undefined && lastPath) applyPatch(lastPath, lastOp, obj.v, out);
+  };
+
+  return {
+    feed(text: string) {
+      buf += String(text);
+      const out: DSEvent[] = [];
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).replace(/\r$/, "");
+        buf = buf.slice(idx + 1);
+        if (!line.trim()) { evName = ""; continue; }
+        if (line.startsWith("event:")) { evName = line.slice(6).trim(); continue; }
+        if (line.startsWith("data:")) { dispatch(evName, line.slice(5).trim(), out); evName = ""; continue; }
+        dispatch(evName, line.trim(), out);
+      }
+      return out;
+    },
+    flush() {
+      const out: DSEvent[] = [];
+      if (buf.trim()) { dispatch(evName, buf.trim(), out); buf = ""; }
+      return out;
+    },
+  };
+}
+
+/* ---------------- prompt building (full / delta / wrap) ---------------- */
+
+const { buildChatGPTPrompt } = require("./chatgpt-prompt.cjs") as { buildChatGPTPrompt: (messages: unknown[], tools: unknown[]) => string };
+
+function formatFooter(tools: unknown[]): string {
+  const boss = (tools || []).some((t: any) => t?.function?.name === "assign_task");
+  return [
+    "",
+    "Reply with exactly ONE JSON object: {\"status\":\"complete\",\"answer\":\"…\"} or {\"status\":\"needs_results\",\"message\":\"optional brief update\",\"actions\":[{\"action\":\"name\",\"arguments\":{…}}]}. No Markdown, no DSML or tool-call tags — that one JSON object only.",
+    boss ? "BOSS: delegate substantial implementation work with assign_task (parallel via wait:false); review with worker_changes (diff/accept/reject) and send corrections with revises. Coordination, quick fixes and reviews only for yourself. Flagged jobs need the user's good-or-remove verdict before you accept or discard them." : "",
+  ].filter(Boolean).join("\n");
+}
+
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((c: any) => (typeof c === "string" ? c : c?.text || "")).join("\n");
+  return String(content ?? "");
+}
+
+function toolNameMap(messages: any[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const m of messages) {
+    if (m?.role === "assistant" && Array.isArray(m.tool_calls)) {
+      for (const tc of m.tool_calls) if (tc?.id) map.set(tc.id, tc.function?.name || tc.name || "tool");
+    }
+  }
+  return map;
+}
+
+function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, string>): string {
+  const parts: string[] = [];
+  for (const m of delta) {
+    if (!m || m.role === "assistant") continue; // the server already has its own replies
+    if (m.role === "user") parts.push("## User\n" + textOf(m.content));
+    else if (m.role === "tool") {
+      const raw = textOf(m.content);
+      const shown = raw.length > 8000 ? raw.slice(0, 8000) + `\n…[trimmed ${raw.length - 8000} characters; request the action again if you need more]…` : raw;
+      parts.push("## Result of " + (names.get(m.tool_call_id) || "tool") + "\n" + shown);
+    }
+  }
+  if (!parts.length) parts.push("## User\nContinue the previous request and reply with the JSON answer.");
+  const toolNames = (tools || []).map((t: any) => t?.function?.name).filter(Boolean);
+  parts.push("## Actions you can call now\n" + (toolNames.length ? toolNames.join(", ") : "none"));
+  parts.push(formatFooter(tools));
+  return parts.join("\n\n");
+}
+
+function buildWrapPrompt(messages: any[], tools: any[], wrappedAtPercent: number | null): string {
+  const sys = messages.find((m: any) => m?.role === "system") || { role: "system", content: "" };
+  const names = toolNameMap(messages);
+  const tail = messages.filter((m: any) => m && m.role !== "system").slice(-20);
+  const recap = tail.map((m: any) => {
+    const text = textOf(m.content).slice(0, 600);
+    return m.role === "user" ? "User: " + text : m.role === "tool" ? "Result of " + (names.get(m.tool_call_id) || "tool") + ": " + text : "You: " + text;
+  }).join("\n");
+  const notice = [
+    "[Kairo: this conversation moved to a fresh DeepSeek chat" + (wrappedAtPercent != null ? ` because the previous one reached ${wrappedAtPercent}% of its context` : "") + ".",
+    "Recall the recent context below and continue seamlessly; do not repeat completed work.]",
+    "",
+    "Recent context (for recall):",
+    recap,
+    formatFooter(tools),
+  ].join("\n");
+  return buildChatGPTPrompt([sys, { role: "user", content: notice }], tools);
+}
+
+/* ---------------- connection (per-chat sessions, login, thinking, wrap) ---------------- */
+
+interface ChatState {
+  sessionId: string | null;
+  parentMessageId: number | null;
+  sentUpTo: number;
+  wrapPending: boolean;
+  thinking: boolean;
+  sentToolNames: string;
+}
+
+const DEFAULT_STATE = (): ChatState => ({ sessionId: null, parentMessageId: null, sentUpTo: 0, wrapPending: false, thinking: true, sentToolNames: "" });
+
+export interface DeepSeekTurnResult {
+  thinking: string;
+  answer: string;
+  usage: number | null;
+  contextPercent: number | null;
+  sessionId: string;
+  responseMessageId: number | null;
+}
+
+export class DeepSeekConnection {
+  private workspace?: { get<T>(key: string, dflt: T): T; update(key: string, value: unknown): Thenable<unknown> | Promise<unknown> };
+  private login?: DeepSeekLogin;
+  private chats = new Map<string, ChatState>();
+  private fetchImpl: typeof fetch = (globalThis as any).fetch;
+  minIntervalMs = 3000;
+  private lastSend = 0;
+  /** Local ports the "Connect DeepSeek" listener scans (the bridge posts the login here). */
+  connectPorts: number[] = [8787, 8788, 8789, 8790, 8791];
+  private server?: import("http").Server;
+  private connectCb: ((s: { type: "listening"; port: number } | { type: "connected"; login: DeepSeekLogin } | { type: "error"; message: string }) => void) | null = null;
+  private loginWaiting = false;
+  lastBridgePing = 0;
+  /** Account identity for multi-account routing (null = the default/boss connection). */
+  accountId: string | null = null;
+  /** Link wizard: when true, the login response tells the bridge to close its window after pairing. */
+  autoCloseNext = false;
+  /** Host hook: every login the bridge posts (any Chrome profile) lands here, with its account id. */
+  onLogin?: (login: DeepSeekLogin, accountId: string) => void;
+  /** Host hook: which account this connection speaks for (used to stamp rescue messages). */
+  resolveAccountId?: () => string | null;
+  fallbackQueue: { id: string; text: string; thinking: boolean; sessionId?: string | null; accountId?: string | null } | null = null;
+  private pendingFallback?: { id: string; resolve: (r: { text: string; status: string; responseMessageId: number | null }) => void };
+  /** Set by the host: called when a captcha rescue needs Chrome open at the chat URL. */
+  onFallbackNeeded?: (sessionId: string | null) => void;
+
+  initialize(workspace: { get<T>(key: string, dflt: T): T; update(key: string, value: unknown): Thenable<unknown> | Promise<unknown> }) {
+    this.workspace = workspace;
+    try {
+      this.login = workspace.get<DeepSeekLogin | undefined>(LOGIN_KEY, undefined);
+      const saved = workspace.get<Record<string, ChatState>>(STATE_KEY, {});
+      for (const [k, v] of Object.entries(saved || {})) this.chats.set(k, { ...DEFAULT_STATE(), ...v });
+    } catch { /* first run */ }
+  }
+
+  /** Test hook: inject fetch and skip persistence. */
+  setFetch(fn: typeof fetch) { this.fetchImpl = fn; }
+
+  /** Diagnostics sink for every request, stream and error (never blocks; never logs the token). */
+  logger?: DeepSeekLogger;
+  private log(entry: Record<string, unknown>) {
+    try { this.logger?.write(entry); } catch { /* */ }
+  }
+
+  setLogin(login: DeepSeekLogin | null) {
+    this.login = login ? { ...login, token: normalizeDeepSeekToken(login.token) } : undefined;
+    try { this.workspace?.update(LOGIN_KEY, this.login); } catch { /* */ }
+  }
+  hasLogin(): boolean { return !!this.login?.token; }
+
+  /** The login this connection currently sends with (pool/UI use). */
+  currentLogin(): DeepSeekLogin | undefined { return this.login; }
+
+  /** Release the local bridge server (cleanup). */
+  dispose(): void { this.closeServer(); }
+
+  /* ---------------- localhost bridge server (login handoff + Chrome rescue) ---------------- */
+
+  isConnecting(): boolean { return this.loginWaiting; }
+
+  /** Make sure the localhost bridge listener is up (link wizard / account pairing). */
+  ensureListening(): void { this.ensureServer(); }
+
+  startConnect(onStatus: (s: { type: "listening"; port: number } | { type: "connected"; login: DeepSeekLogin } | { type: "error"; message: string }) => void): void {
+    this.stopConnect();
+    this.connectCb = onStatus;
+    this.loginWaiting = true;
+    this.ensureServer();
+  }
+
+  stopConnect(): void {
+    this.loginWaiting = false;
+    this.connectCb = null;
+    // Multi-account hosts (onLogin wired) keep the server so other Chrome profiles can
+    // keep pairing; plain/test connections close as before.
+    if (!this.pendingFallback && !this.onLogin) this.closeServer();
+  }
+
+  private closeServer(): void {
+    try { this.server?.close(); } catch { /* */ }
+    this.server = undefined;
+  }
+
+  private ensureServer(): void {
+    if (this.server) return;
+    const http = require("http") as typeof import("http");
+    const attempt = (idx: number): void => {
+      if (idx >= this.connectPorts.length) { this.connectCb?.({ type: "error", message: "all local ports are busy" }); return; }
+      const port = this.connectPorts[idx];
+      const server = http.createServer((req, res) => this.handleBridgeRequest(req, res));
+      server.on("error", () => attempt(idx + 1));
+      this.server = server;
+      server.listen(port, "127.0.0.1", () => {
+        if (this.loginWaiting) this.connectCb?.({ type: "listening", port });
+      });
+    };
+    attempt(0);
+  }
+
+  private handleBridgeRequest(req: import("http").IncomingMessage, res: import("http").ServerResponse): void {
+    const cors: Record<string, string> = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "content-type",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "content-type": "application/json",
+    };
+    const origin = String(req.headers.origin || "");
+    const fromExtension = origin === "" || origin.startsWith("chrome-extension://") || origin.startsWith("moz-extension://");
+    const url = String(req.url || "").split("?")[0];
+    if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
+    if (!fromExtension) { res.writeHead(403, cors); res.end(JSON.stringify({ ok: false })); return; }
+    this.lastBridgePing = Date.now();
+    if (req.method === "GET" && url === "/kairo-deepseek-queue") {
+      // Multi-account routing: a bridge only receives queue items meant for its account
+      // (unrouted items match anyone, so single-profile setups keep working).
+      const query = String(req.url || "").split("?")[1] || "";
+      const wantAccount = new URLSearchParams(query).get("account") || "";
+      const item = this.fallbackQueue && (!wantAccount || !this.fallbackQueue.accountId || this.fallbackQueue.accountId === wantAccount)
+        ? this.fallbackQueue : null;
+      res.writeHead(200, cors);
+      res.end(JSON.stringify({ ok: true, pending: item }));
+      return;
+    }
+    if (req.method === "POST" && url === "/kairo-deepseek-reply") {
+      this.readJson(req, (body) => {
+        const pend = this.pendingFallback;
+        if (pend && (!body.id || body.id === pend.id)) {
+          this.pendingFallback = undefined;
+          this.fallbackQueue = null;
+          pend.resolve({
+            text: String(body.text || ""),
+            status: String(body.status || "ok"),
+            responseMessageId: typeof body.responseMessageId === "number" ? body.responseMessageId : null,
+          });
+        }
+        res.writeHead(200, cors);
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+    if (req.method === "POST" && url === "/kairo-deepseek-login") {
+      if (!String(req.headers["content-type"] || "").includes("application/json")) { res.writeHead(415, cors); res.end(); return; }
+      this.readJson(req, (parsed) => {
+        try {
+          const token = typeof parsed.token === "string" ? parsed.token
+            : typeof parsed.userToken === "string" ? parsed.userToken
+            : typeof parsed.store?.userToken === "string" ? parsed.store.userToken : "";
+          if (!token) { res.writeHead(400, cors); res.end(JSON.stringify({ ok: false })); return; }
+          const login: DeepSeekLogin = {
+            token,
+            deviceId: String(parsed.deviceId ?? ""),
+            hifLeim: String(parsed.hifLeim ?? ""),
+            shumeiDeviceId: String(parsed.shumeiDeviceId ?? ""),
+            timezoneOffset: typeof parsed.timezoneOffset === "number" ? parsed.timezoneOffset : undefined,
+          };
+          const accountId = deepSeekAccountId(login);
+          // Only refresh the default login when it IS this account — other profiles'
+          // heartbeats must never flip the active account (multi-account rule).
+          if (!this.accountId && !this.login) this.accountId = accountId;
+          if (!this.login || this.accountId === accountId || deepSeekAccountId(this.login) === accountId) this.setLogin(login);
+          this.onLogin?.(login, accountId);
+          res.writeHead(200, cors);
+          res.end(JSON.stringify({ ok: true, accountId, closeWindow: this.autoCloseNext }));
+          if (this.loginWaiting) {
+            this.loginWaiting = false;
+            const cb = this.connectCb;
+            this.connectCb = null;
+            // Server stays up: other Chrome profiles keep pairing their accounts via heartbeats.
+            cb?.({ type: "connected", login });
+          }
+        } catch {
+          res.writeHead(400, cors);
+          res.end(JSON.stringify({ ok: false }));
+        }
+      });
+      return;
+    }
+    res.writeHead(404, cors);
+    res.end();
+  }
+
+  private readJson(req: import("http").IncomingMessage, done: (body: any) => void): void {
+    let body = "";
+    req.on("data", (c: Buffer) => {
+      body += c;
+      if (body.length > 262144) { try { req.destroy(); } catch { /* */ } }
+    });
+    req.on("end", () => {
+      let parsed: any = {};
+      try { parsed = JSON.parse(body); } catch { /* */ }
+      done(parsed);
+    });
+  }
+
+  /**
+   * Chrome rescue: queue the message for the DeepSeek bridge (which types it into the real
+   * page where a captcha can be solved), and wait for the reply the bridge posts back.
+   */
+  async sendViaBrowser(text: string, thinking: boolean, sessionId?: string | null, timeoutMs = 240000, signal?: AbortSignal): Promise<{ text: string; status: string; responseMessageId: number | null }> {
+    this.ensureServer();
+    const id = `fb-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const stamp = this.accountId || (this.resolveAccountId ? this.resolveAccountId() : null);
+    this.fallbackQueue = { id, text, thinking, sessionId: sessionId || null, accountId: stamp };
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let watchdog: any = null;
+      let failFast: any = null;
+      const clearTimers = () => {
+        try { if (watchdog) clearInterval(watchdog); } catch { /* */ }
+        try { if (failFast) clearTimeout(failFast); } catch { /* */ }
+        watchdog = null; failFast = null;
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        this.pendingFallback = undefined;
+        this.fallbackQueue = null;
+        const e: any = new Error("The request was stopped.");
+        e.name = "AbortError";
+        reject(e);
+      };
+      if (signal) {
+        if (signal.aborted) { onAbort(); return; }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      const finish = (r: { text: string; status: string; responseMessageId: number | null }) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        if (signal) signal.removeEventListener("abort", onAbort);
+        this.pendingFallback = undefined;
+        this.fallbackQueue = null;
+        resolve(r);
+      };
+      this.pendingFallback = { id, resolve: finish };
+      const started = Date.now();
+      watchdog = setInterval(() => {
+        if (settled) { clearTimers(); return; }
+        if (Date.now() - started > timeoutMs) {
+          clearTimers();
+          finish({ text: "", status: Date.now() - this.lastBridgePing > 30000 ? "bridge-unreachable" : "timeout", responseMessageId: null });
+        }
+      }, 2000);
+      // No bridge contact for 30s and none arrives shortly after queueing: fail fast.
+      failFast = setTimeout(() => {
+        if (!settled && Date.now() - this.lastBridgePing > 30000) {
+          clearTimers();
+          finish({ text: "", status: "bridge-unreachable", responseMessageId: null });
+        }
+      }, 12000);
+    });
+  }
+
+  setThinking(chatId: string, enabled: boolean) {
+    this.stateFor(chatId).thinking = !!enabled;
+    this.persist();
+  }
+  thinkingFor(chatId: string): boolean { return this.stateFor(chatId).thinking; }
+
+  stateFor(chatId: string): ChatState {
+    let st = this.chats.get(chatId);
+    if (!st) { st = DEFAULT_STATE(); this.chats.set(chatId, st); }
+    return st;
+  }
+
+  private persist() {
+    try {
+      const obj: Record<string, ChatState> = {};
+      for (const [k, v] of this.chats) obj[k] = v;
+      this.workspace?.update(STATE_KEY, obj);
+    } catch { /* */ }
+  }
+
+  private headers(extra: Record<string, string>): Record<string, string> {
+    const l = this.login!;
+    return Object.assign({
+      "authorization": `Bearer ${l.token}`,
+      "x-device-id": l.deviceId || "",
+      "x-device-model": "",
+      "x-client-bundle-id": "com.deepseek.chat",
+      "x-client-platform": "web",
+      "x-client-version": "2.10.2",
+      "x-client-locale": "en_US",
+      "x-client-timezone-offset": String(l.timezoneOffset == null ? defaultTimezoneOffset() : l.timezoneOffset),
+      "x-hif-leim": l.hifLeim || "",
+      "accept": "*/*",
+      "origin": "https://chat.deepseek.com",
+      "referer": "https://chat.deepseek.com/",
+    }, extra);
+  }
+
+  private async post(path: string, body: unknown, signal?: AbortSignal): Promise<any> {
+    const res = await this.fetchImpl("https://chat.deepseek.com" + path, {
+      method: "POST", headers: this.headers({ "content-type": "application/json" }), body: JSON.stringify(body || {}), signal,
+    });
+    const text = await res.text().catch(() => "");
+    if (res.status === 401) throw new DeepSeekError("DeepSeek token expired or invalid. Run “Kairo: Set DeepSeek login” with a fresh token (bridge popup → Copy token).", 401);
+    if (/40303|CHALLENGE_REQUIRED/.test(text)) throw new DeepSeekError("DeepSeek asked for a captcha. Open chat.deepseek.com in Chrome, solve it, then try again.", 40303);
+    let data: any = null;
+    try { data = JSON.parse(text); } catch { /* */ }
+    if (!res.ok || (data && data.code)) {
+      const msg = String((data && data.msg) || text.slice(0, 200));
+      if (/authorization/i.test(msg) || res.status === 401) {
+        throw new DeepSeekError('DeepSeek login expired for this account (its token was rejected). Repair: tap "Link Chrome profiles" \u2192 "Start linking" \u2014 it re-reads fresh logins in place (takes seconds) \u2014 or paste a fresh token from the bridge popup. Then press Continue; nothing is lost.', "AUTH");
+      }
+      throw new DeepSeekError(`DeepSeek refused ${path}: ${msg}`, res.status);
+    }
+    return data;
+  }
+
+  private async createSession(signal?: AbortSignal): Promise<string> {
+    const data = await this.post("/api/v0/chat_session/create", {}, signal);
+    const s = data?.data?.biz_data?.chat_session;
+    if (!s?.id) throw new DeepSeekError("Could not create a DeepSeek session.", "BAD_SESSION");
+    return s.id;
+  }
+
+  private async powHeader(targetPath: string, signal?: AbortSignal): Promise<string> {
+    const data = await this.post("/api/v0/chat/create_pow_challenge", { target_path: targetPath }, signal);
+    const ch = data?.data?.biz_data?.challenge;
+    if (!ch?.challenge || !ch?.salt) throw new DeepSeekError("Bad POW challenge from DeepSeek.", "BAD_POW");
+    const answer = solvePow({ salt: ch.salt, expireAt: ch.expire_at, challenge: ch.challenge, difficulty: ch.difficulty || 144000 });
+    return buildPowResponse({ algorithm: ch.algorithm, challenge: ch.challenge, salt: ch.salt, answer, signature: ch.signature, targetPath });
+  }
+
+  /**
+   * One model turn. Builds the prompt (full at chat start, compact deltas afterwards, recap on
+   * wrap), sends it, streams THINK/RESPONSE as they arrive, and keeps the per-chat chain.
+   */
+  async turn(opts: {
+    chatId: string;
+    messages?: any[];
+    tools?: any[];
+    /** Prebuilt prompt (corrections); skips prompt building and does not advance sentUpTo. */
+    prompt?: string;
+    thinking?: boolean;
+    signal?: AbortSignal;
+    onThinking?: (delta: string) => void;
+    onDelta?: (delta: string) => void;
+  }): Promise<DeepSeekTurnResult> {
+    if (!this.hasLogin()) {
+      this.log({ ev: "turn.error", chatId: opts.chatId, code: "NO_LOGIN", error: "no login stored" });
+      throw new DeepSeekError("DeepSeek is not set up. Run the command “Kairo: Set DeepSeek login” and paste your login JSON (from the DeepSeek bridge's Copy token button).", "NO_LOGIN");
+    }
+    const st = this.stateFor(opts.chatId);
+    const messages = opts.messages || [];
+
+    // ---- prompt ----
+    let prompt: string;
+    let advance = true;
+    let wrappedAt: number | null = null;
+    if (opts.prompt != null) {
+      prompt = opts.prompt;
+      advance = false;
+    } else if (!st.sessionId || st.wrapPending) {
+      if (st.wrapPending && st.sentUpTo > 0) {
+        wrappedAt = 60;
+        prompt = buildWrapPrompt(messages, opts.tools || [], wrappedAt);
+      } else {
+        prompt = buildChatGPTPrompt(messages, opts.tools || []);
+      }
+    } else if (st.sentUpTo === 0) {
+      // nothing has landed yet (earlier sends were dropped) — send the full contract again
+      prompt = buildChatGPTPrompt(messages, opts.tools || []);
+    } else if (messages.length >= st.sentUpTo) {
+      prompt = buildDeltaPrompt(messages.slice(st.sentUpTo), opts.tools || [], toolNameMap(messages));
+    } else {
+      // history was trimmed server-side unknowns: wrap safely
+      wrappedAt = 60;
+      st.wrapPending = true;
+      prompt = buildWrapPrompt(messages, opts.tools || [], wrappedAt);
+    }
+    const toolNames = (opts.tools || []).map((t: any) => t?.function?.name).filter(Boolean).join(",");
+
+    // ---- session ----
+    if (!st.sessionId || st.wrapPending) {
+      st.sessionId = await this.createSession(opts.signal);
+      st.parentMessageId = null;
+      st.wrapPending = false;
+    }
+    this.log({
+      ev: "turn.start", chatId: opts.chatId, sessionId: st.sessionId, parent: st.parentMessageId,
+      thinking: opts.thinking !== false && st.thinking !== false, promptChars: prompt.length,
+      toolNames: (opts.tools || []).map((t: any) => t?.function?.name).filter(Boolean), prompt,
+    });
+
+    // ---- send (with one POW retry) ----
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const pow = await this.powHeader("/api/v0/chat/completion", opts.signal);
+      const wait = this.lastSend + this.minIntervalMs - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      const res = await this.fetchImpl("https://chat.deepseek.com/api/v0/chat/completion", {
+        method: "POST",
+        headers: this.headers({ "content-type": "application/json", "x-ds-pow-response": pow }),
+        body: JSON.stringify({
+          chat_session_id: st.sessionId,
+          parent_message_id: st.parentMessageId,
+          model_type: "default",
+          prompt,
+          ref_file_ids: [],
+          thinking_enabled: opts.thinking !== false && st.thinking !== false,
+          search_enabled: false,
+          action: null,
+          preempt: false,
+          shumei_device_id: this.login!.shumeiDeviceId || "",
+        }),
+        signal: opts.signal,
+      });
+      this.lastSend = Date.now();
+      if (!res.ok) {
+        const asText = await res.text().catch(() => "");
+        this.log({ ev: "turn.error", chatId: opts.chatId, code: `HTTP_${res.status}`, attempt, body: asText.slice(0, 2000) });
+        if (res.status === 401) throw new DeepSeekError("DeepSeek token expired or invalid. Run “Kairo: Set DeepSeek login” with a fresh token (bridge popup → Copy token).", 401);
+        if (res.status === 403 && /40301|INVALID_POW/.test(asText) && attempt === 0) continue;
+        if (/40303|CHALLENGE_REQUIRED/.test(asText)) throw new DeepSeekError("DeepSeek asked for a captcha. Open chat.deepseek.com in Chrome, solve it, then try again.", 40303);
+        if (/frequent/i.test(asText)) throw new DeepSeekError("DeepSeek: messages too frequent. Wait a few seconds and press Continue.", 429);
+        throw new DeepSeekError(`DeepSeek HTTP ${res.status}: ${asText.slice(0, 200)}`, res.status);
+      }
+
+      const dec = createDecoder();
+      let thinking = "", answer = "", usage: number | null = null, contextPercent: number | null = null;
+      let respId: number | null = null, hint = "";
+      let lastThinkLen = 0, lastAnsLen = 0, eventCount = 0, statusValue = "";
+      const otherFrags: string[] = [];
+      const take = (evs: DSEvent[]) => {
+        for (const e of evs) {
+          eventCount++;
+          if (e.type === "ready") respId = e.responseMessageId as number;
+          if (e.type === "fragment") {
+            const kind = e.kind as string, content = String(e.content || "");
+            if (kind === "THINK") {
+              if (content.length > lastThinkLen && opts.onThinking) opts.onThinking(content.slice(lastThinkLen));
+              lastThinkLen = Math.max(lastThinkLen, content.length);
+              thinking = content;
+            } else if (kind === "RESPONSE") {
+              if (content.length > lastAnsLen && opts.onDelta) opts.onDelta(content.slice(lastAnsLen));
+              lastAnsLen = Math.max(lastAnsLen, content.length);
+              answer = content;
+            } else if (content) otherFrags.push(content);
+          }
+          if (e.type === "usage") usage = e.accumulated as number;
+          if (e.type === "usageBreakdown") contextPercent = (e.contextPercent as number) ?? contextPercent;
+          if (e.type === "status") statusValue = String(e.value ?? "");
+          if (e.type === "event" && /frequent|rate/i.test(String(e.content || ""))) hint = String(e.content);
+        }
+      };
+      const reader = (res as any).body.getReader();
+      const td = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        take(dec.feed(td.decode(value, { stream: true })));
+      }
+      take(dec.flush());
+      if (!answer && otherFrags.length) answer = otherFrags.sort((a, b) => b.length - a.length)[0];
+      this.log({
+        ev: "turn.stream", chatId: opts.chatId, sessionId: st.sessionId, parent: st.parentMessageId, attempt,
+        promptChars: prompt.length, thinkChars: thinking.length, answerChars: answer.length,
+        usage, contextPercent, respId, status: statusValue, hint, events: eventCount,
+        thinkTail: thinking.slice(-300), answerHead: answer.slice(0, 300),
+      });
+      if (!answer && !thinking) {
+        // DeepSeek silently DROPS sends while a captcha challenge is pending (empty stream).
+        // Rescue: send the same message through the real Chrome page (the bridge drives it),
+        // where the user can solve the captcha; the reply comes back through the bridge.
+        this.log({ ev: "turn.drop", chatId: opts.chatId, code: "EMPTY", hint, events: eventCount, promptChars: prompt.length });
+        const useFallback = !!this.onFallbackNeeded && opts.prompt == null;
+        if (useFallback) {
+          try { this.onFallbackNeeded!(st.sessionId || null); } catch { /* */ }
+          const r = await this.sendViaBrowser(prompt, opts.thinking !== false && st.thinking !== false, st.sessionId || null, 240000, opts.signal);
+          if (r.status === "ok" && r.text) {
+            this.log({ ev: "turn.fallbackReply", via: "chrome", responseMessageId: r.responseMessageId, text: r.text });
+            answer = r.text;
+            if (r.responseMessageId != null) respId = r.responseMessageId;
+          } else {
+            this.log({ ev: "turn.error", code: "CAPTCHA", fallbackStatus: r.status });
+            throw new DeepSeekError(`DeepSeek dropped this send (usually a captcha challenge) and the Chrome rescue got no reply (${r.status}). Solve the captcha in the opened Chrome tab, then press Continue — nothing is lost, Kairo kept the conversation.`, "CAPTCHA");
+          }
+        } else {
+          this.log({ ev: "turn.error", code: "CAPTCHA", hint, events: eventCount });
+          throw new DeepSeekError(hint
+            ? `${hint} (wait a few seconds, then press Continue)`
+            : "DeepSeek dropped this send with no reply — usually a captcha challenge on your account. Open chat.deepseek.com in Chrome, solve the captcha if asked, then press Continue. Nothing is lost — Kairo kept the conversation and will resend. Details: “Kairo: Open DeepSeek log”.", "CAPTCHA");
+        }
+      }
+
+      // Only advance the chain when the reply actually landed — a dropped send must stay
+      // in the delta so Continue resends it (never silently lose messages again).
+      if (respId != null) st.parentMessageId = respId;
+      if (advance && (answer || thinking)) {
+        st.sentUpTo = messages.length;
+        st.sentToolNames = toolNames;
+      }
+      if (contextPercent != null && contextPercent >= 60) st.wrapPending = true;
+      this.persist();
+      this.log({ ev: "turn.end", chatId: opts.chatId, sessionId: st.sessionId, responseMessageId: respId, wrapPending: st.wrapPending, thinking, answer, usage, contextPercent });
+      return { thinking, answer, usage, contextPercent, sessionId: st.sessionId, responseMessageId: respId };
+    }
+    throw new DeepSeekError("DeepSeek POW retry exhausted.", "POW");
+  }
+
+  /** Start a fresh DeepSeek chat for this Kairo chat (the old conversation stays on the server). */
+  async fresh(chatId: string, signal?: AbortSignal): Promise<string> {
+    const st = this.stateFor(chatId);
+    st.sessionId = await this.createSession(signal);
+    st.parentMessageId = null;
+    st.sentUpTo = 0;
+    st.wrapPending = false;
+    this.persist();
+    return st.sessionId;
+  }
+}
+
+export const deepseekConnection = new DeepSeekConnection();

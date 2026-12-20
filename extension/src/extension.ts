@@ -1,31 +1,98 @@
 import * as vscode from "vscode";
+import * as fs from "fs";
+import * as path from "path";
 import { KairoViewProvider } from "./host/KairoViewProvider";
 import { watchEditorBuffers } from "./tools/editorBuffers";
 import { chatGPTConnection } from "./gateway/chatgpt";
+import { deepseekConnection, createFileLogger, deepSeekAccountId } from "./gateway/deepseek";
+import { deepseekAccounts } from "./gateway/deepseek-accounts";
+import { purgeStaleSandboxes } from "./tools/worker-sandbox";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
 
 let provider: KairoViewProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
   const metaDiagnostics = new MetaDiagnosticLog(context.globalStorageUri.fsPath);
+  chatGPTConnection.initialize(context.globalState, context.workspaceState, context.secrets);
+  deepseekConnection.initialize(context.workspaceState);
+
+  // DeepSeek diagnostics log: the headless window into what was sent and received.
+  // Passive, clearable, never blocks a send; the token is never written to it.
+  const dsLogPath = path.join(context.globalStorageUri.fsPath, "deepseek-diag", "deepseek-log.jsonl");
+  deepseekConnection.logger = createFileLogger(dsLogPath);
+
+  // Multi-account pool (Batch 1): every bridge heartbeat from any Chrome profile
+  // registers its account here. The first account is the boss; the rest are workers.
+  deepseekAccounts.initialize(context.workspaceState, deepseekConnection.logger);
+  deepseekConnection.onLogin = (login, id) => {
+    try {
+      deepseekAccounts.upsert(login);
+      if (!deepseekConnection.accountId) deepseekConnection.accountId = id;
+    } catch { /* */ }
+  };
+
+  // Worker sandboxes from sessions past: decided ones are removed on accept/reject;
+  // anything left undecided for over a week is stale and cleaned up here.
+  try {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (root) purgeStaleSandboxes(root);
+  } catch { /* */ }
+  context.subscriptions.push(vscode.commands.registerCommand("kairo.openDeepseekLog", async () => {
+    try {
+      fs.mkdirSync(path.dirname(dsLogPath), { recursive: true });
+      if (!fs.existsSync(dsLogPath)) fs.writeFileSync(dsLogPath, "");
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(dsLogPath)));
+    } catch { void vscode.window.showErrorMessage("Could not open the DeepSeek log."); }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("kairo.clearDeepseekLog", () => {
+    try { fs.writeFileSync(dsLogPath, ""); void vscode.window.showInformationMessage("DeepSeek log cleared."); }
+    catch { void vscode.window.showErrorMessage("Could not clear the DeepSeek log."); }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("kairo.setDeepseekLogin", async () => {
+    const raw = await vscode.window.showInputBox({ title: "DeepSeek login", prompt: "Paste the DeepSeek login JSON (DeepSeek bridge popup \u2192 Copy token)", ignoreFocusOut: true });
+    if (!raw) return;
+    try {
+      const t = raw.trim();
+      let parsed: any = {};
+      if (t.startsWith("{")) {
+        parsed = JSON.parse(t);
+      } else {
+        parsed = { token: t };
+      }
+      const token = typeof parsed.token === "string" ? parsed.token : typeof parsed.userToken === "string" ? parsed.userToken : typeof parsed.store?.userToken === "string" ? parsed.store.userToken : "";
+      if (!token) throw new Error("missing token");
+      const login = { token, deviceId: String(parsed.deviceId ?? parsed.xDeviceId ?? ""), hifLeim: String(parsed.hifLeim ?? parsed.xHifLeim ?? ""), shumeiDeviceId: String(parsed.shumeiDeviceId ?? ""), timezoneOffset: typeof parsed.timezoneOffset === "number" ? parsed.timezoneOffset : undefined };
+      deepseekConnection.setLogin(login);
+      try { deepseekAccounts.upsert(login); deepseekConnection.accountId = deepSeekAccountId(login); } catch { /* */ }
+      void vscode.window.showInformationMessage("DeepSeek login saved. Kairo will send DeepSeek requests directly.");
+    } catch {
+      void vscode.window.showErrorMessage("Could not read that login JSON. Use the DeepSeek bridge popup's Copy token button and paste the whole JSON.");
+    }
+  }));
+
   provider = new KairoViewProvider(context.extensionUri, context.globalState, context.workspaceState, context.storageUri, context.secrets, metaDiagnostics);
   context.subscriptions.push(
     watchEditorBuffers(),
     vscode.window.registerWebviewViewProvider(KairoViewProvider.viewType, provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand("kairo.connectChatGPT", async () => {
-      const choice = await vscode.window.showWarningMessage("ChatGPT will receive your Kairo requests, instructions, selected context and tool results. Use a new empty chat. Existing tool approvals still apply. Continue?", { modal: true }, "Continue");
-      if (choice !== "Continue") return;
-      const id = await vscode.window.showInputBox({ title: "Kairo: Connect ChatGPT", prompt: "Paste the Chrome bridge extension ID shown in its popup.", ignoreFocusOut: true, validateInput: v => /^[a-p]{32}$/.test(v.trim()) ? undefined : "Enter the 32-letter Chrome extension ID." });
-      if (!id) return;
-      try {
-        const port = await chatGPTConnection.start(id.trim());
-        const action = await vscode.window.showInformationMessage(`Kairo ChatGPT bridge is listening locally on port ${port}. Enter this port in the Chrome bridge popup, then paste its pairing token.`, "Copy pairing token");
-        if (action) { const p=chatGPTConnection.pairing(); if (p) await vscode.env.clipboard.writeText(p.token); }
-      } catch (e: any) { void vscode.window.showErrorMessage(`Could not start the ChatGPT bridge: ${String(e?.message || "unknown error")}`); }
+      const choice=await vscode.window.showWarningMessage("Connect your real Chrome profile to Kairo? Your requests, instructions, selected context and tool results are sent to ChatGPT. Existing tool approvals still apply.",{modal:true},"Choose profile");
+      if(choice!=="Choose profile")return;
+      try{
+        const profiles=await chatGPTConnection.profiles();
+        if(!profiles.length){void vscode.window.showWarningMessage("No regular Chrome profiles were found. Open Chrome normally first.");return;}
+        const selected=await vscode.window.showQuickPick(profiles.map(p=>({label:p.name,description:p.id,id:p.id})),{title:"Select your signed-in Chrome profile",ignoreFocusOut:true});if(!selected)return;
+        const saved=chatGPTConnection.profileConfigured(selected.id);let id:string|undefined=saved?.extensionId;
+        if(saved){const reuse=await vscode.window.showQuickPick([{label:"Use saved profile pairing",value:"saved"},{label:"Set a different bridge extension ID",value:"new"}],{title:`Chrome profile: ${selected.label}`,ignoreFocusOut:true});if(!reuse)return;if(reuse.value==="new")id=undefined;}
+        if(!id)id=await vscode.window.showInputBox({title:"One-time Chrome bridge setup",prompt:"Install bridge 0.2.0 in this Chrome profile and paste its Extension ID from the popup.",ignoreFocusOut:true,validateInput:v=>/^[a-p]{32}$/.test(v.trim())?undefined:"Enter the 32-letter Chrome extension ID."});if(!id)return;
+        const pair=await chatGPTConnection.setupProfile(selected.id,id.trim());
+        if(pair.reused){void vscode.window.showInformationMessage("Chrome profile selected. Existing Kairo chats keep their own linked profiles; new chats use this selection.");}
+        else {const action=await vscode.window.showInformationMessage(`Chrome profile selected. In its Kairo bridge popup enter port ${pair.port}, then paste the pairing token. Pair each profile once.`,"Copy pairing token");
+        if(action)await vscode.env.clipboard.writeText(pair.token);}
+      }catch(e:any){void vscode.window.showErrorMessage(`Could not set up Chrome: ${String(e?.message||"unknown error")}`);}
     }),
     vscode.commands.registerCommand("kairo.copyChatGPTToken", async () => {
       const p=chatGPTConnection.pairing();
-      if (!p) { void vscode.window.showWarningMessage("ChatGPT bridge is not running. Use Kairo: Connect ChatGPT Chrome tab first."); return; }
+      if (!p) { void vscode.window.showWarningMessage("ChatGPT bridge is not running. Use Kairo: Connect ChatGPT Chrome profile first."); return; }
       await vscode.env.clipboard.writeText(p.token);
       void vscode.window.showInformationMessage(`Pairing token copied. The local bridge port is ${p.port}. Keep the token private.`);
     }),

@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Kairo DeepSeek Bridge",
+  "version": "0.5.2",
+  "description": "Streams DeepSeek chat replies (thinking included) live and hands the login to Kairo for the Connect DeepSeek button.",
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "*://*.deepseek.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Kairo DeepSeek Bridge"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.deepseek.com/*"
+      ],
+      "js": [
+        "ds-stream.js",
+        "hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.deepseek.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

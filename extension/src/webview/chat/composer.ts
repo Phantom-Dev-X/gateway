@@ -13,7 +13,16 @@ export function initComposer(onSend: (text: string) => void) {
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
   });
-  $("#sendButton").addEventListener("click", () => ($("#sendButton").classList.contains("stop") ? send({ type: "stop" }) : submit()));
+  $("#sendButton").addEventListener("click", () => submit());
+  $("#stopButton")?.addEventListener("click", () => stopNow());
+  function stopNow() {
+    // The stop takes effect at once: the button reacts immediately and the run is killed now.
+    const btn = $<HTMLButtonElement>("#stopButton");
+    if (btn) { btn.disabled = true; btn.title = "Stopping…"; }
+    toast("Stopping…");
+    send({ type: "stop" });
+    setTimeout(() => { const b = $<HTMLButtonElement>("#stopButton"); if (b) { b.disabled = false; } syncSendButton(); }, 2500);
+  }
   $("#attachBtn").addEventListener("click", () => send({ type: "attachImage" }));
   $("#contextBtn").addEventListener("click", () => send({ type: "attachActiveFile" }));
   initVoice(input, grow);

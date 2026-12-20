@@ -1,6 +1,7 @@
 import * as path from "path";
 import * as fs from "fs";
 import * as vscode from "vscode";
+import { currentRunContext } from "../tools/runContext";
 
 /** Resolve a tool-supplied path strictly inside the first workspace folder. */
 export function resolveWorkspacePath(inputPath: string): string {
@@ -8,7 +9,8 @@ export function resolveWorkspacePath(inputPath: string): string {
   if (!folders || folders.length === 0) {
     throw new Error("No workspace folder open.");
   }
-  const root = folders[0].uri.fsPath;
+  // Worker runs (Batch 5) resolve against their sandbox copy — real files stay untouched.
+  const root = currentRunContext()?.sandboxRoot || folders[0].uri.fsPath;
   if (!inputPath || typeof inputPath !== "string") {
     throw new Error("path is required");
   }
@@ -44,6 +46,8 @@ export function resolveWorkspacePath(inputPath: string): string {
 }
 
 export function getWorkspaceRoot(): string {
+  const sandbox = currentRunContext()?.sandboxRoot;
+  if (sandbox) return sandbox;
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) {
     throw new Error("No workspace folder open.");

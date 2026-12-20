@@ -5,7 +5,7 @@ import { modelOutput } from "./outputStore";
 
 /** The most output kept for read_output (characters; older output is dropped from the start). */
 const MAX_KEPT_CHARS = 4_000_000;
-const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_TIMEOUT_MS = 600_000;
 
 /**
  * Patterns for commands that can destroy work or compromise the machine. When "Always confirm
@@ -43,7 +43,7 @@ export function assessCommandRisk(command: string): string | null {
   return null;
 }
 
-export interface ShellResult { ok: boolean; output: string; exitCode: number | null }
+export interface ShellResult { ok: boolean; output: string; exitCode: number | null; userStopped?: boolean; timedOut?: boolean }
 
 /**
  * Windows runs commands in Git Bash (bash.exe from Git for Windows), the way Claude Code's Bash tool
@@ -150,9 +150,32 @@ export function shellDescription(workspaceRoot: string): string {
  * output as its last lines plus a header (size, lines that mention errors, the id of the saved full
  * output for read_output).
  */
+/** Running commands by id (the tool call id), so one command can be stopped on its own. */
+const shellRuns = new Map<string, Set<(user: boolean) => void>>();
+
+/** Stop one running command by its id (the tool call id). True when something was stopped. */
+export function stopShellRun(id: string): boolean {
+  const killers = shellRuns.get(id);
+  if (!killers || !killers.size) return false;
+  for (const kill of [...killers]) kill(true);
+  return true;
+}
+
+/** Stop every running command (the global Stop button). */
+export function stopAllShellRuns(): void {
+  for (const id of [...shellRuns.keys()]) stopShellRun(id);
+}
+
+/**
+ * Run a command in the workspace and stream its output as it arrives.
+ * Resolves (never rejects) with the exit code and what the model sees: short output in full, long
+ * output as its last lines plus a header (size, lines that mention errors, the id of the saved full
+ * output for read_output). Stopping kills the whole process tree, output stops arriving at once,
+ * and the result resolves promptly even when orphaned processes would hold the output pipes open.
+ */
 export function runShell(
   command: string,
-  opts: { cwd: string; signal?: AbortSignal; timeoutMs?: number; onOutput?: (chunk: string) => void }
+  opts: { cwd: string; signal?: AbortSignal; timeoutMs?: number; onOutput?: (chunk: string) => void; id?: string }
 ): Promise<ShellResult> {
   return new Promise((resolve) => {
     if (!command.trim()) return resolve({ ok: false, output: "command required", exitCode: null });
@@ -164,31 +187,74 @@ export function runShell(
       // CHERE_INVOKING keeps Git Bash in the workspace folder instead of switching to the home folder.
       env: gitBashEnv({ ...process.env, FORCE_COLOR: "0", CI: process.env.CI ?? "1" }, shell.kind, command),
       windowsHide: true,
+      // Its own process group on POSIX so a stop kills the whole tree, not only the shell wrapper
+      // (bash does not forward signals; children used to keep running and streaming output).
+      detached: !isWin,
     });
     let all = ""; let dropped = 0;
     let timedOut = false;
+    let userStopped = false;
+    let stopped = false;
     let finished = false;
-    const push = (buf: Buffer | string) => {
-      const text = String(buf).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    const emit = (text: string) => {
       if (!text) return;
       all += text;
       if (all.length > MAX_KEPT_CHARS * 1.25) { const cut = all.length - MAX_KEPT_CHARS; dropped += cut; all = all.slice(cut); }
       opts.onOutput?.(text);
     };
+    const push = (buf: Buffer | string) => {
+      if (finished || stopped) return; // nothing may arrive after a stop
+      emit(String(buf).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""));
+    };
     child.stdout?.on("data", push);
     child.stderr?.on("data", push);
-    const kill = () => { try { child.kill(isWin ? undefined : "SIGTERM"); } catch { /* already gone */ } };
-    const timer = setTimeout(() => { timedOut = true; push(`\n[Stopped: timed out after ${Math.round((opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000)}s]\n`); kill(); }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    const onAbort = () => { push("\n[Stopped by user]\n"); kill(); };
+    const killTree = (hard: boolean) => {
+      try {
+        if (isWin) {
+          try { spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }); } catch { try { child.kill(); } catch { /* already gone */ } }
+        } else {
+          try { process.kill(-child.pid, hard ? "SIGKILL" : "SIGTERM"); } catch { try { child.kill(hard ? "SIGKILL" : "SIGTERM"); } catch { /* already gone */ } }
+        }
+      } catch { /* already gone */ }
+    };
+    let escalateTimer: NodeJS.Timeout | undefined;
+    let forceTimer: NodeJS.Timeout | undefined;
+    const stop = (byUser: boolean) => {
+      if (finished || stopped) return;
+      if (byUser) userStopped = true; else timedOut = true;
+      emit(byUser ? "\n[Stopped by user]\n" : `\n[Stopped: timed out after ${Math.round((opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000)}s]\n`);
+      stopped = true;
+      killTree(false);
+      // Orphaned grandchildren can keep the output pipes open after the kill: escalate to a
+      // hard kill and resolve regardless, so Stop never leaves the run hanging.
+      escalateTimer = setTimeout(() => {
+        killTree(true);
+        forceTimer = setTimeout(() => done(null), 500);
+      }, 1500);
+    };
+    const killer = (user: boolean) => stop(user);
+    if (opts.id) {
+      let set = shellRuns.get(opts.id);
+      if (!set) shellRuns.set(opts.id, set = new Set());
+      set.add(killer);
+    }
+    const timer = setTimeout(() => stop(false), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const onAbort = () => stop(true);
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const done = (code: number | null, err?: Error) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      if (escalateTimer) clearTimeout(escalateTimer);
+      if (forceTimer) clearTimeout(forceTimer);
       opts.signal?.removeEventListener("abort", onAbort);
-      if (err) push(`\n${err.message}\n`);
+      if (opts.id) {
+        const set = shellRuns.get(opts.id);
+        if (set) { set.delete(killer); if (!set.size) shellRuns.delete(opts.id); }
+      }
+      if (err) emit(`\n${err.message}\n`);
       const full = dropped ? `[The first ${dropped} characters of this output were not kept.]\n${all}` : all;
-      resolve({ ok: !err && !timedOut && code === 0, output: modelOutput(full, code), exitCode: code });
+      resolve({ ok: !err && !timedOut && !userStopped && code === 0, output: modelOutput(full, code), exitCode: code, ...(userStopped ? { userStopped: true } : {}), ...(timedOut ? { timedOut: true } : {}) });
     };
     child.on("error", (err) => done(null, err));
     child.on("close", (code) => done(code));

@@ -1,0 +1,56 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { width: 620px; margin: 0; font: 12px/1.5 system-ui, sans-serif; background: #17181c; color: #e8e8ec; }
+  header { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #2c2d33; }
+  header b { font-size: 13px; }
+  .pill { font-size: 11px; color: #9aa0ab; border: 1px solid #3a3b42; border-radius: 999px; padding: 1px 8px; }
+  .pill.on { color: #7fd28a; border-color: #2f5136; }
+  section { padding: 10px 12px; border-bottom: 1px solid #232429; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 56px; resize: vertical; background: #101115; color: #e8e8ec; border: 1px solid #2c2d33; border-radius: 8px; padding: 8px; font: inherit; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  button { cursor: pointer; border: 1px solid #3a3b42; background: #232429; color: #e8e8ec; border-radius: 8px; padding: 6px 14px; font-size: 12px; }
+  button.primary { background: #3b6fe0; border-color: #3b6fe0; }
+  button:hover { filter: brightness(1.1); }
+  label { display: flex; gap: 6px; align-items: center; color: #c9ccd4; }
+  .lbl { color: #9aa0ab; margin: 8px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #101115; border: 1px solid #2c2d33; border-radius: 8px; padding: 8px; max-height: 180px; overflow-y: auto; margin: 0; font-size: 11.5px; }
+  pre.think { color: #b7b7c6; }
+  #usage { color: #7fb3ff; }
+  #status { color: #9aa0ab; }
+  .empty { color: #6b7078; font-style: italic; padding: 4px 0; }
+</style>
+</head>
+<body>
+<header>
+  <b>Kairo · DeepSeek Bridge</b>
+  <span class="pill" id="link">connecting…</span>
+  <span class="pill" id="thinkPill">DeepThink: ?</span>
+  <span style="flex:1"></span>
+  <button id="refresh">Page state</button>
+  <button id="copyToken">Copy token</button>
+</header>
+<section>
+  <div class="lbl">Send to the open DeepSeek chat (typed into the real page)</div>
+  <textarea id="msg" placeholder="Type a test message…"></textarea>
+  <div class="row">
+    <button class="primary" id="send">Send</button>
+    <label><input type="checkbox" id="thinking" checked> DeepThink for this request</label>
+    <span style="flex:1"></span>
+    <button id="clear">Clear view</button>
+  </div>
+  <div id="status"></div>
+</section>
+<section>
+  <div class="lbl">Thinking (live)</div>
+  <pre class="think" id="think">(empty)</pre>
+  <div class="lbl">Answer (live)</div>
+  <pre id="answer">(empty)</pre>
+  <div class="lbl">Usage</div>
+  <div id="usage">(nothing yet)</div>
+</section>
+<script src="popup.js"></script>
+</body>
+</html>

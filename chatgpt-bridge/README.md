@@ -1,30 +1,45 @@
-# Kairo ChatGPT Chrome Bridge — experimental
+# Kairo ChatGPT Chrome Bridge 0.2.5 — experimental
 
-This connects the ChatGPT model in Kairo to a **normal, already-signed-in Chrome profile**. It uses a local authenticated bridge, not headless Chrome, an API key, or a copied profile. Keep the Chrome tab open. You may minimize Chrome, but background tabs can be paused. Your requests, Kairo instructions, selected files and tool results are sent to ChatGPT and are subject to its service terms and limits. Avoid sending secrets.
+Use the accompanying **Kairo 0.16.66 VSIX** and bridge together. This is an unofficial integration, not an OpenAI API. It uses a real, already-signed-in Windows Chrome profile; it does not copy profile files or bypass sign-in. Requests, instructions, selected context and tool results are sent to ChatGPT. Avoid sending secrets. Kairo's regular permission and approval checks remain in effect.
 
-## Install and pair (Windows)
+**What 0.2.5 fixes:** Leftover text in the ChatGPT composer is cleared when the bridge loads a conversation, so a stale draft is never sent and never blocks the connection check or the next send. The Kairo extension 0.16.73 also teaches ChatGPT to plan its stack briefly, create files one at a time in small validated chunks instead of one giant message, and it trims oversized old history instead of failing the send.
 
-1. In VS Code install the supplied **Kairo 0.16.64 VSIX**: Extensions → the `...` menu → **Install from VSIX** → select it, then reload VS Code if asked. Your existing Kairo settings and free/Meta models remain.
-2. Extract the separate Chrome-bridge ZIP to a folder you won't move. In the **Chrome profile already signed into ChatGPT**, open `chrome://extensions`, turn on Developer mode, click **Load unpacked**, and select the extracted `kairo-chatgpt-bridge` folder (containing `manifest.json`). You can turn off the older DOM probe; it is not needed for Kairo.
-3. In that same Chrome profile, open `https://chatgpt.com/` and click **New chat**. It must be an empty chat at the home URL. Click the puzzle icon → **Kairo ChatGPT Bridge (experimental)**. Copy the **Extension ID** shown in the popup. Close the popup.
-4. In VS Code press **Ctrl+Shift+P** → run **Kairo: Connect ChatGPT Chrome tab** → accept the privacy notice → paste that extension ID. VS Code shows a **local port**. Note it and click **Copy pairing token**. If you missed it, run **Kairo: Copy ChatGPT pairing token** to see the port and copy the token again. The token is a secret: do not send it to anyone.
-5. Return to that same empty ChatGPT tab. Open the bridge popup, enter the port, paste the token, and click **Connect this ChatGPT tab**. It checks the pairing with Kairo. Keep that ChatGPT tab and Chrome open. Minimize the Chrome window if desired.
-6. In Kairo select **ChatGPT (experimental)** in the model picker and send a small message. Your normal Kairo tool and permission approvals remain in force. The first ChatGPT response may take time; a background tab can be throttled. If something is unclear or times out, restore Chrome and inspect the chat **before trying again**.
+**Testing:** the bridge and VS Code components have automated simulations, including Chromium page tests and restart/uncertain-send scenarios. This version has not been tested against a live signed-in Windows Chrome/ChatGPT session. ChatGPT page markup and response completion detection can change. Restore Chrome and inspect the chat if anything looks wrong.
 
-## Important limits and safety
+## Install and pair a Chrome profile (Windows)
 
-- This is an unofficial experimental integration. The page selectors and response-completion detection are based on observed behavior and can change; detection is a heuristic. Minimized-window success was observed for a short standalone probe, but the new Kairo integration has **not** been verified in a live signed-in Chrome session.
-- The bridge is one-at-a-time and binds the selected ChatGPT tab to the first Kairo chat that uses it. To use a different Kairo chat, disconnect both ends, open a **new Chrome tab** with a new empty ChatGPT chat, then pair again. It never deletes chats or deliberately overwrites an existing draft or attachment.
-- It refuses to retry a send with an uncertain outcome and does not silently fall back to another model. If the connection drops or you stop/disconnect during a send, the message **may still arrive**. Check the browser before retrying; disconnecting is not guaranteed to cancel an already-dispatched click. After an uncertain result, stop and start the local bridge, open a new Chrome tab with a new empty chat, and pair again deliberately.
-- Close/reload of the selected tab, sign-out, verification pages, changes to Chrome or ChatGPT, browser sleep and rate limits may interrupt the flow. Complete verification normally; no security protections are bypassed. Images are not supported by this bridge and are not automatically sent to another model.
-- Responses that request tools must be one valid JSON object. An invalid response or action batch is rejected before any action from that response runs. Normal permissions and confirmations still apply. Second-opinion reviews and staged execution are unavailable for this experimental model; choose another model deliberately for them.
-- Currently the prompt includes the current Kairo conversation and available tool schemas, rather than relying on prior ChatGPT history alone. Requests above **60,000 UTF-8 bytes** stop before sending; start a focused Kairo conversation if necessary. No hidden summary model or automatic fallback is used for ChatGPT requests.
-- Only one pairing/active request is supported at a time. The bridge listens on `127.0.0.1`, requires your Chrome extension ID plus a fresh secret token, and keeps the token only for the current browser/VS Code sessions. The token is temporarily copied to your system clipboard when you choose that button; replace your clipboard contents after pairing if desired. Other local software with the same user privileges may be able to access your clipboard or browser session.
+1. Install the supplied **Kairo 0.16.66 VSIX** using VS Code → Extensions → `...` → **Install from VSIX**; reload if prompted.
+2. In the Chrome profile already signed into ChatGPT, turn off the previous Kairo ChatGPT bridge at `chrome://extensions` (don't delete any chats or drafts). Extract the new ZIP to a stable folder. Enable Developer mode, choose **Load unpacked**, and select the extracted folder containing `manifest.json`. Repeat installation separately in any other Chrome profile you want to use.
+3. Open the new bridge popup via Chrome's puzzle icon and copy its **Extension ID**. Do not send anyone the pairing token.
+4. In VS Code run **Kairo: Connect ChatGPT Chrome profile**, accept the privacy notice, choose the same Chrome profile, and paste the bridge Extension ID. Note the displayed port and press **Copy pairing token**.
+5. In that profile's bridge popup, enter the port and paste the token, then click **Pair this Chrome profile**. The token is stored in VS Code Secret Storage and the browser extension's local storage; replace clipboard contents after pairing if desired. If you missed the port/token, use **Kairo: Copy ChatGPT pairing token**.
+6. Repeat the setup for each additional profile. Selecting a previously paired profile can reuse its pairing. The selected profile is used for new Kairo chat connections; existing linked chats keep their own profile.
 
-## Disconnect / remove
+## Connect each Kairo chat
 
-Click **Disconnect** in the Chrome bridge popup and run **Kairo: Disconnect ChatGPT Chrome tab** in VS Code. If a request was in flight, inspect ChatGPT before starting again. Remove the Chrome bridge from `chrome://extensions` if you no longer want it. This does not delete your Chrome profile, account, or chats.
+1. Select **ChatGPT** in Kairo's model picker. Click **Connect / refresh ChatGPT**. The first connection creates a ChatGPT tab and sends this small initialization message: `Kairo connection check. Reply only KAIRO_READY. No tools or actions are requested.` The bridge saves that new conversation's URL for the Kairo chat.
+2. Send your normal request in Kairo. A different Kairo chat connects to a separate ChatGPT conversation. You may minimize Chrome. The browser must remain available; background tabs or verification screens can interrupt operation.
+3. After Chrome, VS Code, or PC restart, Kairo can start the saved profile and reopen the saved conversation URL. Use **Connect / refresh ChatGPT** to reopen it explicitly. Do not move the conversation to another account or delete the browser extension's local data if you need the saved links.
+4. To change the ChatGPT conversation for the current Kairo chat, click **Start fresh** and confirm. Kairo opens a new tab and sends the initialization message. It does not delete the old ChatGPT conversation or intentionally remove its drafts. The Kairo chat remains associated with its existing Chrome profile. New Kairo chats use the currently selected profile.
 
-## Development and tests
+Earlier one-tab bridge conversations are not automatically imported; their ChatGPT chats remain available in your browser.
 
-The source is in `chatgpt-bridge/` and `extension/src/gateway/chatgpt*`. Offline tests cover the page-driver decisions, authentication, one-at-a-time dispatch, session isolation, action validation and denied approval. Tests using a simulated page in Chromium are not proof of a real ChatGPT session. Run `node --test chatgpt-bridge/*.test.cjs` and `cd extension && npm test`. The optional simulated-Chromium tests need `playwright-core` and `CHROME_PATH`.
+The links are saved locally in the Chrome extension storage in the relevant profile; the Kairo-to-profile association is saved in VS Code workspace storage. They are not synchronized backups. Removing the bridge, clearing its extension data, deleting the Chrome profile, or removing VS Code workspace storage can lose the links. Reinstalling the bridge under a different extension ID will not transfer old Chrome-extension storage automatically. Preserve the prior installation if you need the old links.
+
+## Uncertain sends and diagnostics
+
+- If a send is interrupted, **do not resend immediately**: the message may have reached ChatGPT. Use Connect / refresh; inspect the opened ChatGPT conversation and response before acknowledging that you checked it. If no URL could be recovered, inspect ChatGPT history manually. Starting fresh requires explicit confirmation and never deletes the old chat. It is not guaranteed that cancelling stops a click already dispatched.
+- A failed insertion may leave a draft. Inspect it before manually clearing it. The bridge does not intentionally overwrite existing drafts/attachments, compares the entire reconstructed prompt before Send, and stops on unsupported editor markup.
+- The bridge popup offers **Inspect current tab (no message)**, **Copy diagnostic**, and **Clear diagnostic**. Inspection and diagnostics report only structural/error details and do not intentionally contain prompts, reply text, actual URLs, chat IDs, or tokens. Review before sharing. Clearing diagnostics does not clear drafts or delete chats.
+- There is no automatic resend or fallback to another model after uncertain delivery. One short correction can be sent for a fully received invalid JSON/action response; invalid batches execute no actions, and normal approvals still apply.
+
+## Limits
+
+- Windows automatic profile discovery/launch only. Profile IDs are limited to regular Chrome `Default` and `Profile N` directories in standard installation locations; Chrome, ChatGPT login or verification issues may require your action. No copied cookies or headless login.
+- Completion uses a heuristic based on a detected response, Stop button and stable text, not an official API. Version 0.1.5 removed post-send route/reply-ID continuity checks at the user's request: a tab that changes conversation during generation can produce an unrelated reply. Do not change the tab during a request; review outputs and approval prompts. The saved URL itself is not replaced by a transient route.
+- Each profile's local bridge processes one request at a time. Concurrent work in the same profile can return busy. ChatGPT images, second-opinion reviews and staged execution are unavailable for this experimental model. The prompt includes Kairo conversation context and tool schemas, with a 60,000-byte request limit.
+- Local loopback access is protected with a bearer token and extension origin; other software running as the same user may still be able to access local credentials or the clipboard. Keep your device and token private.
+
+## Development
+
+Run `node --test chatgpt-bridge/*.test.cjs`, and `cd extension && npm test`. Chromium-based simulated tests additionally require `playwright-core` and `CHROME_PATH`. Simulations do not validate live ChatGPT or Windows behavior.

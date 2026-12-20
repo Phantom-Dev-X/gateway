@@ -1,0 +1,8 @@
+{
+  "token": "paste the Bearer token here (bridge popup → Copy token)",
+  "deviceId": "x-device-id from the captured request headers",
+  "hifLeim": "x-hif-leim from the captured request headers",
+  "shumeiDeviceId": "shumei_device_id from the captured request body",
+  "timezoneOffset": 60,
+  "minIntervalMs": 2000
+}

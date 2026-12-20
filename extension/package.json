@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo \u2014 an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.64",
+  "version": "0.16.94",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -95,7 +95,7 @@
       },
       {
         "command": "kairo.connectChatGPT",
-        "title": "Kairo: Connect ChatGPT Chrome tab"
+        "title": "Kairo: Connect ChatGPT Chrome profile"
       },
       {
         "command": "kairo.copyChatGPTToken",
@@ -104,6 +104,18 @@
       {
         "command": "kairo.disconnectChatGPT",
         "title": "Kairo: Disconnect ChatGPT Chrome tab"
+      },
+      {
+        "command": "kairo.setDeepseekLogin",
+        "title": "Kairo: Set DeepSeek login"
+      },
+      {
+        "command": "kairo.openDeepseekLog",
+        "title": "Kairo: Open DeepSeek log"
+      },
+      {
+        "command": "kairo.clearDeepseekLog",
+        "title": "Kairo: Clear DeepSeek log"
       }
     ],
     "keybindings": [
@@ -293,6 +305,11 @@
           "maximum": 65535,
           "scope": "application",
           "description": "Local Studio Bot Meta AI bridge port. The token is stored separately in VS Code Secret Storage."
+        },
+        "kairo.deepseekLogin": {
+          "type": "string",
+          "default": "",
+          "description": "Optional DeepSeek login JSON (from the DeepSeek bridge Copy token button). Used to seed DeepSeek before the first request."
         }
       }
     }

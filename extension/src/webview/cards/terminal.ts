@@ -14,11 +14,25 @@ const cards = new Map<string, { card: HTMLElement; command: string; output: stri
 
 function shell(command: string, cwd: string, reason?: string) {
   const card = el("div", "interaction-card terminal");
-  card.innerHTML = `<div class="interaction-head">${ICON.terminal}<span>Terminal command</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">Kairo wants to run this command. Review it and the working directory before allowing it.</p><div class="terminal-command copy-wrap"><button type="button" class="mini-copy" data-copy>Copy</button><span class="prompt">$</span> <span data-cmd data-copy-src></span></div><div class="terminal-meta"><span data-cwd></span><span>One-time action</span></div>${reason ? `<div class="risk-banner"></div>` : ""}<div class="approval-actions"></div><div class="terminal-output copy-wrap"><div class="terminal-output-head"><span>TERMINAL OUTPUT</span><span class="terminal-output-tools"><button type="button" class="mini-copy inline" data-copy>Copy</button><span data-exit>RUNNING</span></span></div><pre data-out data-copy-src></pre></div></div>`;
+  card.innerHTML = `<div class="interaction-head">${ICON.terminal}<span>Terminal command</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">Kairo wants to run this command. Review it and the working directory before allowing it.</p><div class="terminal-command copy-wrap"><button type="button" class="mini-copy" data-copy>Copy</button><span class="prompt">$</span> <span data-cmd data-copy-src></span></div><div class="terminal-meta"><span data-cwd></span><span>One-time action</span></div>${reason ? `<div class="risk-banner"></div>` : ""}<div class="approval-actions"></div><div class="terminal-output copy-wrap"><div class="terminal-output-head"><span>TERMINAL OUTPUT</span><span class="terminal-output-tools"><button type="button" class="mini-copy inline" data-copy>Copy</button><button type="button" class="btn danger small" data-stop hidden>Stop</button><span data-exit>RUNNING</span></span></div><pre data-out data-copy-src></pre></div></div>`;
   ($("[data-cmd]", card) as HTMLElement).textContent = command;
   ($("[data-cwd]", card) as HTMLElement).textContent = `Workspace: ${cwd || "."}`;
   if (reason) ($(".risk-banner", card) as HTMLElement).textContent = `⚠ ${reason}. Kairo always asks before risky commands.`;
   return card;
+}
+
+/** Reveal the card's own Stop button while the command runs (kills just this command). */
+function showStop(card: HTMLElement, callId: string) {
+  const btn = $("[data-stop]", card) as HTMLElement | null;
+  if (!btn) return;
+  btn.hidden = false;
+  btn.addEventListener("click", () => {
+    if (btn.dataset.stopped) return;
+    btn.dataset.stopped = "1";
+    btn.textContent = "Stopping…";
+    (btn as HTMLButtonElement).disabled = true;
+    send({ type: "stopCommand", callId });
+  });
 }
 
 function setState(card: HTMLElement, text: string, color: string) {
@@ -44,6 +58,7 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
     ($(".interaction-desc", card) as HTMLElement).textContent = "Running automatically (terminal auto-approve is on).";
     actions.remove();
     $(".terminal-output", card).classList.add("show");
+    showStop(card, callId);
   } else {
     const choices = () => {
       actions.innerHTML = "";
@@ -125,6 +140,7 @@ function decide(callId: string, approved: boolean, scope: "once" | "session" = "
     actions.innerHTML = `<span class="answer-sent">${scope === "once" ? "Approved for this command only." : "Allowed for this session."}</span>`;
     $(".terminal-output", card).classList.add("show");
     entry.status = "running";
+    showStop(card, callId);
   } else if (feedback) {
     setState(card, "NOT RUN · YOUR INSTRUCTION", "var(--amber)");
     actions.innerHTML = `<span class="answer-sent">Not run. Kairo will follow your instruction.</span>`;
@@ -157,6 +173,7 @@ export function terminalEnd(callId: string, exitCode: number | null, ok: boolean
   const entry = cards.get(callId);
   if (!entry) return;
   cards.delete(callId);
+  $("[data-stop]", entry.card)?.remove();
   const exit = $("[data-exit]", entry.card) as HTMLElement;
   const rejected = entry.status === "rejected" || (entry.status === "pending" && exitCode === null && !entry.output);
   if (rejected) {
@@ -179,6 +196,7 @@ export function addTerminalStatic(command: string, output: string, exitCode: num
   ($(".terminal-meta", card) as HTMLElement).remove();
   ($(".interaction-desc", card) as HTMLElement).remove();
   $(".approval-actions", card).remove();
+  $("[data-stop]", card)?.remove();
   if (status === "rejected" && feedback) { setState(card, "NOT RUN · YOUR INSTRUCTION", "var(--amber)"); showFeedback(card, feedback); }
   else if (status === "rejected") setState(card, "REJECTED", "var(--red)");
   else {

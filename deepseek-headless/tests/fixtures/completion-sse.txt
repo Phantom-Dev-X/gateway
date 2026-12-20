@@ -1,0 +1,174 @@
+event: ready
+data: {"request_message_id":1,"response_message_id":2,"model_type":"default"}
+
+event: update_session
+data: {"updated_at":1797682867.2082288}
+
+data: {"v":{"response":{"message_id":2,"parent_id":1,"model":"","role":"ASSISTANT","thinking_enabled":true,"ban_edit":false,"ban_regenerate":false,"status":"WIP","incomplete_message":null,"accumulated_token_usage":0,"feedback":null,"inserted_at":1797682867.196228,"search_enabled":true,"fragments":[{"id":2,"type":"THINK","content":"We","elapsed_secs":null,"references":[],"stage_id":1}],"conversation_mode":"DEFAULT","has_pending_fragment":false,"auto_continue":false,"search_triggered":false,"extra_search_providers":[]}}}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" need"}
+
+data: {"v":" answer"}
+
+data: {"v":"."}
+
+data: {"v":" Need"}
+
+data: {"v":" interpret"}
+
+data: {"v":"."}
+
+data: {"v":" User"}
+
+data: {"v":" says"}
+
+data: {"v":" \""}
+
+data: {"v":"hey"}
+
+data: {"v":" i"}
+
+data: {"v":" sent"}
+
+data: {"v":" the"}
+
+data: {"v":" msg"}
+
+data: {"v":" from"}
+
+data: {"v":" input"}
+
+data: {"v":" bar"}
+
+data: {"v":"\""}
+
+data: {"v":" likely"}
+
+data: {"v":" in"}
+
+data: {"v":" context"}
+
+data: {"v":"?"}
+
+data: {"v":" No"}
+
+data: {"v":" prior"}
+
+data: {"v":"."}
+
+data: {"v":" Need"}
+
+data: {"v":" respond"}
+
+data: {"v":" appropriately"}
+
+data: {"v":"."}
+
+data: {"v":" Maybe"}
+
+data: {"v":" they"}
+
+data: {"v":" are"}
+
+data: {"v":" testing"}
+
+data: {"v":"?"}
+
+data: {"v":" We"}
+
+data: {"v":" need"}
+
+data: {"v":" acknowledge"}
+
+data: {"v":"."}
+
+data: {"v":" Since"}
+
+data: {"v":" no"}
+
+data: {"v":" context"}
+
+data: {"v":","}
+
+data: {"v":" say"}
+
+data: {"v":" got"}
+
+data: {"v":" it"}
+
+data: {"v":"—"}
+
+data: {"v":"your"}
+
+data: {"v":" message"}
+
+data: {"v":" came"}
+
+data: {"v":" through"}
+
+data: {"v":"."}
+
+data: {"v":" Ask"}
+
+data: {"v":" what"}
+
+data: {"v":" they"}
+
+data: {"v":" need"}
+
+data: {"v":"."}
+
+data: {"v":" Keep"}
+
+data: {"v":" concise"}
+
+data: {"v":"."}
+
+data: {"p":"response/fragments/-1/elapsed_secs","o":"SET","v":0.34387752}
+
+data: {"p":"response/fragments","v":[{"id":2,"type":"THINK","content":"We need answer. Need interpret. User says \"hey i sent the msg from input bar\" likely in context? No prior. Need respond appropriately. Maybe they are testing? We need acknowledge. Since no context, say got it—your message came through. Ask what they need. Keep concise.","elapsed_secs":0.34387752,"references":[],"stage_id":1},{"id":3,"type":"RESPONSE","content":"Got","references":[],"stage_id":1}]}
+
+data: {"p":"response/fragments/-1/content","o":"APPEND","v":" it"}
+
+data: {"v":" —"}
+
+data: {"v":" your"}
+
+data: {"v":" message"}
+
+data: {"v":" came"}
+
+data: {"v":" through"}
+
+data: {"v":"."}
+
+data: {"v":" What"}
+
+data: {"v":" would"}
+
+data: {"v":" you"}
+
+data: {"v":" like"}
+
+data: {"v":" help"}
+
+data: {"v":" with"}
+
+data: {"v":"?"}
+
+data: {"p":"response","o":"BATCH","v":[{"p":"accumulated_token_usage","v":83},{"p":"quasi_status","v":"FINISHED"},{"p":"usage_breakdown","v":{"title":"Quota used","description":"Calculated at off-peak rates","badges":[{"text":"Free","style":"secondary"}],"cost":[{"value":"$0.0000558","currency":"USD"}],"sections":[{"items":[{"title":"Input","subtitle":"Cache miss","unit_price":"$0.15 / 1M tokens","quantity":"68 tokens","cost":"$0.0000102"},{"title":"Output","unit_price":"$0.6 / 1M tokens","quantity":"76 tokens","cost":"$0.0000456"}]}],"footer":{"text":"Context usage as of this turn: 0%","progress":0.00008170835433467741}}}]}
+
+event: update_chat_status
+data: {"generated_at":1797682867.665,"mute":null,"quotas":[]}
+
+data: {"p":"response/status","o":"SET","v":"FINISHED"}
+
+event: update_session
+data: {"updated_at":1797682867.673738}
+
+event: title
+data: {"content":"Input bar message received"}
+
+event: close
+data: {"click_behavior":"none","auto_resume":false}
+

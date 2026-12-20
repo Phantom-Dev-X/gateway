@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Kairo ChatGPT Bridge (experimental)",
-  "version": "0.1.0",
-  "description": "Opt-in local bridge to one user-selected ChatGPT tab.",
-  "permissions": ["activeTab", "scripting", "storage", "alarms"],
-  "host_permissions": ["http://127.0.0.1/*"],
-  "background": {"service_worker":"worker.js"},
+  "version": "0.2.5",
+  "description": "Opt-in local bridge to per-chat ChatGPT conversations in this Chrome profile.",
+  "permissions": ["activeTab", "tabs", "scripting", "storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*", "https://chatgpt.com/*"],
+  "background": {"service_worker":"managed-worker.js"},
   "action": {"default_popup":"popup.html"}
 }

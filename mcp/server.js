@@ -544,8 +544,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   if (name === 'fetch_url') {
-    const url = args?.url;
-    if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+    // Node's fetch resolves "localhost" to ::1 first with no 127.0.0.1 fallback —
+    // which fails against IPv4-only dev servers. Prefer IPv4 for local URLs.
+    const url = String(args?.url || '').replace(/^(https?:\/\/)localhost(?=[:/]|$)/i, (m, scheme) => scheme + '127.0.0.1');
+    if (!url || !/^https?:\/\//i.test(url)) {
       return { isError: true, content: [{ type: 'text', text: 'Please provide a valid http:// or https:// URL.' }] };
     }
     const wantScreenshot = args?.screenshot !== false;

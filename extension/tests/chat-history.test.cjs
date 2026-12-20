@@ -30,3 +30,8 @@ test('serialized saves keep the latest selected chat even with delayed writes', 
   const a=s.save(); const second=s.create(); s.setEntries(second.id,[{kind:'user',text:'Two',attachments:[]}]); const b=s.save();
   await Promise.all([a,b]); assert.equal(new ChatStore(m).current().id,second.id);
 });
+test('an otherwise empty ChatGPT-linked chat is listed, retained and restored separately',async()=>{
+ const ws=memory(),store=new ChatStore(ws),first=store.current();first.chatgptLinked=true;await store.save();
+ assert.equal(store.list().length,1);const second=store.create();assert.notEqual(first.id,second.id);second.chatgptLinked=true;await store.save();
+ const restored=new ChatStore(ws);assert.equal(restored.list().length,2);assert.ok(restored.select(first.id));assert.ok(restored.select(second.id));
+});

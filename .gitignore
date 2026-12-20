@@ -34,3 +34,6 @@ data/supabase.json.*
 
 # Supabase change backups made through Claude Desktop (real rows from your database)
 data/supabase-backups/
+
+# DeepSeek headless client: local config holds real account tokens — never commit
+deepseek-headless/config.json

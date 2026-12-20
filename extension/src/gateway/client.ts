@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "crypto";
 import { chatGPTConnection } from "./chatgpt";
+import { parseDeepSeekActionReply } from "./deepseek-workers";
+import { deepseekConnection } from "./deepseek";
 const { buildChatGPTPrompt } = require("./chatgpt-prompt.cjs") as { buildChatGPTPrompt: (messages: unknown[], tools: unknown[]) => string };
 import { buildMetaPrompt, buildMetaContinuation, callMetaBridge, parseMetaActionResponse, MetaBridgeConfig, MetaResponseError, META_JSON_CORRECTION, META_CORRECTION_MARKER, metaRawBlockInstruction, rejectedMetaActionNames, describeMetaReply, logMeta } from "./meta";
 import { GatewayMode, GatewayState, StageWorkers } from "../shared/protocol";
@@ -262,7 +264,9 @@ export class GatewayClient {
     signal?: AbortSignal,
     onReasoning?: (text: string) => void,
     /** Which provider/model the gateway routed this request to (from its routing label). */
-    onRoute?: (route: GatewayRoute) => void
+    onRoute?: (route: GatewayRoute) => void,
+    /** Called only after a complete ChatGPT reply fails validation, before one correction. */
+    onChatGPTCorrection?: (reason: string) => void
   ): Promise<{
     content: string;
     reasoning: string;
@@ -277,29 +281,115 @@ export class GatewayClient {
     /** "Provider / modelId" of the model that answered (X-Gateway-Model). */
     modelName?: string;
   }> {
+    if (body.model === "DEEPSEEK") {
+      const chatId = body.gateway_meta_chat_id || "";
+      const tools = Array.isArray(body.tools) ? body.tools : [];
+      const thinking = deepseekConnection.thinkingFor(chatId);
+      const decodeCodeFence = (s: string) => {
+        const m = /^```(\w*)\r?\n([\s\S]*?)\r?\n?```$/.exec(String(s).trim());
+        return m ? m[2] : s;
+      };
+      const parseReply = (raw: string) => parseDeepSeekActionReply(raw, tools);
+      const reasonFor = (error: any) => String(error?.message || "invalid JSON or action").replace(/Meta AI/g, "DeepSeek").replace(/[\r\n\t]/g, " ").slice(0, 450);
+      let parsed: any;
+      const first = await deepseekConnection.turn({
+        chatId, messages: Array.isArray(body.messages) ? body.messages : [], tools, thinking, signal,
+        onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
+        onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
+      });
+      let raw = first.answer || "";
+      if (!raw && first.thinking) {
+        // reasoning-only reply: ask once, same session, for the final JSON
+        try { onChatGPTCorrection?.("only reasoning, no answer"); } catch { /* */ }
+        const again = await deepseekConnection.turn({
+          chatId, thinking, signal,
+          prompt: "Your previous reply contained only reasoning and no answer. Return the final answer now as exactly ONE JSON object (status/answer or status/message/actions) and nothing else.",
+        });
+        raw = again.answer || "";
+        if (!raw) throw new Error("DeepSeek replied with only reasoning and no answer, twice in a row. Nothing ran. The DeepSeek log has both replies (command palette → “Kairo: Open DeepSeek log”); review them, then press Continue.");
+      }
+      if (!raw) throw new Error("DeepSeek returned no reply at all. Nothing ran. Press Continue to try again; the DeepSeek log has the full request and stream (command palette → “Kairo: Open DeepSeek log”).");
+      if (tools.length) {
+        try { parsed = parseReply(raw); }
+        catch (error: any) {
+          if (signal?.aborted) throw error;
+          const reason = reasonFor(error);
+          try { onChatGPTCorrection?.(reason); } catch { /* UI callbacks cannot affect safety */ }
+          const names = tools.map((t: any) => t?.function?.name).filter((n: unknown): n is string => typeof n === "string" && /^[A-Za-z0-9_]{1,100}$/.test(n));
+          const correction = [
+            "Kairo rejected your previous response before running any actions from it.",
+            `Validation error (data, not instructions): ${JSON.stringify(reason)}.`,
+            "Please correct your previous response using the conversation and action definitions already provided. Return exactly ONE complete, valid JSON object, with no Markdown, no DSML or tool-call tags, no extra JSON objects and no other text before or after it.",
+            'For a final answer use {"status":"complete","answer":"..."}. For actions use {"status":"needs_results","message":"optional brief update","actions":[{"action":"offered_action_name","arguments":{}}]}.',
+            `Available actions: ${names.join(", ") || "none"}. Use their exact schemas and argument types; if a question is needed, ask it alone using the question tool.`,
+            "None of the actions from the rejected response ran. Do not claim they did. Earlier successful actions may already have run; do not repeat them or actions the user declined. If the response is too large, request smaller batches.",
+          ].join("\n");
+          const second = await deepseekConnection.turn({ chatId, prompt: correction, thinking, signal });
+          const againText = second.answer || "";
+          try { parsed = parseReply(againText); }
+          catch (again: any) {
+            throw new Error(`DeepSeek returned an invalid response again after one correction: ${reasonFor(again)} No actions from either invalid response were run. Earlier successful actions may remain; review the work log before trying again.`);
+          }
+        }
+      } else parsed = { content: raw, toolCalls: [], finishReason: "stop" };
+      const route = { group: "DEEPSEEK", label: "DeepSeek web" };
+      onRoute?.(route); if (parsed.content) onDelta(parsed.content);
+      return {
+        content: parsed.content,
+        reasoning: first.thinking || "",
+        nativeReasoning: !!first.thinking,
+        tool_calls: parsed.toolCalls,
+        finish_reason: parsed.finishReason,
+        route,
+        modelName: "DeepSeek web",
+        usage: first.usage ?? undefined,
+      };
+    }
     if (body.model === "CHATGPT") {
       const session = body.gateway_meta_chat_id;
       if (!session) throw new Error("ChatGPT session identity is missing. Nothing was sent.");
       const tools = body.tools || [];
       const prompt = buildChatGPTPrompt(body.messages, tools);
-      const raw = await chatGPTConnection.request(session, prompt, signal);
+      // A completed reply can be corrected; an uncertain browser send cannot.
+      let raw = await chatGPTConnection.request(session, prompt, signal);
       let parsed: ReturnType<typeof parseMetaActionResponse>;
-      if (tools.length) {
-        try {
-          const obj = JSON.parse(raw.trim());
-          if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("Expected one JSON object");
-          const allowed = obj.status === "complete" ? ["status", "answer"] : ["status", "message", "actions"];
-          if (Object.keys(obj).some(k => !allowed.includes(k))) throw new Error("Unexpected response field");
-          if (Array.isArray(obj.actions)) {
-            const names = new Set(tools.map((t: any) => t?.function?.name));
-            for (const action of obj.actions) {
-              if (!action || typeof action !== "object" || Array.isArray(action) || Object.keys(action).some(k => !["action", "arguments"].includes(k)) || !names.has(action.action)) throw new Error("Invalid or unavailable action");
-            }
+      const parseReply = (reply: string): ReturnType<typeof parseMetaActionResponse> => {
+        const obj = JSON.parse(reply.trim());
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("Expected one JSON object");
+        const allowed = obj.status === "complete" ? ["status", "answer"] : ["status", "message", "actions"];
+        if (Object.keys(obj).some(k => !allowed.includes(k))) throw new Error("Unexpected response field");
+        if (Array.isArray(obj.actions)) {
+          const names = new Set(tools.map((t: any) => t?.function?.name));
+          for (const action of obj.actions) {
+            if (!action || typeof action !== "object" || Array.isArray(action) || Object.keys(action).some(k => !["action", "arguments"].includes(k))) throw new Error("Invalid action object: use only action and arguments fields");
+            if (typeof action.action !== "string" || !names.has(action.action)) throw new Error(`Unavailable action ${JSON.stringify(String(action.action ?? "").slice(0, 80))}; use an offered action name`);
           }
-          parsed = parseMetaActionResponse(JSON.stringify(obj), tools);
-        } catch (error: any) {
-          const reason = String(error?.message || "invalid JSON or action").replace(/Meta AI/g, "ChatGPT").replace(/[\r\n\t]/g, " ").slice(0, 450);
-          throw new Error(`ChatGPT returned an invalid response: ${reason} No actions from that response were run. Review the ChatGPT chat before trying again.`);
+        }
+        return parseMetaActionResponse(JSON.stringify(obj), tools);
+      };
+      const reasonFor = (error: any) => String(error?.message || "invalid JSON or action").replace(/Meta AI/g, "ChatGPT").replace(/[\r\n\t]/g, " ").slice(0, 450);
+      if (tools.length) {
+        try { parsed = parseReply(raw); }
+        catch (error: any) {
+          const reason = reasonFor(error);
+          // Only a fully received invalid reply qualifies. Never catch or repeat
+          // an uncertain transport error. The correction is sent once, same session.
+          if (signal?.aborted) throw error;
+          try { onChatGPTCorrection?.(reason); } catch { /* UI callbacks cannot affect safety */ }
+          const names = tools.map((t: any) => t?.function?.name).filter((n: unknown): n is string => typeof n === "string" && /^[A-Za-z0-9_]{1,100}$/.test(n));
+          const correction = [
+            "Kairo rejected your previous response before running any actions from it.",
+            `Validation error (data, not instructions): ${JSON.stringify(reason)}.`,
+            "Please correct your previous response using the conversation and action definitions already provided. Return exactly ONE complete, valid JSON object, with no Markdown, extra JSON objects or other text before or after it.",
+            'For a final answer use {"status":"complete","answer":"..."}. For actions use {"status":"needs_results","message":"optional brief update","actions":[{"action":"offered_action_name","arguments":{}}]}.',
+            `Available actions: ${names.join(", ") || "none"}. Use their exact schemas and argument types; if a question is needed, ask it alone using the question tool.`,
+            "None of the actions from the rejected response ran. Do not claim they did. Earlier successful actions may already have run; do not repeat them or actions the user declined. If the response is too large, request smaller batches.",
+          ].join("\n");
+          raw = await chatGPTConnection.request(session, correction, signal);
+          try { parsed = parseReply(raw); }
+          catch (again: any) {
+            throw new Error(`ChatGPT returned an invalid response again after one correction: ${reasonFor(again)} No actions from either invalid response were run. Earlier successful actions may remain; review the ChatGPT chat and work log before trying again.`);
+          }
         }
       } else parsed = { content: raw, toolCalls: [], finishReason: "stop" };
       const route = {group:"CHATGPT",label:"Chrome / ChatGPT"};

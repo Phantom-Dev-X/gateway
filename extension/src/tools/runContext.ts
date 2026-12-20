@@ -9,6 +9,12 @@ export interface RunContext {
   chatId: string;
   /** SHA-256 of each file as THIS chat last saw it (read or wrote). */
   seen: Map<string, string>;
+  /**
+   * Worker sandbox root (Batch 5): when set, file tools read/write and commands run
+   * inside this mirrored copy of the project, so worker changes never touch the real
+   * files until the manager accepts them.
+   */
+  sandboxRoot?: string;
 }
 
 const als = new AsyncLocalStorage<RunContext>();

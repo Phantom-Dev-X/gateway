@@ -25,7 +25,8 @@ import { countdownMessage } from "./cards/countdown";
 import { reviewResult } from "./cards/review";
 import { showTurnReview } from "./cards/turnReview";
 import { addPlanProposal, autoApprovePlan, addDraft, closeOpenPlans, draftFinalizing, draftFinalizeFailed, draftDiscussed, applyPlanDecision, discardPlans } from "./cards/plan";
-import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel } from "./views/toolbar";
+import { initToolbar, renderMode, renderModel, renderBusy, renderHealth, renderActiveModel, renderChatgptState, renderDeepseekAccounts } from "./views/toolbar";
+import { openLinkWizard, renderLinkWizardState } from "./views/linkWizard";
 import { initSettings, renderPermissions, renderTextSizes, renderSupabase } from "./views/settings";
 import { applyInitialTextSizes, applyTextSizes, textSizes } from "./core/textSize";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting, setStageWorkers, planStarted, planNotStarted, resetPlanViews } from "./views/planViews";
@@ -193,18 +194,23 @@ function onHost(msg: ToWebview) {
     case "init":
       renderMode(msg.mode);
       renderModel(msg.model);
+      renderDeepseekAccounts((msg as any).deepseekAccounts || []);
       renderPermissions(msg.permissions);
       if (msg.textSizes) { applyTextSizes(msg.textSizes); renderTextSizes(textSizes()); }
       state.rootName = msg.rootName;
       state.hasWorkspace = msg.hasWorkspace;
       $("#rootName").textContent = msg.rootName || "no folder open";
+      { const dt = document.getElementById("deepthinkToggle") as HTMLInputElement | null; if (dt && msg.deepthink === false) dt.checked = false; }
       break;
     case "branch": { const b = $("#branchName"); b.hidden = !msg.branch; b.textContent = msg.branch || ""; break; }
     case "health": renderHealth(msg.ok); break;
     case "state": renderMode(msg.mode); break;
+    case "deepseekAccounts": renderDeepseekAccounts(msg.accounts || []); break;
+    case "dsLinkState": renderLinkWizardState(msg); break;
     case "model": renderModel(msg.model); break;
     case "permissions": renderPermissions(msg.permissions); break;
     case "supabaseState": renderSupabase(msg.state); break;
+    case "chatgptState": renderChatgptState(msg); break;
     case "textSizes": applyTextSizes(msg.textSizes); renderTextSizes(textSizes()); break;
     case "toast": toast(msg.text); break;
     case "notice": chat.notesDone(); chat.finishAssistant(); chat.addNote(msg.text); if (state.busy) chat.showThinking(msg.caption || "Working"); break;

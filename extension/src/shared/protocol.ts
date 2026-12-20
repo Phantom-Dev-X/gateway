@@ -292,9 +292,10 @@ export interface SupabaseStateView {
 }
 
 export type ToWebview =
-  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes }
+  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes; deepthink?: boolean }
   | { type: "health"; ok: boolean }
   | { type: "state"; mode: GatewayMode }
+  | { type: "chatgptState"; profileConfigured: boolean; connected: boolean; connecting: boolean }
   | { type: "model"; model: GatewayModel }
   | { type: "permissions"; permissions: Permissions }
   | { type: "textSizes"; textSizes: TextSizes }
@@ -395,11 +396,18 @@ export type FromWebview =
   | { type: "send"; text: string; attachments: Attachment[]; model: GatewayModel }
   | { type: "stop" }
   | { type: "newChat" }
+  | { type: "chatgptProfile" }
+  | { type: "chatgptConnect" }
+  | { type: "chatgptFresh" }
+  | { type: "chatgptStop" }
   | { type: "setModel"; model: GatewayModel }
+  | { type: "deepseekThink"; enabled: boolean }
+  | { type: "deepseekConnect" }
   | { type: "setMode"; mode: GatewayMode }
   | { type: "setPermission"; key: PermissionKey; value: boolean }
   | { type: "setTextSize"; key: keyof TextSizes; value: number }
   | { type: "approve"; callId: string; approved: boolean; scope?: "once" | "session" | "project"; feedback?: string }
+  | { type: "stopCommand"; callId: string }
   | { type: "answer"; callId: string; answer: string }
   /** "Second opinion" on an approval or terminal card. */
   | { type: "review"; callId: string }
