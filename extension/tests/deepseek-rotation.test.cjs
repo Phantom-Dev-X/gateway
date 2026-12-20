@@ -349,3 +349,95 @@ test('the wait queue wakes up and serves the turn once a profile is free', async
   ]);
   assert.deepEqual(order, ['first', 'second']);
 });
+
+/* ---------------- parked profiles: captcha + dead token ---------------- */
+
+test('a captcha PARKS the profile: it leaves the ring until the user says Solved', () => {
+  const ids = seedAccounts(3);
+  deepseekRotator.report(ids[1], 'captcha');
+  assert.equal(deepseekRotator.blockKind(ids[1]), 'captcha', 'parked as captcha');
+  const seen = [];
+  for (let i = 0; i < 5; i++) seen.push(deepseekRotator.pick().label);
+  assert.ok(!seen.includes('Profile 2'), 'a parked profile is never handed work');
+  assert.equal(deepseekRotator.snapshot().find((x) => x.accountId === ids[1]).blocked, 'captcha');
+});
+
+test('Solved returns the profile to the queue immediately (no leftover cool-down)', () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.report(ids[0], 'captcha');
+  deepseekRotator.report(ids[1], 'ok');           // Profile 2 is now resting
+  assert.equal(deepseekRotator.pick(), null, 'nothing available');
+  deepseekRotator.unblock(ids[0]);                 // user taps Solved
+  assert.equal(deepseekRotator.blockKind(ids[0]), null);
+  assert.equal(deepseekRotator.pick().label, 'Profile 1', 'back in the ring right away');
+});
+
+test('an invalidated token parks the profile as "token", not captcha', () => {
+  const ids = seedAccounts(1);
+  deepseekRotator.report(ids[0], 'auth');
+  assert.equal(deepseekRotator.blockKind(ids[0]), 'token');
+});
+
+test('when EVERY profile is parked, the queue says what the user must do', async () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.report(ids[0], 'captcha');
+  deepseekRotator.report(ids[1], 'captcha');
+  await assert.rejects(deepseekRotator.waitForSlot(), /solve the captcha|Solved/i);
+
+  deepseekRotator.unblock(ids[0]);
+  deepseekRotator.unblock(ids[1]);
+  deepseekRotator.report(ids[0], 'auth');
+  deepseekRotator.report(ids[1], 'auth');
+  await assert.rejects(deepseekRotator.waitForSlot(), /token/i);
+});
+
+test('a queued turn is visible while it waits, and cleared when it starts', async () => {
+  const ids = seedAccounts(1);
+  deepseekRotator.restMs = 120;
+  deepseekRotator.report(ids[0], 'ok');
+  assert.equal(deepseekRotator.queue, null, 'nothing queued yet');
+  const waiting = deepseekRotator.waitForSlot();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(deepseekRotator.queue, 'the panel can show a queued turn');
+  assert.ok(deepseekRotator.queue.until > Date.now(), 'with a countdown target');
+  await waiting;
+  assert.equal(deepseekRotator.queue, null, 'cleared once a profile freed up');
+});
+
+test('the panel is notified on every state change', () => {
+  const ids = seedAccounts(2);
+  let hits = 0;
+  const off = deepseekRotator.subscribe(() => { hits++; });
+  deepseekRotator.report(ids[0], 'ok');
+  assert.ok(hits >= 1, 'resting repaints the panel');
+  deepseekRotator.block(ids[1], 'captcha');
+  assert.ok(hits >= 2, 'parking repaints it');
+  deepseekRotator.unblock(ids[1]);
+  assert.ok(hits >= 3, 'Solved repaints it');
+  off();
+  const before = hits;
+  deepseekRotator.report(ids[0], 'ok');
+  assert.equal(hits, before, 'unsubscribe stops the repaints');
+});
+
+/* ---------------- token check (used by the Add button) ---------------- */
+
+test('checkLogin accepts a working token and rejects a dead one', async () => {
+  const okConn = freshConn(async (url) => {
+    if (String(url).includes('create_pow_challenge')) {
+      return new Response(JSON.stringify({ code: 0, data: { biz_data: { challenge: {} } } }), { status: 200 });
+    }
+    return new Response('nope', { status: 404 });
+  });
+  assert.deepEqual(await okConn.checkLogin(), { ok: true });
+
+  const deadConn = freshConn(async () => new Response('unauthorized', { status: 401 }));
+  const verdict = await deadConn.checkLogin();
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.error, /expired|invalid|Set DeepSeek login/i);
+});
+
+test('checkLogin with no token says so instead of pretending', async () => {
+  const c = new mod.DeepSeekConnection();
+  assert.deepEqual(await c.checkLogin(), { ok: false, error: 'No token to check.' });
+});

@@ -16,8 +16,10 @@ import type { ChatMessage, ChatSummary, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
 import { GatewayClient } from "../gateway/client";
 import { chatGPTConnection } from "../gateway/chatgpt";
-import { deepseekConnection } from "../gateway/deepseek";
+import { deepseekConnection, DeepSeekConnection } from "../gateway/deepseek";
 import { deepseekAccounts } from "../gateway/deepseek-accounts";
+import { deepseekRotator } from "../gateway/deepseek-rotation";
+import type { DeepSeekAccountView, DeepSeekQueueView } from "../shared/protocol";
 import { chromeUserDataDir, listChromeProfiles, chromeExecutable, openChromeProfile, LinkSession } from "./chromeProfiles";
 import { isFinalizeCommand } from "../agent/plan";
 import { AgentLoop } from "../agent/loop";
@@ -437,10 +439,103 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   /* ---------------- plumbing ---------------- */
 
-  private dsAccountList() {
+  /**
+   * The profile panel model: one row per linked Chrome profile, with the status that
+   * decides what the panel offers (Solved button for a captcha, token box for a dead
+   * login, a countdown while the profile rests).
+   */
+  private dsRotatorUnsub?: () => void;
+
+  private dsAccountList(): DeepSeekAccountView[] {
     try {
-      return deepseekAccounts.list().map((a) => ({ label: a.label, paused: a.paused }));
+      const snap = deepseekRotator.snapshot();
+      const now = Date.now();
+      return snap.map((a) => {
+        const secs = (until: number) => Math.max(1, Math.round((until - now) / 1000));
+        if (a.blocked === "captcha") {
+          return { id: a.accountId, label: a.label, status: "captcha" as const,
+            detail: "Captcha in this profile — open it, solve it, then tap Solved." };
+        }
+        if (a.blocked === "token") {
+          return { id: a.accountId, label: a.label, status: "token" as const,
+            detail: "Login invalidated — open this profile, log in again, copy the token, then Add." };
+        }
+        if (a.paused) {
+          return { id: a.accountId, label: a.label, status: "paused" as const,
+            detail: a.reason ? `Paused (${a.reason})` : "Paused" };
+        }
+        if (a.coolingUntil > now) {
+          return { id: a.accountId, label: a.label, status: "resting" as const,
+            detail: `Resting — free in ${secs(a.coolingUntil)}s`, until: a.coolingUntil };
+        }
+        return { id: a.accountId, label: a.label, status: "ready" as const, detail: "Ready" };
+      });
     } catch { return []; }
+  }
+
+  private dsQueueView(): DeepSeekQueueView | null {
+    try {
+      const q = deepseekRotator.queue;
+      if (!q) return null;
+      return { waiting: Math.max(0, Date.now() - q.since), until: q.until };
+    } catch { return null; }
+  }
+
+  /** Push the profile panel (accounts + any queued turn) to the webview. */
+  dsPostAccounts(): void {
+    this.post({ type: "deepseekAccounts", accounts: this.dsAccountList(), queue: this.dsQueueView() });
+  }
+
+  /** The user solved the captcha in that profile: put it straight back in the queue. */
+  dsMarkSolved(accountId: string): void {
+    if (!accountId) return;
+    try {
+      deepseekRotator.unblock(accountId);
+      const a = deepseekAccounts.get(accountId);
+      this.post({ type: "notice", caption: "Profile back in the queue",
+        text: `“${a?.label || accountId}” rejoined the rotation. New requests can use it again.` });
+    } catch { /* */ }
+    this.dsPostAccounts();
+  }
+
+  /**
+   * A fresh token was pasted for a profile whose login died. It is TESTED before the
+   * profile rejoins, so a bad paste cannot poison the rotation.
+   */
+  async dsAddToken(accountId: string, rawToken: string): Promise<void> {
+    const token = String(rawToken || "").trim();
+    if (!accountId || !token) return;
+    const info = deepseekAccounts.get(accountId);
+    const label = info?.label || accountId;
+    try {
+      // Keep the profile's device/hif-leim fingerprint; only the token is replaced.
+      const prev = deepseekAccounts.conn(accountId).currentLogin();
+      const login = {
+        token,
+        deviceId: prev?.deviceId || "",
+        hifLeim: prev?.hifLeim || "",
+        shumeiDeviceId: prev?.shumeiDeviceId || "",
+        timezoneOffset: prev?.timezoneOffset,
+      };
+      const probe = new DeepSeekConnection();
+      probe.setLogin(login);
+      const verdict = await probe.checkLogin();
+      probe.dispose();
+      if (!verdict.ok) {
+        this.post({ type: "notice", caption: "Token not accepted",
+          text: `That token did not work for “${label}”: ${verdict.error || "rejected"}. Log in to chat.deepseek.com in that profile, copy a fresh token from the Kairo bridge popup, and paste it again.` });
+        this.dsPostAccounts();
+        return;
+      }
+      deepseekAccounts.conn(accountId).setLogin(login);
+      deepseekRotator.unblock(accountId);
+      this.post({ type: "notice", caption: "Token accepted",
+        text: `“${label}” is logged in again and back in the queue.` });
+    } catch (err: any) {
+      this.post({ type: "notice", caption: "Token check failed",
+        text: `Could not verify that token for “${label}”: ${String(err?.message || err).slice(0, 200)}` });
+    }
+    this.dsPostAccounts();
   }
 
   private postInit() {
@@ -455,6 +550,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       textSizes: config.textSizes(),
       deepthink: deepseekConnection.thinkingFor(this.chats.current()?.id ?? ""),
       deepseekAccounts: this.dsAccountList(),
+      deepseekQueue: this.dsQueueView(),
     });
     // Multi-account: refresh the account summary whenever any profile pairs.
     const prevOnLogin = deepseekConnection.onLogin;
@@ -476,6 +572,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       this.dsRescueFor(deepseekConnection.accountId, sessionId);
     };
     deepseekAccounts.onFallbackNeeded = (accountId, sessionId) => this.dsRescueFor(accountId, sessionId);
+    // Keep the profile panel live: any rotation state change (rest, park, queue) repaints.
+    try { this.dsRotatorUnsub?.(); } catch { /* */ }
+    let pending = false;
+    this.dsRotatorUnsub = deepseekRotator.subscribe(() => {
+      if (pending) return;
+      pending = true;
+      setTimeout(() => { pending = false; try { this.dsPostAccounts(); } catch { /* */ } }, 120);
+    });
     void this.currentBranch().then((branch) => this.post({ type: "branch", branch }));
   }
 

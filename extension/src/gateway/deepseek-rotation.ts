@@ -24,6 +24,14 @@ import { deepseekAccounts } from "./deepseek-accounts";
 
 export type RotationOutcome = "ok" | "captcha" | "rate" | "auth" | "error";
 
+/**
+ * A profile that cannot recover on its own and needs the user:
+ * - `captcha`: DeepSeek is showing a challenge in that Chrome profile
+ * - `token`  : the session token was invalidated; the profile must be re-linked
+ * Blocked profiles leave the ring entirely until the user taps "Solved" / adds a token.
+ */
+export type BlockKind = "captcha" | "token";
+
 export interface RotationTarget {
   accountId: string;
   /** Label for logs/UI ("Profile 2"). */
@@ -55,6 +63,12 @@ export class DeepSeekRotator {
   private cooldowns = new Map<string, { until: number; reason: string }>();
   /** Leased accounts are reserved for the duration of one turn (safe for parallel work). */
   private leases = new Set<string>();
+  /** Profiles parked until the user acts (captcha to solve / token to paste). */
+  private blocked = new Map<string, BlockKind>();
+  /** UI subscribers; fired on any state change so the panel stays live. */
+  private listeners = new Set<() => void>();
+  /** Set while a turn is queued waiting for a cool-down to finish. */
+  queue: { since: number; until: number } | null = null;
   private lastUsedAt = new Map<string, number>();
   /** Per-account minimum spacing between turns; matches DeepSeekConnection.minIntervalMs. */
   minIntervalMs = 1000;
@@ -81,6 +95,7 @@ export class DeepSeekRotator {
 
   /** Is this account usable for a turn starting now? */
   eligible(id: string): boolean {
+    if (this.blocked.has(id)) return false;
     if (this.leases.has(id) || this.isPaused(id)) return false;
     const cool = this.cooldowns.get(id);
     if (cool && this.now() < cool.until) return false;
@@ -122,10 +137,16 @@ export class DeepSeekRotator {
       // A successful turn puts the profile to bed for restMs so the next turn prefers
       // a different account. This is the cool-down, not a punishment.
       this.cooldowns.set(id, { until: this.now() + this.restMs, reason: "resting" });
+      this.emit();
       return;
     }
+    // A captcha or a rejected token needs the user, so the profile leaves the ring
+    // rather than quietly rejoining after a timer.
+    if (outcome === "captcha") this.block(id, "captcha");
+    if (outcome === "auth") this.block(id, "token");
     const ms = this.cooldownsFor[outcome];
     this.cooldowns.set(id, { until: this.now() + ms, reason: detail || outcome });
+    this.emit();
     // NOTE: deliberately no `deepseekAccounts.pause()` here. The Chrome bridge heartbeats
     // every few seconds and `upsert()` treats a heartbeat as "healthy again", which would
     // clear a paused flag almost immediately. Cooldown is tracked here instead, where the
@@ -145,6 +166,38 @@ export class DeepSeekRotator {
   /** Clear a cooldown (e.g. the user re-paired that account). */
   clear(id: string): void { this.cooldowns.delete(id); }
 
+  /** Park a profile until the user fixes it (captcha solved / token re-linked). */
+  block(id: string, kind: BlockKind): void {
+    if (!id) return;
+    this.blocked.set(id, kind);
+    this.emit();
+  }
+
+  /** Why is this profile parked? null = it is not. */
+  blockKind(id: string): BlockKind | null { return this.blocked.get(id) || null; }
+
+  /**
+   * The user pressed "Solved" (captcha) or added a fresh token. The profile rejoins the
+   * queue immediately: both the block and any leftover cool-down are cleared.
+   */
+  unblock(id: string): void {
+    if (!id) return;
+    this.blocked.delete(id);
+    this.cooldowns.delete(id);
+    this.lastUsedAt.delete(id);
+    this.emit();
+  }
+
+  /** Subscribe to state changes (UI). Returns an unsubscribe function. */
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+
+  private emit(): void {
+    for (const fn of [...this.listeners]) { try { fn(); } catch { /* a UI error must never break routing */ } }
+  }
+
   /** Is any account usable right now? Never advances the ring (unlike pick()). */
   hasAvailable(exclude?: ReadonlySet<string>): boolean {
     return this.ring().some(({ id }) => !(exclude && exclude.has(id)) && this.eligible(id));
@@ -157,8 +210,8 @@ export class DeepSeekRotator {
       const cool = this.cooldowns.get(id);
       const spacing = (this.lastUsedAt.get(id) || 0) + this.minIntervalMs;
       const ready = Math.max(cool ? cool.until : 0, spacing);
-      // A paused or leased account cannot be counted on: skip it entirely.
-      if (this.isPaused(id) || this.leases.has(id)) continue;
+      // A parked, paused or leased account cannot be counted on: skip it entirely.
+      if (this.blocked.has(id) || this.isPaused(id) || this.leases.has(id)) continue;
       const wait = Math.max(0, ready - this.now());
       if (wait < best) best = wait;
     }
@@ -176,8 +229,20 @@ export class DeepSeekRotator {
     const deadline = this.now() + maxWaitMs;
     for (;;) {
       if (signal?.aborted) throw abortError();
-      if (this.hasAvailable()) return;
-      if (!this.ring().length) throw new Error("No DeepSeek account is linked yet. Link a Chrome profile first.");
+      if (this.hasAvailable()) { this.clearQueue(); return; }
+      if (!this.ring().length) { this.clearQueue(); throw new Error("No DeepSeek account is linked yet. Link a Chrome profile first."); }
+      // Every profile parked by a captcha/invalid token: waiting will not help.
+      const usable = this.ring().filter(({ id }) => !this.blocked.has(id));
+      if (!usable.length) {
+        this.clearQueue();
+        const kinds = [...new Set([...this.blocked.values()])];
+        throw new Error(
+          kinds.includes("token")
+            ? "Every DeepSeek profile has been parked: a session token was invalidated. Open that Chrome profile, log in again, paste the token into the profile panel, then tap Add."
+            : "Every DeepSeek profile has been parked by a captcha. Open each Chrome profile, solve the captcha, then tap Solved in the profile panel."
+        );
+      }
+      if (!this.queue) { this.queue = { since: this.now(), until: this.now() + this.nextReadyIn() }; this.emit(); }
       const wait = Math.min(this.nextReadyIn(), Math.max(0, deadline - this.now()));
       if (!Number.isFinite(wait) || this.now() + wait > deadline) {
         throw new Error(
@@ -185,8 +250,16 @@ export class DeepSeekRotator {
           "Solve the captcha / re-link the profile, then press Continue."
         );
       }
+      this.queue = { since: this.queue?.since ?? this.now(), until: this.now() + wait };
+      this.emit();
       await this.sleep(Math.max(50, wait), signal);
     }
+  }
+
+  private clearQueue(): void {
+    if (!this.queue) return;
+    this.queue = null;
+    this.emit();
   }
 
   /** Abortable sleep, so Stop cancels a queued turn immediately. */
@@ -214,13 +287,14 @@ export class DeepSeekRotator {
   }
 
   /** Diagnostic snapshot for the dashboard/log. */
-  snapshot(): { accountId: string; label: string; paused: boolean; coolingUntil: number; reason: string | null; leased: boolean }[] {
+  snapshot(): { accountId: string; label: string; paused: boolean; blocked: BlockKind | null; coolingUntil: number; reason: string | null; leased: boolean }[] {
     return this.ring().map(({ id, label }) => {
       const cool = this.cooldowns.get(id);
       return {
         accountId: id,
         label,
         paused: this.isPaused(id),
+        blocked: this.blocked.get(id) || null,
         coolingUntil: cool && cool.until > this.now() ? cool.until : 0,
         reason: cool ? cool.reason : null,
         leased: this.leases.has(id),
@@ -234,6 +308,9 @@ export class DeepSeekRotator {
     this.cooldowns.clear();
     this.leases.clear();
     this.lastUsedAt.clear();
+    this.blocked.clear();
+    this.queue = null;
+    this.emit();
   }
 
   /** Persisted cursor, so rotation resumes where it left off. */

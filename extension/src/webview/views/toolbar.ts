@@ -3,7 +3,7 @@ import { state } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { MODELS, modelLabel, GatewayModel } from "../../shared/models";
-import type { GatewayMode } from "../../shared/protocol";
+import type { GatewayMode, DeepSeekAccountView, DeepSeekQueueView } from "../../shared/protocol";
 import { openLinkWizard } from "./linkWizard";
 
 /** Build/Plan/Teach switch and model picker (in the composer). */
@@ -163,10 +163,100 @@ export function renderHealth(ok: boolean) {
 }
 
 
-/** Multi-account summary: which accounts are linked and which are captcha-paused. */
-export function renderDeepseekAccounts(accounts: { label: string; paused: boolean }[]) {
+/**
+ * DeepSeek profile panel.
+ *
+ * Each linked Chrome profile gets a row with its live state. Two states need the user:
+ *   - captcha → "Open this profile, solve it, then tap Solved"  [Solved]
+ *   - token   → "Log in again, copy the token, then add it"     [input] [Add]
+ * A parked profile stays out of the rotation until it is cleared, and a queued turn shows
+ * as a waiting banner so it is obvious why nothing is happening yet.
+ */
+let panelAccounts: DeepSeekAccountView[] = [];
+let panelQueue: DeepSeekQueueView | null = null;
+/** Typed-but-not-yet-added tokens, kept across repaints. */
+const tokenDrafts: Record<string, string> = {};
+let ticking = false;
+
+function secsLeft(until: number): number {
+  return Math.max(0, Math.round((until - Date.now()) / 1000));
+}
+
+export function renderDeepseekAccounts(accounts: DeepSeekAccountView[], queue?: DeepSeekQueueView | null) {
+  panelAccounts = accounts || [];
+  panelQueue = queue ?? null;
+  paintPanel();
+  // The countdowns are absolute timestamps, so tick locally instead of waiting for the host.
+  if (!ticking && panelAccounts.length) {
+    ticking = true;
+    setInterval(() => {
+      if (!panelAccounts.length && !panelQueue) return;
+      paintPanel();
+    }, 1000);
+  }
+}
+
+const STATUS_DOT: Record<string, string> = {
+  ready: "#3fb950", resting: "#8b949e", captcha: "#d29922", token: "#f85149", paused: "#8b949e",
+};
+
+function paintPanel() {
   const el = document.getElementById("deepseekAccountsSummary");
   if (!el) return;
-  if (!accounts || !accounts.length) { el.textContent = ""; return; }
-  el.textContent = accounts.map((a) => a.label + (a.paused ? " (paused)" : "")).join("  ·  ");
+  if (!panelAccounts.length && !panelQueue) { el.textContent = ""; return; }
+
+  const parts: string[] = [];
+
+  if (panelQueue) {
+    const left = secsLeft(panelQueue.until);
+    parts.push(`<div style="margin-bottom:8px;padding:6px 8px;border-radius:8px;background:#1d2433;border:1px solid #2d3a52;font-size:11px">
+      ⏳ <strong>Queued</strong> — every profile is cooling down. Sending in ${left}s.
+    </div>`);
+  }
+
+  for (const a of panelAccounts) {
+    const dot = STATUS_DOT[a.status] || "#8b949e";
+    const detail = a.status === "resting" && a.until ? `Resting — free in ${secsLeft(a.until)}s` : a.detail;
+    let actions = "";
+    if (a.status === "captcha") {
+      actions = `<button type="button" data-solved="${esc(a.id)}" style="margin-top:5px;padding:5px 10px;border-radius:7px;border:0;background:#d29922;color:#111;font-weight:600;cursor:pointer">Solved</button>`;
+    } else if (a.status === "token") {
+      actions = `<div style="display:flex;gap:6px;margin-top:5px">
+        <input data-token="${esc(a.id)}" placeholder="Paste token" value="${esc(tokenDrafts[a.id] || "")}"
+          style="flex:1;min-width:0;padding:5px 7px;border-radius:7px;border:1px solid #333;background:#0d0d0d;color:#eee;font-size:11px">
+        <button type="button" data-add="${esc(a.id)}" style="padding:5px 10px;border-radius:7px;border:0;background:#4f8cff;color:#fff;font-weight:600;cursor:pointer">Add</button>
+      </div>`;
+    }
+    parts.push(`<div style="padding:6px 4px;border-bottom:1px solid #1e1e1e">
+      <div style="display:flex;align-items:center;gap:6px">
+        <span style="width:7px;height:7px;border-radius:50%;background:${dot};flex:none"></span>
+        <strong style="font-size:11px">${esc(a.label)}</strong>
+      </div>
+      <small style="opacity:.8;display:block;margin-top:2px">${esc(detail)}</small>
+      ${actions}
+    </div>`);
+  }
+
+  el.innerHTML = parts.join("");
+
+  el.querySelectorAll("[data-solved]").forEach((b) => b.addEventListener("click", () => {
+    const id = (b as HTMLElement).dataset.solved || "";
+    send({ type: "dsAccountSolved", accountId: id } as any);
+    toast("Profile marked solved — rejoining the queue");
+  }));
+
+  el.querySelectorAll("[data-token]").forEach((i) => i.addEventListener("input", () => {
+    const id = (i as HTMLInputElement).dataset.token || "";
+    tokenDrafts[id] = (i as HTMLInputElement).value;
+  }));
+
+  el.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => {
+    const id = (b as HTMLElement).dataset.add || "";
+    const input = el.querySelector(`[data-token="${id}"]`) as HTMLInputElement | null;
+    const token = (input?.value || tokenDrafts[id] || "").trim();
+    if (!token) { toast("Paste the token first (bridge popup → Copy token)"); return; }
+    send({ type: "dsAccountToken", accountId: id, token } as any);
+    toast("Testing that token…");
+    delete tokenDrafts[id];
+  }));
 }

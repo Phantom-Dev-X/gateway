@@ -194,7 +194,7 @@ function onHost(msg: ToWebview) {
     case "init":
       renderMode(msg.mode);
       renderModel(msg.model);
-      renderDeepseekAccounts((msg as any).deepseekAccounts || []);
+      renderDeepseekAccounts((msg as any).deepseekAccounts || [], (msg as any).deepseekQueue ?? null);
       renderPermissions(msg.permissions);
       if (msg.textSizes) { applyTextSizes(msg.textSizes); renderTextSizes(textSizes()); }
       state.rootName = msg.rootName;
@@ -205,7 +205,7 @@ function onHost(msg: ToWebview) {
     case "branch": { const b = $("#branchName"); b.hidden = !msg.branch; b.textContent = msg.branch || ""; break; }
     case "health": renderHealth(msg.ok); break;
     case "state": renderMode(msg.mode); break;
-    case "deepseekAccounts": renderDeepseekAccounts(msg.accounts || []); break;
+    case "deepseekAccounts": renderDeepseekAccounts(msg.accounts || [], (msg as any).queue ?? null); break;
     case "dsLinkState": renderLinkWizardState(msg); break;
     case "model": renderModel(msg.model); break;
     case "permissions": renderPermissions(msg.permissions); break;

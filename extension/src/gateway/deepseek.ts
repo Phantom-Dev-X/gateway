@@ -463,6 +463,21 @@ export class DeepSeekConnection {
   }
   hasLogin(): boolean { return !!this.login?.token; }
 
+  /**
+   * Check whether the stored token still works, without sending any message.
+   * Uses the authenticated POW-challenge endpoint: a rejected token fails with 401 here,
+   * a good one returns a challenge we simply discard.
+   */
+  async checkLogin(signal?: AbortSignal): Promise<{ ok: boolean; error?: string }> {
+    if (!this.hasLogin()) return { ok: false, error: "No token to check." };
+    try {
+      await this.post("/api/v0/chat/create_pow_challenge", { target_path: "/api/v0/chat/completion" }, signal);
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || err).slice(0, 300) };
+    }
+  }
+
   /** The login this connection currently sends with (pool/UI use). */
   currentLogin(): DeepSeekLogin | undefined { return this.login; }
 

@@ -62,12 +62,7 @@ export class DeepSeekProvider implements ModelProvider {
           // Every profile has been used and is still cooling down. QUEUE the turn and
           // send it the moment one frees up, instead of failing.
           if (lastErr) break;
-          const wait = deepseekRotator.nextReadyIn();
-          if (Number.isFinite(wait) && wait > 1500) {
-            try {
-              onChatGPTCorrection?.(`queued: next profile free in ${Math.round(wait / 1000)}s`);
-            } catch { /* */ }
-          }
+          // The profile panel shows the queue and its countdown, so nothing more to say here.
           await deepseekRotator.waitForSlot(signal);
           target = deepseekRotator.pick(tried);
           if (!target) break;

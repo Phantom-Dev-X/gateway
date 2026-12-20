@@ -193,6 +193,15 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
       self.post({ type: "notice", caption: `DeepThink ${msg.enabled ? "on" : "off"}`, text: `DeepSeek DeepThink is ${msg.enabled ? "on for this chat" : "off for this chat"}. It applies to your next requests in this chat.` });
       break;
     }
+    case "dsAccountSolved": {
+      self.dsMarkSolved(String((msg as any).accountId || ""));
+      break;
+    }
+    case "dsAccountToken": {
+      // Async: the token is tested against DeepSeek before the profile rejoins.
+      void self.dsAddToken(String((msg as any).accountId || ""), String((msg as any).token || ""));
+      break;
+    }
     case "dsLinkGet":
       self.postDsLinkState();
       break;

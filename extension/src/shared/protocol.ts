@@ -291,15 +291,31 @@ export interface SupabaseStateView {
   undo?: SupabaseUndoView;
 }
 
-export interface DeepSeekAccountView { label: string; paused: boolean }
+/**
+ * One linked DeepSeek profile, as shown in the profile panel.
+ * `status` drives what the panel offers: a "Solved" button for a captcha, a token box for
+ * an invalidated login, a countdown while it rests.
+ */
+export interface DeepSeekAccountView {
+  id: string;
+  label: string;
+  status: "ready" | "resting" | "captcha" | "token" | "paused";
+  /** Human sentence shown under the profile name. */
+  detail: string;
+  /** For status "resting": when it frees up, so the panel can tick down locally. */
+  until?: number;
+}
+
+/** A turn waiting for a profile's cool-down to finish. */
+export interface DeepSeekQueueView { waiting: number; until: number }
 export interface DeepSeekProfileView { dir: string; name: string }
 
 export type ToWebview =
-  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes; deepthink?: boolean; deepseekAccounts?: DeepSeekAccountView[] }
+  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes; deepthink?: boolean; deepseekAccounts?: DeepSeekAccountView[]; deepseekQueue?: DeepSeekQueueView | null }
   | { type: "health"; ok: boolean }
   | { type: "state"; mode: GatewayMode }
   | { type: "chatgptState"; profileConfigured: boolean; connected: boolean; connecting: boolean }
-  | { type: "deepseekAccounts"; accounts: DeepSeekAccountView[] }
+  | { type: "deepseekAccounts"; accounts: DeepSeekAccountView[]; queue?: DeepSeekQueueView | null }
   | { type: "dsLinkState"; profiles: DeepSeekProfileView[]; linking: boolean; busy: boolean; progress: string[]; current: string | null }
   | { type: "model"; model: GatewayModel }
   | { type: "permissions"; permissions: Permissions }
@@ -408,6 +424,10 @@ export type FromWebview =
   | { type: "setModel"; model: GatewayModel }
   | { type: "deepseekThink"; enabled: boolean }
   | { type: "deepseekConnect" }
+  /** The user solved the captcha in that Chrome profile. */
+  | { type: "dsAccountSolved"; accountId: string }
+  /** A fresh token pasted for a profile whose login was invalidated. */
+  | { type: "dsAccountToken"; accountId: string; token: string }
   | { type: "dsLinkGet" }
   | { type: "dsLinkStart"; selections: { dir: string; name: string }[] }
   | { type: "dsLinkNext" }
