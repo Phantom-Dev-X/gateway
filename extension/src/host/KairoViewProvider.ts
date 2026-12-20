@@ -19,7 +19,6 @@ import { chatGPTConnection } from "../gateway/chatgpt";
 import { deepseekConnection } from "../gateway/deepseek";
 import { deepseekAccounts } from "../gateway/deepseek-accounts";
 import { chromeUserDataDir, listChromeProfiles, chromeExecutable, openChromeProfile, LinkSession } from "./chromeProfiles";
-import { setWorkerReportHandler } from "../gateway/deepseek-workers";
 import { isFinalizeCommand } from "../agent/plan";
 import { AgentLoop } from "../agent/loop";
 import { routeMessage } from "./messageRouter";
@@ -440,7 +439,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
 
   private dsAccountList() {
     try {
-      return deepseekAccounts.list().map((a) => ({ label: a.label, role: a.role, paused: a.paused }));
+      return deepseekAccounts.list().map((a) => ({ label: a.label, paused: a.paused }));
     } catch { return []; }
   }
 
@@ -463,34 +462,17 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       try { prevOnLogin?.(login, id); } catch { /* */ }
       this.dsLinkOnLogin(id);
       try {
-        // the main (boss) chat must always carry the boss profile's CURRENT token
-        if (deepseekAccounts.get(id)?.role === "boss") {
+        // The main chat keeps using the FIRST registered account until it is re-paired,
+        // so a heartbeat from another Chrome profile never flips the active account.
+        if (deepseekConnection.accountId === id) {
           deepseekConnection.setLogin(login);
-          deepseekConnection.accountId = id;
         }
       } catch { /* */ }
       this.post({ type: "deepseekAccounts", accounts: this.dsAccountList() });
     };
-    // Batch 4: finished worker jobs report back into the chat that dispatched them.
-    // If that chat is busy the report waits in the queue; either way the boss sees it
-    // and can assign the next task, wait, or wrap up.
-    setWorkerReportHandler((r) => {
-      const head = `WORKER REPORT \u2014 "${r.job.label}" ${r.ok ? "finished" : "did not finish"} (${r.steps} steps, its own account; task: ${r.job.task.slice(0, 220)}${r.job.task.length > 220 ? "\u2026" : ""})`;
-      const text = `${head}:\n${r.report}\n\nContinue managing this work: assign the next task (assign_task), wait for other workers, or wrap up if everything is done.`;
-      const chatId = r.job.chatId;
-      if (!chatId || !this.chats.get(chatId)) {
-        this.post({ type: "notice", caption: "Worker report", text });
-        return;
-      }
-      try {
-        this.enqueue({ chatId, kind: "send", text, attachments: [], model: this.model, mode: this.mode });
-      } catch {
-        this.post({ type: "notice", caption: "Worker report", text });
-      }
-    });
-    deepseekConnection.resolveAccountId = () => deepseekConnection.accountId || deepseekAccounts.bossId();
+    deepseekConnection.resolveAccountId = () => deepseekConnection.accountId || deepseekAccounts.primaryId();
     deepseekConnection.onFallbackNeeded = (sessionId) => {
-      try { if (!deepseekConnection.accountId) deepseekConnection.accountId = deepseekAccounts.bossId(); } catch { /* */ }
+      try { if (!deepseekConnection.accountId) deepseekConnection.accountId = deepseekAccounts.primaryId(); } catch { /* */ }
       this.dsRescueFor(deepseekConnection.accountId, sessionId);
     };
     deepseekAccounts.onFallbackNeeded = (accountId, sessionId) => this.dsRescueFor(accountId, sessionId);
@@ -502,8 +484,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const meta = accountId ? deepseekAccounts.get(accountId) : null;
     let accDir = meta?.profilePath || "";
     if (!accDir) {
-      accDir = deepseekAccounts.list().find((x) => x.role === "boss" && x.profilePath)?.profilePath
-        || deepseekAccounts.list().find((x) => x.profilePath)?.profilePath || "";
+      accDir = deepseekAccounts.list().find((x) => x.profilePath)?.profilePath || "";
     }
     try {
       this.post({ type: "notice", caption: "DeepSeek needs a captcha", text: `Chrome is opening "${meta?.label || accDir || "the linked profile"}" at this chat. Solve the captcha there if one appears — Kairo sends the message through the page and continues automatically. Nothing is lost; the conversation stays here.` });
@@ -515,12 +496,12 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     } catch { /* */ }
   }
 
-  /* ---------------- Chrome profile link wizard (Batch 3) ---------------- */
+  /* ---------------- Chrome profile link wizard ---------------- */
 
   private dsLink: {
-    queue: { dir: string; name: string; role: "boss" | "worker" }[];
+    queue: { dir: string; name: string }[];
     i: number;
-    current: { dir: string; name: string; role: "boss" | "worker" } | null;
+    current: { dir: string; name: string } | null;
     session: LinkSession;
     progress: string[];
     busy: boolean;
@@ -588,10 +569,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     try {
       deepseekAccounts.relabel(hit, item.name);
       deepseekAccounts.replaceByLabel(item.name, hit);
-      deepseekAccounts.setRole(hit, item.role);
-        deepseekAccounts.setProfile(hit, item.dir);
+      deepseekAccounts.setProfile(hit, item.dir);
     } catch { /* */ }
-    link.progress.push(`\u2713 "${item.name}" linked as ${item.role === "boss" ? "Boss" : "Worker"}`);
+    link.progress.push(`\u2713 "${item.name}" linked`);
     this.postDsLinkState();
     setTimeout(() => this.dsLinkAdvance(), 1500);
   }

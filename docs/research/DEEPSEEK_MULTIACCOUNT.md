@@ -1,3 +1,10 @@
+> **STATUS: REMOVED.** The boss/worker delegation described below no longer exists in the
+> code. `deepseek-workers.ts`, `worker-sandbox.ts`, the `assign_task` / `worker_changes`
+> tools and the boss/worker account roles were deleted. See
+> [`docs/architecture/DEEPSEEK-ORCHESTRATION-REMOVED.md`](../architecture/DEEPSEEK-ORCHESTRATION-REMOVED.md)
+> for what was removed, what stayed, and the seams left for a rebuild.
+> The text below is kept as a historical record of the old design.
+
 # DeepSeek multi-account workers (0.16.65 → 0.16.94)
 
 The DeepSeek backend runs a **boss + worker pool**: one Chrome profile = one DeepSeek

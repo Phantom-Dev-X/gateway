@@ -199,11 +199,9 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
     case "dsLinkStart": {
       const selections = Array.isArray(msg.selections) ? msg.selections : [];
       const queue = selections
-        .filter((x: any) => x && typeof x.dir === "string" && (x.role === "boss" || x.role === "worker"))
-        .map((x: any) => ({ dir: String(x.dir), name: String(x.name || x.dir), role: x.role as "boss" | "worker" }));
+        .filter((x: any) => x && typeof x.dir === "string")
+        .map((x: any) => ({ dir: String(x.dir), name: String(x.name || x.dir) }));
       if (!queue.length) { self.post({ type: "notice", caption: "Link profiles", text: "Pick at least one profile to link." }); break; }
-      // Boss first so the main account lands before the workers.
-      queue.sort((a: any, b: any) => (a.role === "boss" ? -1 : 0) - (b.role === "boss" ? -1 : 0));
       self.dsLink = {
         queue, i: 0, current: null,
         session: new LinkSession(deepseekAccounts.list().map((a) => a.id)),
@@ -224,7 +222,6 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
     }
     case "dsLinkToken": {
       const raw = String(msg.token || "").trim();
-      const role: "boss" | "worker" = msg.role === "boss" ? "boss" : "worker";
       if (!raw) break;
       try {
         let parsed: any = {};
@@ -242,14 +239,13 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
           timezoneOffset: typeof parsed.timezoneOffset === "number" ? parsed.timezoneOffset : undefined,
         };
         const id = deepseekAccounts.upsert(login);
-        deepseekAccounts.relabel(id, `Pasted ${role}`);
-        deepseekAccounts.replaceByLabel(`Pasted ${role}`, id);
-        deepseekAccounts.setRole(id, role);
+        deepseekAccounts.relabel(id, "Pasted account");
+        deepseekAccounts.replaceByLabel("Pasted account", id);
         if (!deepseekConnection.accountId) {
           deepseekConnection.setLogin(login);
           deepseekConnection.accountId = id;
         }
-        self.post({ type: "notice", caption: "Account linked", text: `Token accepted \u2014 linked as ${role === "boss" ? "Boss" : "Worker"}. The bridge in that Chrome profile keeps it fresh automatically.` });
+        self.post({ type: "notice", caption: "Account linked", text: "Token accepted \u2014 account linked. The bridge in that Chrome profile keeps it fresh automatically." });
         self.post({ type: "deepseekAccounts", accounts: self.dsAccountList() });
       } catch {
         self.post({ type: "notice", caption: "Token not accepted", text: "Open the Kairo bridge popup in that profile, press Copy token, and paste the whole value here (the login JSON also works)." });

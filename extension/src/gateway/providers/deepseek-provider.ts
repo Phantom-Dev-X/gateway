@@ -1,5 +1,5 @@
 import { deepseekConnection } from "../deepseek";
-import { parseDeepSeekActionReply } from "../deepseek-workers";
+import { parseDeepSeekActionReply } from "../deepseek-reply";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, ModelProvider } from "./types";
 
 /**

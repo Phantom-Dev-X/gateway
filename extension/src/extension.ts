@@ -6,7 +6,6 @@ import { watchEditorBuffers } from "./tools/editorBuffers";
 import { chatGPTConnection } from "./gateway/chatgpt";
 import { deepseekConnection, createFileLogger, deepSeekAccountId } from "./gateway/deepseek";
 import { deepseekAccounts } from "./gateway/deepseek-accounts";
-import { purgeStaleSandboxes } from "./tools/worker-sandbox";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
 
 let provider: KairoViewProvider | undefined;
@@ -21,8 +20,8 @@ export function activate(context: vscode.ExtensionContext) {
   const dsLogPath = path.join(context.globalStorageUri.fsPath, "deepseek-diag", "deepseek-log.jsonl");
   deepseekConnection.logger = createFileLogger(dsLogPath);
 
-  // Multi-account pool (Batch 1): every bridge heartbeat from any Chrome profile
-  // registers its account here. The first account is the boss; the rest are workers.
+  // Account registry: every bridge heartbeat from any Chrome profile registers its
+  // account here. Accounts are peers - no boss/worker roles.
   deepseekAccounts.initialize(context.workspaceState, deepseekConnection.logger);
   deepseekConnection.onLogin = (login, id) => {
     try {
@@ -30,13 +29,6 @@ export function activate(context: vscode.ExtensionContext) {
       if (!deepseekConnection.accountId) deepseekConnection.accountId = id;
     } catch { /* */ }
   };
-
-  // Worker sandboxes from sessions past: decided ones are removed on accept/reject;
-  // anything left undecided for over a week is stale and cleaned up here.
-  try {
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    if (root) purgeStaleSandboxes(root);
-  } catch { /* */ }
   context.subscriptions.push(vscode.commands.registerCommand("kairo.openDeepseekLog", async () => {
     try {
       fs.mkdirSync(path.dirname(dsLogPath), { recursive: true });

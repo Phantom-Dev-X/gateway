@@ -291,7 +291,7 @@ export interface SupabaseStateView {
   undo?: SupabaseUndoView;
 }
 
-export interface DeepSeekAccountView { label: string; role: "boss" | "worker"; paused: boolean }
+export interface DeepSeekAccountView { label: string; paused: boolean }
 export interface DeepSeekProfileView { dir: string; name: string }
 
 export type ToWebview =
@@ -409,9 +409,9 @@ export type FromWebview =
   | { type: "deepseekThink"; enabled: boolean }
   | { type: "deepseekConnect" }
   | { type: "dsLinkGet" }
-  | { type: "dsLinkStart"; selections: { dir: string; name: string; role: "boss" | "worker" }[] }
+  | { type: "dsLinkStart"; selections: { dir: string; name: string }[] }
   | { type: "dsLinkNext" }
-  | { type: "dsLinkToken"; token: string; role?: "boss" | "worker" }
+  | { type: "dsLinkToken"; token: string }
   | { type: "dsLinkStop" }
   | { type: "setMode"; mode: GatewayMode }
   | { type: "setPermission"; key: PermissionKey; value: boolean }

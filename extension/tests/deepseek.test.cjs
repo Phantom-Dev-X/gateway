@@ -532,33 +532,27 @@ test('account identity is stable per login and separates accounts', () => {
   assert.match(deepSeekAccountId(a), /^ds-/);
 });
 
-test('account pool: first login is boss, others workers; paused accounts get no work', () => {
+test('account pool: accounts are peers; paused accounts are skipped for work', () => {
   const pool = new DeepSeekAccountPool();
   pool.initialize(fakeStore());
-  const boss = pool.upsert({ token: 'boss-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', deviceId: 'devBoss01' });
-  const worker = pool.upsert({ token: 'worker-token-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', deviceId: 'devWork01' });
-  assert.notEqual(boss, worker);
-  assert.equal(pool.get(boss).role, 'boss');
-  assert.equal(pool.get(worker).role, 'worker');
-  assert.equal(pool.bossId(), boss);
+  const a = pool.upsert({ token: 'token-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', deviceId: 'devAAAA01' });
+  const b = pool.upsert({ token: 'token-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', deviceId: 'devBBBB01' });
+  assert.notEqual(a, b);
   assert.equal(pool.list().length, 2);
+  assert.equal(pool.primaryId(), a, 'the first registered account is the fallback identity');
   // re-pairing the same account (heartbeat) never duplicates and clears pauses
-  pool.pause(boss, 'captcha');
-  assert.equal(pool.upsert({ token: 'boss-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', deviceId: 'devBoss01' }), boss);
+  pool.pause(a, 'captcha');
+  assert.equal(pool.upsert({ token: 'token-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', deviceId: 'devAAAA01' }), a);
   assert.equal(pool.list().length, 2);
-  assert.equal(pool.get(boss).paused, false, 'a live heartbeat proves the account is healthy again');
+  assert.equal(pool.get(a).paused, false, 'a live heartbeat proves the account is healthy again');
   // paused accounts are skipped when distributing work
-  pool.pause(worker, 'captcha');
-  assert.equal(pool.pick(), boss, 'the paused worker is skipped');
-  pool.resume(worker);
-  pool.touch(boss);
-  assert.equal(pool.pick(), worker, 'least-recently-used healthy account picks up the next job');
-  pool.touch(worker);
-  assert.equal(pool.pick(), boss);
-  // roles can move
-  pool.setRole(worker, 'boss');
-  assert.equal(pool.get(boss).role, 'worker');
-  assert.equal(pool.bossId(), worker);
+  pool.pause(b, 'captcha');
+  assert.equal(pool.pick(), a, 'the paused account is skipped');
+  pool.resume(b);
+  pool.touch(a);
+  assert.equal(pool.pick(), b, 'least-recently-used healthy account picks up the next job');
+  pool.touch(b);
+  assert.equal(pool.pick(), a);
 });
 
 test('the rescue queue only serves items to their own account', async () => {
@@ -625,7 +619,7 @@ Module._load = function (r, p, i) { return r === 'vscode' ? vscodeMock : oldModu
 const workerCombo = (() => {
   const code = esbuild.buildSync({
     stdin: {
-      contents: 'export { executeTool, TOOLS } from "./src/tools/index"; export { deepseekAccounts } from "./src/gateway/deepseek-accounts"; export { runWorkerTask, parseDeepSeekActionReply, startWorkerJob, setWorkerReportHandler, listWorkerJobs } from "./src/gateway/deepseek-workers"; export { runWithContext } from "./src/tools/runContext"; export { DeepSeekConnection } from "./src/gateway/deepseek";',
+      contents: 'export { executeTool, TOOLS } from "./src/tools/index"; export { deepseekAccounts } from "./src/gateway/deepseek-accounts"; export { parseDeepSeekActionReply } from "./src/gateway/deepseek-reply"; export { runWithContext } from "./src/tools/runContext"; export { DeepSeekConnection } from "./src/gateway/deepseek";',
       resolveDir: process.cwd(), loader: 'ts',
     },
     bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'],
@@ -633,263 +627,12 @@ const workerCombo = (() => {
   const m = new Module(path.resolve('tests/worker-combo.cjs'), module); m.filename = path.resolve('tests/worker-combo.cjs'); m.paths = module.paths; m._compile(code, m.filename);
   return m.exports;
 })();
-const { executeTool, deepseekAccounts, runWorkerTask } = workerCombo;
+const { executeTool, deepseekAccounts } = workerCombo;
 
-const workerReadTool = [{ function: { name: 'read_file', description: 'Read a file.', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } }];
-
-test('runWorkerTask: the worker runs real tool steps and reports back', async () => {
-  const replies = [
-    JSON.stringify({ status: 'needs_results', actions: [{ action: 'read_file', arguments: { path: 'tests/fixtures/deepseek-completion-sse.txt' } }] }),
-    JSON.stringify({ status: 'complete', answer: 'The fixture is an SSE capture. Task done.' }),
-  ];
-  let n = 0;
-  const conn = workerCombo.DeepSeekConnection ? new workerCombo.DeepSeekConnection() : freshConn();
-  conn.setLogin({ token: 'worker-tok-wwww', deviceId: 'w-1' });
-  conn.setFetch(makeFetch(() => sseStream(sseFor(replies[n++]))));
-  const executed = [];
-  const r = await runWorkerTask({
-    conn, accountId: 'acc-W', task: 'Read the fixture and tell me what it is.',
-    tools: workerReadTool,
-    executeTool: async (name, args) => { executed.push([name, args]); return { ok: true, output: '1\tfake line' }; },
-    maxSteps: 5,
-  });
-  assert.equal(r.ok, true);
-  assert.match(r.report, /Task done/);
-  assert.deepEqual(executed, [['read_file', { path: 'tests/fixtures/deepseek-completion-sse.txt' }]]);
-  assert.equal(r.steps, 2, 'one tool step + one finish step');
-});
-
-test('runWorkerTask: an invalid worker reply is corrected once, never blindly retried', async () => {
-  const replies = [
-    'Sure thing! {broken',
-    JSON.stringify({ status: 'complete', answer: 'Recovered.' }),
-  ];
-  let n = 0;
-  const conn = new workerCombo.DeepSeekConnection();
-  conn.setLogin({ token: 'worker-tok-cccc', deviceId: 'w-2' });
-  conn.setFetch(makeFetch((calls, body) => {
-    const r = sseStream(sseFor(replies[n++]));
-    return r;
-  }));
-  const r = await runWorkerTask({
-    conn, accountId: 'acc-W2', task: 'do it', tools: workerReadTool,
-    executeTool: async () => ({ ok: true, output: '' }), maxSteps: 5,
-  });
-  assert.equal(r.ok, true);
-  assert.match(r.report, /Recovered/);
-  assert.equal(r.steps, 2);
-});
-
-test('runWorkerTask: a runaway worker is cut at the step cap with an honest report', async () => {
-  const conn = new workerCombo.DeepSeekConnection();
-  conn.setLogin({ token: 'worker-tok-dddd', deviceId: 'w-3' });
-  conn.setFetch(makeFetch(() => sseStream(sseFor(JSON.stringify({ status: 'needs_results', actions: [{ action: 'read_file', arguments: { path: 'package.json' } }] })))));
-  const r = await runWorkerTask({
-    conn, accountId: 'acc-W3', task: 'loop forever', tools: workerReadTool,
-    executeTool: async () => ({ ok: true, output: 'ok' }), maxSteps: 3,
-  });
-  assert.equal(r.ok, false);
-  assert.equal(r.steps, 3);
-  assert.match(r.report, /stopped after 3 steps/);
-});
-
-test('assign_task: the boss dispatches to a named worker and gets the report', async () => {
-  const login = { token: 'worker-tok-eeee', deviceId: 'w-4' };
-  const id = deepseekAccounts.upsert(login);
-  deepseekAccounts.conn(id).setFetch(makeFetch(() => sseStream(sseFor(JSON.stringify({ status: 'complete', answer: 'Installed the widget.' })))));
-  const r = await executeTool('assign_task', JSON.stringify({ task: 'Install the widget.', worker: 'Account 1' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(r.ok, true);
-  assert.match(r.output, /finished/);
-  assert.match(r.output, /Installed the widget/);
-});
-
-test('assign_task: unknown and paused workers fail with plain guidance', async () => {
-  const bad = await executeTool('assign_task', JSON.stringify({ task: 'x', worker: 'Nobody 9' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(bad.ok, false);
-  assert.match(bad.output, /No worker account named/);
-  const id = deepseekAccounts.list()[0].id;
-  deepseekAccounts.pause(id, 'captcha');
-  const paused = await executeTool('assign_task', JSON.stringify({ task: 'x', worker: 'Account 1' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(paused.ok, false);
-  assert.match(paused.output, /paused/);
-  deepseekAccounts.resume(id);
-});
-
-test('assign_task is a real tool and stays out of worker hands', () => {
-  const { TOOLS } = workerCombo;
-  assert.ok(TOOLS.some((t) => t.function.name === 'assign_task'), 'the boss sees assign_task');
-  assert.equal(typeof executeTool, 'function');
-});
-
-test('assign_task wait:false: the boss continues now; the report lands in the dispatching chat', async () => {
-  const { setWorkerReportHandler, runWithContext } = workerCombo;
-  const login = { token: 'worker-tok-ffff', deviceId: 'w-5' };
-  const id = deepseekAccounts.upsert(login);
-  deepseekAccounts.conn(id).setFetch(makeFetch(() => sseStream(sseFor(JSON.stringify({ status: 'complete', answer: 'Background job done: tests added.' })))));
-  const reports = [];
-  setWorkerReportHandler((r) => reports.push(r));
-  try {
-    const r = await runWithContext({ chatId: 'chat-7', seen: new Map() }, () =>
-      executeTool('assign_task', JSON.stringify({ task: 'Add tests for the widget.', worker: id, wait: false }), async () => 'yes', 'http://127.0.0.1:4000'));
-    assert.equal(r.ok, true);
-    assert.match(r.output, /started in the background/);
-    for (let i = 0; i < 60 && !reports.length; i++) await new Promise((res) => setTimeout(res, 100));
-    assert.equal(reports.length, 1, 'the report arrives when the worker finishes');
-    assert.equal(reports[0].ok, true);
-    assert.match(reports[0].report, /tests added/);
-    assert.equal(reports[0].job.chatId, 'chat-7', 'the report routes to the dispatching chat');
-    assert.equal(reports[0].job.status, 'done');
-  } finally { setWorkerReportHandler(null); }
-});
-
-test('parallel workers: two wait:false dispatches run at once and both report in', async () => {
-  const { setWorkerReportHandler } = workerCombo;
-  const idA = deepseekAccounts.upsert({ token: 'worker-tok-gggg', deviceId: 'w-6' });
-  const idB = deepseekAccounts.upsert({ token: 'worker-tok-hhhh', deviceId: 'w-7' });
-  deepseekAccounts.conn(idA).setFetch(makeFetch(() => sseStream(sseFor(JSON.stringify({ status: 'complete', answer: 'Worker A done.' })))));
-  deepseekAccounts.conn(idB).setFetch(makeFetch(() => sseStream(sseFor(JSON.stringify({ status: 'complete', answer: 'Worker B done.' })))));
-  const reports = [];
-  setWorkerReportHandler((r) => reports.push(r));
-  try {
-    const a = await executeTool('assign_task', JSON.stringify({ task: 'Task A', worker: idA, wait: false }), async () => 'yes', 'http://127.0.0.1:4000');
-    const b = await executeTool('assign_task', JSON.stringify({ task: 'Task B', worker: idB, wait: false }), async () => 'yes', 'http://127.0.0.1:4000');
-    assert.equal(a.ok, true);
-    assert.equal(b.ok, true);
-    for (let i = 0; i < 60 && reports.length < 2; i++) await new Promise((res) => setTimeout(res, 100));
-    assert.equal(reports.length, 2, 'both workers report in');
-    const texts = reports.map((x) => x.report).join(' | ');
-    assert.match(texts, /Worker A done/);
-    assert.match(texts, /Worker B done/);
-    assert.equal(new Set(reports.map((x) => x.job.accountId)).size, 2, 'each ran on its own account');
-  } finally { setWorkerReportHandler(null); }
-});
 
 /* ---------------- Batch 5: captcha rotation + worker sandboxes + review ---------------- */
 
-const { createWorkerSandbox, collectSandboxChanges, applySandboxChanges, discardSandbox } = load('src/tools/worker-sandbox.ts', 'worker-sandbox-bundle');
-
-test('captcha rotation: a captcha-dropped worker continues on another account with its memory', async () => {
-  const failConn = new workerCombo.DeepSeekConnection();
-  failConn.setLogin({ token: 'worker-tok-rot1', deviceId: 'w-r1' });
-  failConn.setFetch(makeFetch(() => sseStream('event: close\ndata: {}\n'))); // every send drops (captcha)
-  const okConn = new workerCombo.DeepSeekConnection();
-  okConn.setLogin({ token: 'worker-tok-rot2', deviceId: 'w-r2' });
-  okConn.setFetch(makeFetch((calls, body) => sseStream(sseFor(JSON.stringify({ status: 'complete', answer: 'Finished on the second account.' })))));
-  const swaps = [];
-  const r = await runWorkerTask({
-    conn: failConn, accountId: 'acc-fail', task: 'Survive the captcha.', tools: workerReadTool,
-    executeTool: async () => ({ ok: true, output: '' }),
-    nextConn: (failedId) => { swaps.push(failedId); return swaps.length <= 2 ? { conn: okConn, accountId: 'acc-ok' } : null; },
-    maxSteps: 5,
-  });
-  assert.equal(r.ok, true);
-  assert.match(r.report, /second account/);
-  assert.deepEqual(swaps, ['acc-fail'], 'the failed account was rotated away exactly once');
-  assert.equal(r.accountId, 'acc-ok', 'the result reports the account that finished');
-});
-
-test('worker sandbox: file changes are staged, then accepted into the project or rejected', async () => {
-  const os = require('node:os');
-  const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-sbx-real-'));
-  try {
-    fs.writeFileSync(path.join(realRoot, 'existing.txt'), 'original content');
-    const sb = createWorkerSandbox('job-sbx1', realRoot);
-    assert.ok(fs.existsSync(path.join(sb.root, 'existing.txt')), 'the sandbox mirrors the project');
-    // the worker writes through the real tool machinery inside the sandbox context
-    const { runWithContext } = workerCombo;
-    const write = await runWithContext({ chatId: 'chat-sbx', seen: new Map(), sandboxRoot: sb.root }, () =>
-      executeTool('write_file', JSON.stringify({ path: 'new-from-worker.txt', content: 'staged change' }), async () => 'yes', 'http://127.0.0.1:4000'));
-    assert.equal(write.ok, true, write.output);
-    assert.ok(fs.existsSync(path.join(sb.root, 'new-from-worker.txt')));
-    assert.ok(!fs.existsSync(path.join(realRoot, 'new-from-worker.txt')), 'the real project is untouched');
-    const changes = collectSandboxChanges(sb);
-    assert.deepEqual(changes.map((c) => c.rel), ['new-from-worker.txt']);
-    assert.equal(changes[0].kind, 'added');
-    // accept = apply to the real project
-    const applied = applySandboxChanges(sb);
-    assert.deepEqual(applied, ['new-from-worker.txt']);
-    assert.equal(fs.readFileSync(path.join(realRoot, 'new-from-worker.txt'), 'utf8'), 'staged change');
-    discardSandbox(sb);
-  } finally { fs.rmSync(realRoot, { recursive: true, force: true }); }
-});
-
-test('worker_changes: the boss diffs, accepts or rejects staged work (real files safe)', async () => {
-  const id = deepseekAccounts.upsert({ token: 'worker-tok-sbx2', deviceId: 'w-s2' });
-  const replies = [
-    JSON.stringify({ status: 'needs_results', actions: [{ action: 'write_file', arguments: { path: 'review-me.txt', content: 'worker made this' } }] }),
-    JSON.stringify({ status: 'complete', answer: 'Wrote review-me.txt.' }),
-  ];
-  let n = 0;
-  deepseekAccounts.conn(id).setFetch(makeFetch(() => sseStream(sseFor(replies[n++]))));
-  const run = await executeTool('assign_task', JSON.stringify({ task: 'Create review-me.txt.', worker: id }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(run.ok, true, run.output);
-  const workId = (/"work-[^"]+"/.exec(run.output) || [])[0]?.replace(/"/g, '');
-  assert.ok(workId, 'the run returns a work id for review');
-  const realFile = path.resolve('review-me.txt');
-  assert.ok(!fs.existsSync(realFile), 'the real project does not have the file yet');
-  const diff = await executeTool('worker_changes', JSON.stringify({ job: workId, action: 'diff' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(diff.ok, true, diff.output);
-  assert.match(diff.output, /review-me\.txt \(added\)/);
-  assert.match(diff.output, /\+worker made this/);
-  const accept = await executeTool('worker_changes', JSON.stringify({ job: workId, action: 'accept' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(accept.ok, true, accept.output);
-  assert.match(accept.output, /Accepted/);
-  assert.equal(fs.readFileSync(realFile, 'utf8'), 'worker made this', 'accept applied the staged file');
-  fs.rmSync(realFile, { force: true });
-  const gone = await executeTool('worker_changes', JSON.stringify({ job: workId, action: 'diff' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(gone.ok, false, 'accepted work is no longer reviewable');
-});
-
-// Worker-sandbox tests stage files under .kairo/ in this directory — never leave them behind.
-test.after(() => {
-  try { fs.rmSync(path.resolve('.kairo'), { recursive: true, force: true }); } catch { /* */ }
-});
-
-test('stale sandbox cleanup + review survives a restart', async () => {
-  const { purgeStaleSandboxes, workerSandboxDir } = load('src/tools/worker-sandbox.ts', 'worker-sandbox-bundle');
-  // purge: an old sandbox is removed, a fresh one stays
-  const os = require('node:os');
-  const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kairo-purge-'));
-  try {
-    const oldSb = createWorkerSandbox('job-old', realRoot);
-    const freshSb = createWorkerSandbox('job-new', realRoot);
-    const longAgo = new Date(Date.now() - 8 * 24 * 3600 * 1000);
-    fs.utimesSync(oldSb.root, longAgo, longAgo);
-    const removed = purgeStaleSandboxes(realRoot);
-    assert.equal(removed, 1);
-    assert.ok(!fs.existsSync(oldSb.root), 'the week-old sandbox is cleaned');
-    assert.ok(fs.existsSync(freshSb.root), 'fresh work is kept');
-    discardSandbox(freshSb);
-  } finally { fs.rmSync(realRoot, { recursive: true, force: true }); }
-
-  // restart fallback: a sandbox on disk is still reviewable without the in-memory map
-  const root = path.resolve('.');
-  const ghostDir = workerSandboxDir(root, 'job-ghost');
-  fs.mkdirSync(path.join(ghostDir, 'src'), { recursive: true });
-  fs.writeFileSync(path.join(ghostDir, 'src', 'ghost.ts'), 'export const ghost = true;');
-  const diff = await executeTool('worker_changes', JSON.stringify({ job: 'job-ghost', action: 'diff' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(diff.ok, true, diff.output);
-  assert.match(diff.output, /src\/ghost\.ts \(added\)/);
-  const rej = await executeTool('worker_changes', JSON.stringify({ job: 'job-ghost', action: 'reject' }), async () => 'yes', 'http://127.0.0.1:4000');
-  assert.equal(rej.ok, true, rej.output);
-  assert.ok(!fs.existsSync(ghostDir), 'reject removes the leftover sandbox');
-});
-
-test("boss delegation rule only when assign_task is offered; profile binding round-trips", () => {
-  const { buildChatGPTPrompt } = load('src/gateway/chatgpt-prompt.cjs', 'chatgpt-prompt-bundle');
-  const sys = { role: "system", content: "sys" };
-  const user = { role: "user", content: "build me a site" };
-  const bossTools = [
-    { type: "function", function: { name: "assign_task", description: "d", parameters: { type: "object", properties: {} } } },
-    { type: "function", function: { name: "write_file", description: "d", parameters: { type: "object", properties: {} } } },
-  ];
-  const soloTools = [{ type: "function", function: { name: "write_file", description: "d", parameters: { type: "object", properties: {} } } }];
-  const bossPrompt = buildChatGPTPrompt([sys, user], bossTools);
-  assert.match(bossPrompt, /BOSS RULE/);
-  assert.match(bossPrompt, /assign_task/);
-  const soloPrompt = buildChatGPTPrompt([sys, user], soloTools);
-  assert.ok(!/BOSS RULE/.test(soloPrompt), "no boss rule without assign_task");
-
+test("profile binding round-trips and re-linking replaces the old account", () => {
   const pool = new DeepSeekAccountPool();
   const a = pool.upsert({ token: "tkn-aaaa-1111", deviceId: "dev-aaaa-1111", hifLeim: "h1", shumeiDeviceId: "s1" });
   pool.relabel(a, "Profile 2");
@@ -927,7 +670,7 @@ test("legacy accounts (no deviceId) are repaired by id fingerprint; ghosts remov
   pool.relabel(id1, "Profile 5");
   delete pool.get(id1).deviceId; // simulate a store written by an older version
   // ghost minted by an old version before the fix (rotated token seen as a new account)
-  pool.meta.set("ds-oldghost999-device", { id: "ds-oldghost999-device", site: "deepseek", label: "Account 9", role: "worker", paused: false, pausedReason: null, lastUsedAt: 0 });
+  pool.meta.set("ds-oldghost999-device", { id: "ds-oldghost999-device", site: "deepseek", label: "Account 9", paused: false, pausedReason: null, lastUsedAt: 0 });
   assert.equal(pool.list().length, 2);
   // the bridge sends the current token again — this must repair id1 and drop the ghost
   const same = pool.upsert({ token: "tkn-legacy-3-dddd-eeee-ffff", deviceId: "device-legacy-aaaa", hifLeim: "h", shumeiDeviceId: "s" });
@@ -948,25 +691,3 @@ test("Stop cancels the captcha rescue wait immediately (AbortError)", async () =
   conn.dispose();
 });
 
-test("boss is brain-only: with workers linked the boss cannot write files (must assign_task)", async () => {
-  const { executeTool, deepseekAccounts } = workerCombo;
-  const w = deepseekAccounts.upsert({ token: "tkn-bossrule-1", deviceId: "dev-bossrule-1", hifLeim: "h", shumeiDeviceId: "s" });
-  deepseekAccounts.setRole(w, "worker");
-  const ask = async () => "ok";
-  const r = await executeTool("write_file", JSON.stringify({ path: "boss-should-not.txt", content: "hi" }), ask, "http://localhost:4000");
-  assert.equal(r.ok, false, "boss write_file refused");
-  assert.match(r.output, /assign_task/, "the refusal teaches delegation");
-  const r2 = await executeTool("run_command", JSON.stringify({ command: "echo hi" }), ask, "http://localhost:4000");
-  assert.equal(r2.ok, false, "boss run_command refused too");
-  // coordination tools stay available
-  const r3 = await executeTool("assign_task", JSON.stringify({ task: "" }), ask, "http://localhost:4000");
-  assert.ok(!/do not build directly/.test(r3.output), "assign_task is never blocked by the boss rule");
-  // inside a worker sandbox the same writes are allowed
-  const os = require("node:os");
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kairo-bossrule-"));
-  const { runWithContext } = workerCombo;
-  const r4 = await runWithContext({ chatId: "c-br", seen: new Map(), sandboxRoot: tmp }, () =>
-    executeTool("write_file", JSON.stringify({ path: "inside.txt", content: "worker work" }), ask, "http://localhost:4000"));
-  assert.equal(r4.ok, true, "worker sandbox writes still work");
-  fs.rmSync(tmp, { recursive: true, force: true });
-});

@@ -1,14 +1,17 @@
 /**
- * DeepSeek account pool — Batch 1 of the boss/worker multi-account system.
+ * DeepSeek account registry.
  *
  * One Chrome profile = one DeepSeek login. Every bridge heartbeat lands here through
- * `upsert`, so accounts are collected automatically from all open profiles. The first
- * account is the BOSS (also the default connection behind `deepseekConnection`);
- * further accounts are WORKERS (each gets its own DeepSeekConnection so sessions,
- * pacing and captcha state never mix).
+ * `upsert`, so accounts are collected automatically from all open profiles. Each account
+ * gets its own DeepSeekConnection so sessions, pacing and captcha state never mix.
  *
- * The registry is site-agnostic on purpose: future worker sites (Qwen, GLM, Gemini…)
- * slot in as accounts with a different `site`.
+ * NOTE: the boss/worker delegation layer that used to sit on top of this registry has
+ * been removed. This file keeps only neutral primitives - register, list, pause/resume,
+ * keep one connection per account, pick a healthy one - so a new orchestration design
+ * can be built on top without inheriting the old roles.
+ *
+ * The registry is site-agnostic on purpose: future sites (Qwen, GLM, Gemini...) slot in
+ * as accounts with a different `site`.
  */
 import { DeepSeekConnection, DeepSeekLogin, DeepSeekLogger, deepSeekAccountId } from "./deepseek";
 export { deepSeekAccountId } from "./deepseek";
@@ -17,7 +20,6 @@ export interface DeepSeekAccountInfo {
   id: string;
   site: string;
   label: string;
-  role: "boss" | "worker";
   /** Chrome profile directory name ("Default", "Profile 3", ...) — which profile owns this account. */
   profilePath?: string;
   /** The device id of the Chrome profile that owns this account — survives token rotation. */
@@ -55,7 +57,7 @@ export class DeepSeekAccountPool {
   /** Add or refresh an account (bridge heartbeat / connect flow). Returns its id. */
   upsert(login: DeepSeekLogin, opts: { site?: string; label?: string } = {}): string {
     // A login from the same Chrome profile IS the same account even when the token
-    // rotated: refresh it in place so chats and worker jobs keep working seamlessly.
+    // rotated: refresh it in place so existing chats keep working seamlessly.
     const dev = String(login.deviceId || "");
     if (dev) {
       const dev6 = dev.slice(0, 6);
@@ -87,7 +89,6 @@ export class DeepSeekAccountPool {
           id,
           site: opts.site || "deepseek",
           label: opts.label || `Account ${this.meta.size + 1}`,
-          role: this.meta.size === 0 ? "boss" : "worker",
           paused: false,
           pausedReason: null,
           lastUsedAt: 0,
@@ -124,17 +125,13 @@ export class DeepSeekAccountPool {
 
   get(id: string): DeepSeekAccountInfo | undefined { return this.meta.get(id); }
 
-  bossId(): string | null {
-    const boss = this.list().find((a) => a.role === "boss");
-    return boss ? boss.id : null;
-  }
-
-  setRole(id: string, role: "boss" | "worker") {
-    const info = this.meta.get(id);
-    if (!info) return;
-    if (role === "boss") for (const a of this.meta.values()) if (a.id !== id) { a.role = "worker"; }
-    info.role = role;
-    this.persist();
+  /**
+   * The registry's first-registered account. Used only as a fallback identity when a
+   * caller has no specific account in hand - it is NOT a privileged "boss" role.
+   */
+  primaryId(): string | null {
+    const first = this.list()[0];
+    return first ? first.id : null;
   }
 
   /** Give an account a friendly name (the Chrome profile name, from the link wizard). */

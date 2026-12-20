@@ -16,7 +16,7 @@ export function initToolbar() {
   on("chatgptStatusBtn", () => { chatgpt.expanded = !chatgpt.expanded; renderChatgpt(); });
   $("#modelOptions").innerHTML = MODELS.map((m) => `<button class="modelopt" data-model="${m.id}"><span class="modelsigil">${esc(m.sigil)}</span><span><strong>${esc(m.label)}</strong><small>${esc(m.blurb)}</small></span><span class="tick"></span></button>`).join("")
     + `<label id="deepthinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="deepthinkToggle" checked style="margin-right:8px"><span><strong>DeepThink</strong><small>DeepSeek reasoning · on/off per request</small></span><span class="tick"></span></label>`
-    + `<div id="deepseekConnectRow" class="modelopt" style="display:none"><button id="deepseekConnectBtn" type="button" style="width:100%;padding:8px;border-radius:8px;border:1px solid #4f8cff;background:#4f8cff;color:#fff;font-weight:600;cursor:pointer">Open Chrome & connect DeepSeek</button><small style="display:block;margin-top:6px">One-time login · then close Chrome and chat here</small><div id="deepseekAccountsSummary" style="margin-top:8px;font-size:11px;opacity:.85"></div><button id="deepseekAddAccountBtn" type="button" style="width:100%;margin-top:6px;padding:6px;border-radius:8px;border:1px solid #4f8cff;background:transparent;color:#4f8cff;cursor:pointer">+ Connect another account (worker)</button><button id="dsLinkBtn" type="button" style="width:100%;margin-top:6px;padding:6px;border-radius:8px;border:1px solid #7bdcb5;background:transparent;color:#7bdcb5;cursor:pointer">Link Chrome profiles (boss + workers)</button><span class="tick"></span></div>`;
+    + `<div id="deepseekConnectRow" class="modelopt" style="display:none"><button id="deepseekConnectBtn" type="button" style="width:100%;padding:8px;border-radius:8px;border:1px solid #4f8cff;background:#4f8cff;color:#fff;font-weight:600;cursor:pointer">Open Chrome & connect DeepSeek</button><small style="display:block;margin-top:6px">One-time login · then close Chrome and chat here</small><div id="deepseekAccountsSummary" style="margin-top:8px;font-size:11px;opacity:.85"></div><button id="deepseekAddAccountBtn" type="button" style="width:100%;margin-top:6px;padding:6px;border-radius:8px;border:1px solid #4f8cff;background:transparent;color:#4f8cff;cursor:pointer">+ Connect another account</button><button id="dsLinkBtn" type="button" style="width:100%;margin-top:6px;padding:6px;border-radius:8px;border:1px solid #7bdcb5;background:transparent;color:#7bdcb5;cursor:pointer">Link Chrome profiles</button><span class="tick"></span></div>`;
   const dtToggle = document.getElementById("deepthinkToggle") as HTMLInputElement | null;
   if (dtToggle) dtToggle.addEventListener("change", () => send({ type: "deepseekThink", enabled: !!dtToggle.checked }));
   const dsConnect = document.getElementById("deepseekConnectBtn") as HTMLButtonElement | null;
@@ -29,7 +29,7 @@ export function initToolbar() {
   if (dsAdd) dsAdd.addEventListener("click", (e) => {
     e.stopPropagation();
     send({ type: "deepseekConnect" });
-    toast("Connecting another account — log in the worker in Chrome");
+    toast("Connecting another account — log in in Chrome");
   });
   const dsLinkBtn = document.getElementById("dsLinkBtn") as HTMLButtonElement | null;
   if (dsLinkBtn) dsLinkBtn.addEventListener("click", (e) => {
@@ -163,10 +163,10 @@ export function renderHealth(ok: boolean) {
 }
 
 
-/** Multi-account summary (Batch 1): who is boss, who are workers, who is captcha-paused. */
-export function renderDeepseekAccounts(accounts: { label: string; role: string; paused: boolean }[]) {
+/** Multi-account summary: which accounts are linked and which are captcha-paused. */
+export function renderDeepseekAccounts(accounts: { label: string; paused: boolean }[]) {
   const el = document.getElementById("deepseekAccountsSummary");
   if (!el) return;
   if (!accounts || !accounts.length) { el.textContent = ""; return; }
-  el.textContent = accounts.map((a) => (a.role === "boss" ? "Boss" : "Worker") + ": " + a.label + (a.paused ? " (paused)" : "")).join("  ·  ");
+  el.textContent = accounts.map((a) => a.label + (a.paused ? " (paused)" : "")).join("  ·  ");
 }

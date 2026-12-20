@@ -298,13 +298,11 @@ export function createDecoder(): { feed(text: string): DSEvent[]; flush(): DSEve
 
 const { buildChatGPTPrompt } = require("./chatgpt-prompt.cjs") as { buildChatGPTPrompt: (messages: unknown[], tools: unknown[]) => string };
 
-function formatFooter(tools: unknown[]): string {
-  const boss = (tools || []).some((t: any) => t?.function?.name === "assign_task");
+function formatFooter(_tools: unknown[]): string {
   return [
     "",
     "Reply with exactly ONE JSON object: {\"status\":\"complete\",\"answer\":\"…\"} or {\"status\":\"needs_results\",\"message\":\"optional brief update\",\"actions\":[{\"action\":\"name\",\"arguments\":{…}}]}. No Markdown, no DSML or tool-call tags — that one JSON object only.",
-    boss ? "BOSS: delegate substantial implementation work with assign_task (parallel via wait:false); review with worker_changes (diff/accept/reject) and send corrections with revises. Coordination, quick fixes and reviews only for yourself. Flagged jobs need the user's good-or-remove verdict before you accept or discard them." : "",
-  ].filter(Boolean).join("\n");
+  ].join("\n");
 }
 
 function textOf(content: unknown): string {
@@ -368,10 +366,9 @@ interface ChatState {
   sentUpTo: number;
   wrapPending: boolean;
   thinking: boolean;
-  sentToolNames: string;
 }
 
-const DEFAULT_STATE = (): ChatState => ({ sessionId: null, parentMessageId: null, sentUpTo: 0, wrapPending: false, thinking: true, sentToolNames: "" });
+const DEFAULT_STATE = (): ChatState => ({ sessionId: null, parentMessageId: null, sentUpTo: 0, wrapPending: false, thinking: true });
 
 export interface DeepSeekTurnResult {
   thinking: string;
@@ -395,7 +392,7 @@ export class DeepSeekConnection {
   private connectCb: ((s: { type: "listening"; port: number } | { type: "connected"; login: DeepSeekLogin } | { type: "error"; message: string }) => void) | null = null;
   private loginWaiting = false;
   lastBridgePing = 0;
-  /** Account identity for multi-account routing (null = the default/boss connection). */
+  /** Account identity for multi-account routing (null = the main/primary connection). */
   accountId: string | null = null;
   /** Link wizard: when true, the login response tells the bridge to close its window after pairing. */
   autoCloseNext = false;
@@ -874,7 +871,6 @@ export class DeepSeekConnection {
       if (respId != null) st.parentMessageId = respId;
       if (advance && (answer || thinking)) {
         st.sentUpTo = messages.length;
-        st.sentToolNames = toolNames;
       }
       if (contextPercent != null && contextPercent >= 60) st.wrapPending = true;
       this.persist();
