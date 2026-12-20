@@ -57,15 +57,20 @@ export class DeepSeekProvider implements ModelProvider {
       // nothing at all (a captcha drop or an immediate refusal). A turn that already
       // streamed content is never re-sent anywhere.
       for (let attempt = 0; attempt < 2 && !done; attempt++) {
-        const target = deepseekRotator.pick(tried);
+        let target = deepseekRotator.pick(tried);
         if (!target) {
+          // Every profile has been used and is still cooling down. QUEUE the turn and
+          // send it the moment one frees up, instead of failing.
           if (lastErr) break;
-          const waitMs = deepseekRotator.earliestReadyAt() - Date.now();
-          throw new Error(
-            "Every linked DeepSeek account is resting or paused right now" +
-            (waitMs > 0 ? ` (the next one frees up in about ${Math.max(1, Math.round(waitMs / 1000))}s).` : ".") +
-            " Press Continue in a moment, or link another Chrome profile."
-          );
+          const wait = deepseekRotator.nextReadyIn();
+          if (Number.isFinite(wait) && wait > 1500) {
+            try {
+              onChatGPTCorrection?.(`queued: next profile free in ${Math.round(wait / 1000)}s`);
+            } catch { /* */ }
+          }
+          await deepseekRotator.waitForSlot(signal);
+          target = deepseekRotator.pick(tried);
+          if (!target) break;
         }
         tried.add(target.accountId);
         deepseekRotator.lease(target.accountId);

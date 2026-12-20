@@ -118,6 +118,7 @@ function seedAccounts(n) {
     ids.push(id);
   }
   deepseekRotator.minIntervalMs = 0;
+  deepseekRotator.restMs = 60_000; // default rest; individual tests shorten it
   return ids;
 }
 
@@ -178,12 +179,16 @@ test('a leased account is not handed to a concurrent turn', () => {
   assert.equal(deepseekRotator.pick().label, 'Profile 1', 'released accounts rejoin the ring');
 });
 
-test('a successful turn clears that account\'s cooldown', () => {
+test('a profile rests ONE MINUTE after serving a turn', () => {
   const ids = seedAccounts(2);
-  deepseekRotator.report(ids[0], 'error');
+  deepseekRotator.report(ids[0], 'ok');
+  const entry = deepseekRotator.snapshot().find((s) => s.accountId === ids[0]);
+  assert.ok(entry.coolingUntil > Date.now(), 'it is resting');
+  const restLeft = entry.coolingUntil - Date.now();
+  assert.ok(restLeft > 55_000 && restLeft <= 60_000, `rest should be ~1 minute, got ${restLeft}ms`);
+  assert.equal(entry.reason, 'resting');
+  // and the next turn goes to the other profile
   assert.equal(deepseekRotator.pick().label, 'Profile 2');
-  deepseekRotator.report(ids[1], 'ok');
-  assert.ok(deepseekRotator.snapshot().find((s) => s.accountId === ids[1]).coolingUntil === 0);
 });
 
 test('failures are classified into the right cooldown bucket', () => {
@@ -293,4 +298,54 @@ test('DeepThink is shared across accounts, not stuck to one connection', () => {
   setDeepSeekThinking('chat-2', false);
   assert.equal(deepSeekThinking('chat-2'), false);
   assert.equal(deepSeekThinking('unset-chat'), true, 'defaults to on');
+});
+
+/* ---------------- cool-down queue ---------------- */
+
+test('when every profile has been used, the turn WAITS instead of failing', async () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.restMs = 120; // short rest so the test is quick
+  deepseekRotator.report(ids[0], 'ok');
+  deepseekRotator.report(ids[1], 'ok');
+  assert.equal(deepseekRotator.pick(), null, 'every profile is resting right now');
+
+  const started = Date.now();
+  await deepseekRotator.waitForSlot();
+  const waited = Date.now() - started;
+
+  assert.ok(waited >= 90, `the turn queued for the cool-down (waited ${waited}ms)`);
+  assert.ok(deepseekRotator.pick(), 'and a profile is handed over once it frees up');
+});
+
+test('the queue reports how long it must wait', () => {
+  const ids = seedAccounts(1);
+  deepseekRotator.report(ids[0], 'ok');
+  const wait = deepseekRotator.nextReadyIn();
+  assert.ok(wait > 50_000 && wait <= 60_000, `next profile frees up in ~1 min, got ${wait}ms`);
+});
+
+test('Stop cancels a queued turn immediately', async () => {
+  const ids = seedAccounts(1);
+  deepseekRotator.report(ids[0], 'ok'); // the only profile is resting for a minute
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 30);
+  await assert.rejects(deepseekRotator.waitForSlot(ac.signal), (e) => e && e.name === 'AbortError');
+});
+
+test('with no profile linked, the queue says so plainly', async () => {
+  seedAccounts(0);
+  await assert.rejects(deepseekRotator.waitForSlot(), /No DeepSeek account is linked/);
+});
+
+test('the wait queue wakes up and serves the turn once a profile is free', async () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.restMs = 80;
+  deepseekRotator.report(ids[0], 'ok');
+  deepseekRotator.report(ids[1], 'ok');
+  const order = [];
+  await Promise.all([
+    deepseekRotator.waitForSlot().then(() => order.push('first')),
+    deepseekRotator.waitForSlot().then(() => order.push('second')),
+  ]);
+  assert.deepEqual(order, ['first', 'second']);
 });

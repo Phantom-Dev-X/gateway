@@ -31,6 +31,12 @@ export interface RotationTarget {
   conn: DeepSeekConnection;
 }
 
+/**
+ * How long EVERY profile rests after serving one turn. This is the deliberate cool-down
+ * that keeps an agent's read/write/read rhythm off any single account.
+ */
+export const DEFAULT_REST_MS = 60_000;
+
 /** Cooldown applied per failure kind, overridable at runtime. */
 export const DEFAULT_COOLDOWNS: Record<Exclude<RotationOutcome, "ok">, number> = {
   // A captcha is usually resolved in the browser; rest the account for a while after.
@@ -39,8 +45,8 @@ export const DEFAULT_COOLDOWNS: Record<Exclude<RotationOutcome, "ok">, number> =
   rate: 60_000,
   // A rejected token needs re-pairing; keep it out of the ring until a heartbeat revives it.
   auth: 10 * 60_000,
-  // Transport/unknown errors: brief rest so the next turn prefers another account.
-  error: 30_000,
+  // Transport/unknown errors: same rest as a normal turn.
+  error: 60_000,
 };
 
 export class DeepSeekRotator {
@@ -52,6 +58,9 @@ export class DeepSeekRotator {
   private lastUsedAt = new Map<string, number>();
   /** Per-account minimum spacing between turns; matches DeepSeekConnection.minIntervalMs. */
   minIntervalMs = 1000;
+
+  /** Cool-down a profile takes after serving one successful turn (default: one minute). */
+  restMs = DEFAULT_REST_MS;
 
   cooldownsFor = { ...DEFAULT_COOLDOWNS };
 
@@ -110,7 +119,9 @@ export class DeepSeekRotator {
   report(id: string, outcome: RotationOutcome, detail?: string): void {
     this.lastUsedAt.set(id, this.now());
     if (outcome === "ok") {
-      this.cooldowns.delete(id);
+      // A successful turn puts the profile to bed for restMs so the next turn prefers
+      // a different account. This is the cool-down, not a punishment.
+      this.cooldowns.set(id, { until: this.now() + this.restMs, reason: "resting" });
       return;
     }
     const ms = this.cooldownsFor[outcome];
@@ -133,6 +144,60 @@ export class DeepSeekRotator {
 
   /** Clear a cooldown (e.g. the user re-paired that account). */
   clear(id: string): void { this.cooldowns.delete(id); }
+
+  /** Is any account usable right now? Never advances the ring (unlike pick()). */
+  hasAvailable(exclude?: ReadonlySet<string>): boolean {
+    return this.ring().some(({ id }) => !(exclude && exclude.has(id)) && this.eligible(id));
+  }
+
+  /** ms until the soonest account could serve a turn (0 = now, Infinity = none linked). */
+  nextReadyIn(): number {
+    let best = Number.POSITIVE_INFINITY;
+    for (const { id } of this.ring()) {
+      const cool = this.cooldowns.get(id);
+      const spacing = (this.lastUsedAt.get(id) || 0) + this.minIntervalMs;
+      const ready = Math.max(cool ? cool.until : 0, spacing);
+      // A paused or leased account cannot be counted on: skip it entirely.
+      if (this.isPaused(id) || this.leases.has(id)) continue;
+      const wait = Math.max(0, ready - this.now());
+      if (wait < best) best = wait;
+    }
+    return best;
+  }
+
+  /**
+   * QUEUE for a turn. Resolves as soon as any account is usable, waiting out the cool-down
+   * instead of failing: "all five profiles are resting, acc 1 frees up in 38s" is a wait,
+   * not an error. Honours the Stop button and gives up after `maxWaitMs`.
+   */
+  async waitForSlot(signal?: AbortSignal, maxWaitMs = 10 * 60_000): Promise<void> {
+    const abortError = () => { const e: any = new Error("The request was stopped."); e.name = "AbortError"; return e; };
+    if (signal?.aborted) throw abortError();
+    const deadline = this.now() + maxWaitMs;
+    for (;;) {
+      if (signal?.aborted) throw abortError();
+      if (this.hasAvailable()) return;
+      if (!this.ring().length) throw new Error("No DeepSeek account is linked yet. Link a Chrome profile first.");
+      const wait = Math.min(this.nextReadyIn(), Math.max(0, deadline - this.now()));
+      if (!Number.isFinite(wait) || this.now() + wait > deadline) {
+        throw new Error(
+          "Every linked DeepSeek account is paused or resting for too long (a captcha or a rejected login needs attention). " +
+          "Solve the captcha / re-link the profile, then press Continue."
+        );
+      }
+      await this.sleep(Math.max(50, wait), signal);
+    }
+  }
+
+  /** Abortable sleep, so Stop cancels a queued turn immediately. */
+  private sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => { cleanup(); resolve(); }, ms);
+      const onAbort = () => { cleanup(); const e: any = new Error("The request was stopped."); e.name = "AbortError"; reject(e); };
+      const cleanup = () => { clearTimeout(t); signal?.removeEventListener("abort", onAbort); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
 
   /** When will the earliest cooling account be usable again? 0 = right now. */
   earliestReadyAt(): number {
