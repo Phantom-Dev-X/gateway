@@ -1,47 +1,138 @@
-import { deepseekConnection } from "../deepseek";
+import { deepseekConnection, type DeepSeekConnection, type DeepSeekTurnResult } from "../deepseek";
+import { deepseekRotator, DeepSeekRotator } from "../deepseek-rotation";
 import { parseDeepSeekActionReply } from "../deepseek-reply";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, ModelProvider } from "./types";
 
 /**
- * Experimental DeepSeek: the reply comes from the user's own DeepSeek web
- * account (DeepThink toggle per chat). Like ChatGPT, the reply must be one
- * JSON object (status/answer or status/message/actions), validated here
- * before anything runs.
+ * DeepSeek as a stateless, account-rotating API.
+ *
+ * Every turn replays the whole conversation into a fresh session on whichever linked
+ * Chrome profile is next in the ring (`stateless: true`). DeepSeek sessions belong to the
+ * account that created them, so carrying the history is what lets consecutive turns land
+ * on different profiles — profile 1, then 2, then 3, then back to 1.
+ *
+ * Rotation exists because an agent loops read → write → read from one account, which
+ * DeepSeek treats as message automation and answers by invalidating the token. Spreading
+ * turns keeps each account's rate low.
+ *
+ * The reply must still be one JSON object (status/answer or status/message/actions);
+ * it is validated here before anything runs.
  */
 export class DeepSeekProvider implements ModelProvider {
   readonly backend = "deepseek" as const;
+
+  /** Accounts capable of serving a turn right now, in ring order. */
+  private candidates(exclude: ReadonlySet<string>): { conn: DeepSeekConnection; label: string; accountId: string | null }[] {
+    const out: { conn: DeepSeekConnection; label: string; accountId: string | null }[] = [];
+    const first = deepseekRotator.pick(exclude);
+    if (!first) return out;
+    out.push({ conn: first.conn, label: first.label, accountId: first.accountId });
+    return out;
+  }
+
+  private hasPool(): boolean {
+    try { return deepseekRotator.snapshot().length > 0; } catch { return false; }
+  }
 
   async chat(body: ChatRequestBody, callbacks: ChatCallbacks, signal?: AbortSignal): Promise<ChatResult> {
     const { onDelta, onReasoning, onRoute, onChatGPTCorrection } = callbacks;
     const chatId = body.gateway_meta_chat_id || "";
     const tools = Array.isArray(body.tools) ? body.tools : [];
+    const messages = Array.isArray(body.messages) ? body.messages : [];
     const thinking = deepseekConnection.thinkingFor(chatId);
     const parseReply = (raw: string) => parseDeepSeekActionReply(raw, tools);
     const reasonFor = (error: any) => String(error?.message || "invalid JSON or action").replace(/Meta AI/g, "DeepSeek").replace(/[\r\n\t]/g, " ").slice(0, 450);
-    let parsed: any;
-    const first = await deepseekConnection.turn({
-      chatId, messages: Array.isArray(body.messages) ? body.messages : [], tools, thinking, signal,
-      onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
-      onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
-    });
-    let raw = first.answer || "";
-    if (!raw && first.thinking) {
-      // reasoning-only reply: ask once, same session, for the final JSON
+
+    /* ---------------- the rotating turn ---------------- */
+
+    let used: DeepSeekConnection = deepseekConnection;
+    let usedLabel = "DeepSeek web";
+    let first: DeepSeekTurnResult;
+
+    if (this.hasPool()) {
+      const tried = new Set<string>();
+      let lastErr: any = null;
+      let done = false;
+      // Two attempts: the first account, then one different account if the turn produced
+      // nothing at all (a captcha drop or an immediate refusal). A turn that already
+      // streamed content is never re-sent anywhere.
+      for (let attempt = 0; attempt < 2 && !done; attempt++) {
+        const target = deepseekRotator.pick(tried);
+        if (!target) {
+          if (lastErr) break;
+          const waitMs = deepseekRotator.earliestReadyAt() - Date.now();
+          throw new Error(
+            "Every linked DeepSeek account is resting or paused right now" +
+            (waitMs > 0 ? ` (the next one frees up in about ${Math.max(1, Math.round(waitMs / 1000))}s).` : ".") +
+            " Press Continue in a moment, or link another Chrome profile."
+          );
+        }
+        tried.add(target.accountId);
+        deepseekRotator.lease(target.accountId);
+        try {
+          const result = await target.conn.turn({
+            chatId, messages, tools, thinking, signal, stateless: true,
+            onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
+            onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
+          });
+          deepseekRotator.report(target.accountId, "ok");
+          first = result;
+          used = target.conn;
+          usedLabel = target.label;
+          done = true;
+        } catch (err: any) {
+          if (signal?.aborted) throw err;
+          const outcome = DeepSeekRotator.classify(err);
+          deepseekRotator.report(target.accountId, outcome, String(err?.message || err).slice(0, 200));
+          lastErr = err;
+          // A rejected token needs re-pairing, not another account: surface it now.
+          if (outcome === "auth") throw err;
+          // A captcha / rate drop produced no answer, so nothing was lost — move on.
+        } finally {
+          deepseekRotator.release(target.accountId);
+        }
+      }
+      if (!done) throw lastErr || new Error("DeepSeek could not serve this turn.");
+    } else {
+      // No linked profiles yet (single account, or a token pasted without the pool):
+      // use the primary connection, still stateless.
+      deepseekRotator.lease("");
+      try {
+        first = await deepseekConnection.turn({
+          chatId, messages, tools, thinking, signal, stateless: true,
+          onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
+          onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
+        });
+      } finally {
+        deepseekRotator.release("");
+      }
+    }
+
+    let raw = first!.answer || "";
+
+    /* ---------------- reasoning-only recovery (same account) ---------------- */
+
+    if (!raw && first!.thinking) {
+      // reasoning-only reply: ask once, same account, for the final JSON
       try { onChatGPTCorrection?.("only reasoning, no answer"); } catch { /* */ }
-      const again = await deepseekConnection.turn({
-        chatId, thinking, signal,
+      const again = await used.turn({
+        chatId, thinking, signal, stateless: true, messages,
         prompt: "Your previous reply contained only reasoning and no answer. Return the final answer now as exactly ONE JSON object (status/answer or status/message/actions) and nothing else.",
       });
       raw = again.answer || "";
       if (!raw) throw new Error("DeepSeek replied with only reasoning and no answer, twice in a row. Nothing ran. The DeepSeek log has both replies (command palette → “Kairo: Open DeepSeek log”); review them, then press Continue.");
     }
     if (!raw) throw new Error("DeepSeek returned no reply at all. Nothing ran. Press Continue to try again; the DeepSeek log has the full request and stream (command palette → “Kairo: Open DeepSeek log”).");
+
+    /* ---------------- the JSON contract ---------------- */
+
+    let parsed: any;
     if (tools.length) {
       try { parsed = parseReply(raw); }
       catch (error: any) {
         if (signal?.aborted) throw error;
         const reason = reasonFor(error);
-        try { onChatGPTCorrection?.(reason); } catch { /* UI callbacks cannot affect safety */ }
+        try { onChatGPTCorrection?.(reason); } catch { /* */ }
         const names = tools.map((t: any) => t?.function?.name).filter((n: unknown): n is string => typeof n === "string" && /^[A-Za-z0-9_]{1,100}$/.test(n));
         const correction = [
           "Kairo rejected your previous response before running any actions from it.",
@@ -51,7 +142,7 @@ export class DeepSeekProvider implements ModelProvider {
           `Available actions: ${names.join(", ") || "none"}. Use their exact schemas and argument types; if a question is needed, ask it alone using the question tool.`,
           "None of the actions from the rejected response ran. Do not claim they did. Earlier successful actions may already have run; do not repeat them or actions the user declined. If the response is too large, request smaller batches.",
         ].join("\n");
-        const second = await deepseekConnection.turn({ chatId, prompt: correction, thinking, signal });
+        const second = await used.turn({ chatId, thinking, signal, stateless: true, messages, tools, prompt: correction });
         const againText = second.answer || "";
         try { parsed = parseReply(againText); }
         catch (again: any) {
@@ -59,12 +150,13 @@ export class DeepSeekProvider implements ModelProvider {
         }
       }
     } else parsed = { content: raw, toolCalls: [], finishReason: "stop" };
-    const route = { group: "DEEPSEEK", label: "DeepSeek web" };
-    onRoute?.(route); if (parsed.content) onDelta(parsed.content);
+
+    const route = { group: "DEEPSEEK" as const, label: `DeepSeek web · ${usedLabel}` };
+    onRoute?.(route as any); if (parsed.content) onDelta(parsed.content);
     return {
       content: parsed.content,
-      reasoning: first.thinking || "",
-      nativeReasoning: !!first.thinking,
+      reasoning: first!.thinking || "",
+      nativeReasoning: !!first!.thinking,
       tool_calls: parsed.toolCalls,
       finish_reason: parsed.finishReason,
       route,

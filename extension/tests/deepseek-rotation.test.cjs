@@ -1,0 +1,296 @@
+// Offline only: the DeepSeek network layer is mocked. Covers the stateless
+// account-rotation transport: ring order, cooldowns, POW caching and full replay.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const Module = require('node:module');
+const esbuild = require('esbuild');
+
+/** One bundle so the singletons (pool, rotator, primary connection) are shared. */
+function bundle() {
+  const code = esbuild.buildSync({
+    stdin: {
+      contents: `
+        export { deepseekRotator, DeepSeekRotator } from "./src/gateway/deepseek-rotation";
+        export { deepseekAccounts, DeepSeekAccountPool } from "./src/gateway/deepseek-accounts";
+        export { DeepSeekConnection, deepseekConnection, setDeepSeekThinking, deepSeekThinking, dsHash } from "./src/gateway/deepseek";
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'],
+  }).outputFiles[0].text;
+  const m = new Module(path.resolve('tests/rotation-bundle.cjs'), module);
+  m.filename = path.resolve('tests/rotation-bundle.cjs');
+  m.paths = module.paths;
+  m._compile(code, m.filename);
+  return m.exports;
+}
+
+const mod = bundle();
+const { deepseekRotator, deepseekAccounts, DeepSeekConnection, setDeepSeekThinking, deepSeekThinking } = mod;
+
+/* ---------------- POW fixture (same shape DeepSeek sends) ---------------- */
+
+const MINT = { salt: 'rotatetest', expireAt: 1999999999, difficulty: 20 };
+MINT.answer = (() => {
+  for (let n = 0; n < MINT.difficulty; n++) {
+    if (mod.dsHash(`${MINT.salt}_${MINT.expireAt}_${n}`).toString('hex') === MINT.challenge) return n;
+  }
+  return 0;
+})();
+// Derive the challenge from a known answer so the solver has a target to hit.
+{
+  const { dsHash } = mod;
+  for (let n = 0; n < 100000; n++) {
+    const h = dsHash(`${MINT.salt}_${MINT.expireAt}_${n}`).toString('hex');
+    if (n === 7) { MINT.challenge = h; MINT.answer = n; break; }
+  }
+}
+MINT.difficulty = 8;
+
+function sseFor(answerText, { contextPercent = null } = {}) {
+  const lines = [
+    'event: ready\ndata: {"request_message_id":1,"response_message_id":2,"model_type":"default"}',
+    '',
+    'data: {"p": "response/fragments", "v": [{"id": 1, "type": "THINK", "content": ""}, {"id": 2, "type": "RESPONSE", "content": ""}]}',
+    '',
+    `data: {"p": "response/fragments/0/content", "o": "APPEND", "v": ${JSON.stringify('thinking...')}}`,
+    '',
+    `data: {"p": "response/fragments/1/content", "o": "APPEND", "v": ${JSON.stringify(answerText)}}`,
+    '',
+    'data: {"p": "response/status", "o": "SET", "v": "FINISHED"}',
+    '',
+    'event: close\ndata: {}',
+    '',
+  ];
+  if (contextPercent != null) {
+    lines.splice(10, 0, `data: {"p": "response/usage_breakdown", "o": "SET", "v": {"footer": {"text": "Context usage as of this turn: ${contextPercent}%"}}}`, '');
+  }
+  return lines.join('\n');
+}
+
+function sseStream(text) {
+  return new Response(new ReadableStream({
+    start(c) { c.enqueue(Buffer.from(text)); c.close(); },
+  }), { status: 200 });
+}
+
+/** Mock DeepSeek. `onCompletion` may return a Response to override (e.g. a 403). */
+function makeFetch(onCompletion) {
+  const calls = { pow: 0, create: 0, completion: 0, bodies: [] };
+  const fn = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('chat_session/create')) {
+      calls.create++;
+      return new Response(JSON.stringify({ code: 0, data: { biz_data: { chat_session: { id: `sess-${calls.create}` } } } }), { status: 200 });
+    }
+    if (u.includes('create_pow_challenge')) {
+      calls.pow++;
+      return new Response(JSON.stringify({ code: 0, data: { biz_data: { challenge: {
+        algorithm: 'DeepSeekHashV1', challenge: MINT.challenge, salt: MINT.salt,
+        expire_at: MINT.expireAt, difficulty: MINT.difficulty, signature: 'sig',
+      } } } }), { status: 200 });
+    }
+    if (u.includes('chat/completion')) {
+      calls.completion++;
+      calls.bodies.push(opts.body ? JSON.parse(opts.body) : {});
+      const override = onCompletion ? onCompletion(calls) : null;
+      if (override) return override;
+      return sseStream(sseFor(JSON.stringify({ status: 'complete', answer: `reply ${calls.completion}` })));
+    }
+    return new Response('not found', { status: 404 });
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function seedAccounts(n) {
+  // Isolate every test: the pool, ring cursor and cooldowns are singletons.
+  deepseekRotator.reset();
+  deepseekAccounts.reset();
+  deepseekAccounts.initialize({ get: (k, d) => d, update: () => Promise.resolve() });
+  const ids = [];
+  for (let i = 0; i < n; i++) {
+    // Distinct first-6 device chars: the pool matches accounts on that fingerprint.
+    const id = deepseekAccounts.upsert({ token: `tok${i}${'x'.repeat(40)}${i}`, deviceId: `dev${i}fp${i}${'z'.repeat(6)}` });
+    deepseekAccounts.relabel(id, `Profile ${i + 1}`);
+    ids.push(id);
+  }
+  deepseekRotator.minIntervalMs = 0;
+  return ids;
+}
+
+/* ---------------- ring order ---------------- */
+
+test('rotation walks every profile in order, then loops back to the first', () => {
+  seedAccounts(5);
+  const seen = [];
+  for (let i = 0; i < 11; i++) seen.push(deepseekRotator.pick().label);
+  assert.deepEqual(seen, [
+    'Profile 1', 'Profile 2', 'Profile 3', 'Profile 4', 'Profile 5',
+    'Profile 1', 'Profile 2', 'Profile 3', 'Profile 4', 'Profile 5',
+    'Profile 1',
+  ]);
+});
+
+test('the ring cursor survives a restore, so a reload does not restart at profile 1', () => {
+  seedAccounts(3);
+  deepseekRotator.pick(); // -> Profile 1, cursor moves to 2
+  const saved = deepseekRotator.export();
+  assert.equal(saved.cursor, 1);
+  deepseekRotator.restore(saved);
+  assert.equal(deepseekRotator.pick().label, 'Profile 2', 'resumes where it left off');
+});
+
+/* ---------------- eligibility / cooldown ---------------- */
+
+test('a cooling account is skipped, never handed work', () => {
+  const ids = seedAccounts(3);
+  deepseekRotator.report(ids[1], 'rate'); // Profile 2 rests
+  const seen = [];
+  for (let i = 0; i < 4; i++) seen.push(deepseekRotator.pick().label);
+  assert.ok(!seen.includes('Profile 2'), `cooling account must be skipped, saw ${seen}`);
+});
+
+test('a captcha rests the account without relying on the pool pause flag', () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.report(ids[0], 'captcha');
+  // The bridge heartbeat clears the pool's paused flag; cooldown must survive it.
+  deepseekAccounts.upsert({ token: `tok-0-${'x'.repeat(40)}0`, deviceId: 'device-000' });
+  assert.equal(deepseekAccounts.get(ids[0]).paused, false, 'heartbeat says healthy');
+  assert.equal(deepseekRotator.pick().label, 'Profile 2', 'but rotation still rests it');
+});
+
+test('when every account is resting, pick returns null instead of hammering one', () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.report(ids[0], 'rate');
+  deepseekRotator.report(ids[1], 'rate');
+  assert.equal(deepseekRotator.pick(), null, 'no hot account is ever used');
+  assert.ok(deepseekRotator.earliestReadyAt() > Date.now(), 'the caller is told when to retry');
+});
+
+test('a leased account is not handed to a concurrent turn', () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.lease(ids[0]);
+  assert.equal(deepseekRotator.pick().label, 'Profile 2');
+  deepseekRotator.release(ids[0]);
+  assert.equal(deepseekRotator.pick().label, 'Profile 1', 'released accounts rejoin the ring');
+});
+
+test('a successful turn clears that account\'s cooldown', () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.report(ids[0], 'error');
+  assert.equal(deepseekRotator.pick().label, 'Profile 2');
+  deepseekRotator.report(ids[1], 'ok');
+  assert.ok(deepseekRotator.snapshot().find((s) => s.accountId === ids[1]).coolingUntil === 0);
+});
+
+test('failures are classified into the right cooldown bucket', () => {
+  assert.equal(mod.DeepSeekRotator.classify({ code: 401 }), 'auth');
+  assert.equal(mod.DeepSeekRotator.classify({ code: 40303 }), 'captcha');
+  assert.equal(mod.DeepSeekRotator.classify({ code: 429 }), 'rate');
+  assert.equal(mod.DeepSeekRotator.classify(new Error('DeepSeek asked for a captcha')), 'captcha');
+  assert.equal(mod.DeepSeekRotator.classify(new Error('messages too frequent')), 'rate');
+  assert.equal(mod.DeepSeekRotator.classify(new Error('socket hang up')), 'error');
+});
+
+/* ---------------- POW caching ---------------- */
+
+function freshConn(fetchFn) {
+  const c = new DeepSeekConnection();
+  c.setLogin({ token: 'tok-conn', deviceId: 'dev-conn', hifLeim: 'h', shumeiDeviceId: 's' });
+  c.setFetch(fetchFn);
+  c.minIntervalMs = 0;
+  return c;
+}
+
+test('POW is solved once per account and reused across turns', async () => {
+  const fetchFn = makeFetch();
+  const conn = freshConn(fetchFn);
+  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'one' }], stateless: true });
+  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'two' }], stateless: true });
+  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'three' }], stateless: true });
+  assert.equal(fetchFn.calls.completion, 3, 'three turns sent');
+  assert.equal(fetchFn.calls.pow, 1, 'only ONE proof-of-work solve for all three turns');
+});
+
+test('each account solves its own POW (it is per-account, not global)', async () => {
+  const f1 = makeFetch();
+  const f2 = makeFetch();
+  const a = freshConn(f1);
+  const b = freshConn(f2);
+  await a.turn({ chatId: 'x', messages: [{ role: 'user', content: 'hi' }], stateless: true });
+  await b.turn({ chatId: 'x', messages: [{ role: 'user', content: 'hi' }], stateless: true });
+  assert.equal(f1.calls.pow, 1);
+  assert.equal(f2.calls.pow, 1, 'the second account mints its own header');
+});
+
+test('a rejected POW forces a fresh solve and the turn still succeeds', async () => {
+  const fetchFn = makeFetch((calls) => {
+    if (calls.completion === 1) return new Response('40301 INVALID_POW', { status: 403 });
+    return null;
+  });
+  const conn = freshConn(fetchFn);
+  const r = await conn.turn({ chatId: 'rp', messages: [{ role: 'user', content: 'go' }], stateless: true });
+  assert.match(r.answer, /reply 2/);
+  assert.equal(fetchFn.calls.completion, 2, 'retried once');
+  assert.equal(fetchFn.calls.pow, 2, 'the cached header was not reused after rejection');
+});
+
+/* ---------------- stateless replay ---------------- */
+
+test('stateless turns replay the WHOLE conversation and mint a fresh session each time', async () => {
+  const fetchFn = makeFetch();
+  const conn = freshConn(fetchFn);
+  const msgs1 = [{ role: 'system', content: 'SYSTEM RULES' }, { role: 'user', content: 'first request' }];
+  const r1 = await conn.turn({ chatId: 'st', messages: msgs1, stateless: true, tools: [] });
+
+  const msgs2 = [...msgs1, { role: 'assistant', content: 'reply 1' }, { role: 'user', content: 'second request' }];
+  const r2 = await conn.turn({ chatId: 'st', messages: msgs2, stateless: true, tools: [] });
+
+  assert.notEqual(r1.sessionId, r2.sessionId, 'a brand-new session per turn');
+  assert.equal(fetchFn.calls.create, 2, 'two sessions created');
+
+  const p2 = fetchFn.calls.bodies[1].prompt;
+  assert.match(p2, /first request/, 'earlier history is replayed, not deltas');
+  assert.match(p2, /second request/, 'and the new message is there');
+  assert.match(p2, /SYSTEM RULES/, 'the system prompt comes along too');
+  assert.equal(fetchFn.calls.bodies[1].parent_message_id, null, 'no server-side chain is relied on');
+});
+
+test('stateless never trips the 60% wrap rule (there is no chain to wrap)', async () => {
+  const fetchFn = makeFetch(() => sseStream(sseFor('{"status":"complete","answer":"ok"}', { contextPercent: 85 })));
+  const conn = freshConn(fetchFn);
+  const msgs = [{ role: 'user', content: 'a' }];
+  await conn.turn({ chatId: 'wr', messages: msgs, stateless: true });
+  const r2 = await conn.turn({ chatId: 'wr', messages: [...msgs, { role: 'user', content: 'b' }], stateless: true });
+  const p2 = fetchFn.calls.bodies[1].prompt;
+  assert.ok(!p2.includes('moved to a fresh DeepSeek chat'), 'no wrap recap in stateless mode');
+  assert.equal(fetchFn.calls.create, 2);
+  assert.ok(r2.sessionId);
+});
+
+test('a stateless correction carries the history with it (a new account saw nothing)', async () => {
+  const fetchFn = makeFetch();
+  const conn = freshConn(fetchFn);
+  const msgs = [{ role: 'user', content: 'the original task' }];
+  await conn.turn({ chatId: 'cor', messages: msgs, stateless: true, prompt: 'your reply was rejected, fix it' });
+  const prompt = fetchFn.calls.bodies[0].prompt;
+  assert.match(prompt, /the original task/, 'history present');
+  assert.match(prompt, /your reply was rejected/, 'correction present');
+});
+
+/* ---------------- shared thinking state ---------------- */
+
+test('DeepThink is shared across accounts, not stuck to one connection', () => {
+  const a = new DeepSeekConnection();
+  const b = new DeepSeekConnection();
+  a.setThinking('chat-1', false);
+  assert.equal(b.thinkingFor('chat-1'), false, 'the other account agrees');
+  b.setThinking('chat-1', true);
+  assert.equal(a.thinkingFor('chat-1'), true, 'and the change comes back');
+  setDeepSeekThinking('chat-2', false);
+  assert.equal(deepSeekThinking('chat-2'), false);
+  assert.equal(deepSeekThinking('unset-chat'), true, 'defaults to on');
+});

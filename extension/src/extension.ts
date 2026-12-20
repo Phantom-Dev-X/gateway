@@ -4,7 +4,8 @@ import * as path from "path";
 import { KairoViewProvider } from "./host/KairoViewProvider";
 import { watchEditorBuffers } from "./tools/editorBuffers";
 import { chatGPTConnection } from "./gateway/chatgpt";
-import { deepseekConnection, createFileLogger, deepSeekAccountId } from "./gateway/deepseek";
+import { deepseekConnection, createFileLogger, deepSeekAccountId, restoreDeepSeekThinking, deepSeekThinkingSnapshot, DEEPSEEK_THINKING_KEY } from "./gateway/deepseek";
+import { deepseekRotator } from "./gateway/deepseek-rotation";
 import { deepseekAccounts } from "./gateway/deepseek-accounts";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
 
@@ -23,6 +24,16 @@ export function activate(context: vscode.ExtensionContext) {
   // Account registry: every bridge heartbeat from any Chrome profile registers its
   // account here. Accounts are peers - no boss/worker roles.
   deepseekAccounts.initialize(context.workspaceState, deepseekConnection.logger);
+
+  // Account rotation state + the shared DeepThink toggles, so a reload resumes the ring
+  // where it left off instead of always restarting at profile 1.
+  try { deepseekRotator.restore(context.workspaceState.get("kairo.deepseek.rotation", undefined as any)); } catch { /* */ }
+  try { restoreDeepSeekThinking(context.workspaceState.get(DEEPSEEK_THINKING_KEY, undefined as any)); } catch { /* */ }
+  const persistRotation = () => {
+    try { void context.workspaceState.update("kairo.deepseek.rotation", deepseekRotator.export()); } catch { /* */ }
+    try { void context.workspaceState.update(DEEPSEEK_THINKING_KEY, deepSeekThinkingSnapshot()); } catch { /* */ }
+  };
+  context.subscriptions.push({ dispose: persistRotation });
   deepseekConnection.onLogin = (login, id) => {
     try {
       deepseekAccounts.upsert(login);

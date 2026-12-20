@@ -379,6 +379,32 @@ export interface DeepSeekTurnResult {
   responseMessageId: number | null;
 }
 
+/**
+ * DeepThink toggle, shared ACROSS accounts.
+ *
+ * It is a property of the Kairo chat, not of whichever DeepSeek account happens to serve
+ * the next turn. Keeping it on the per-account ChatState made the toggle flip itself every
+ * time account rotation moved the chat to another profile.
+ */
+const thinkingByChat = new Map<string, boolean>();
+const THINKING_KEY = "kairo.deepseek.thinking";
+
+export function setDeepSeekThinking(chatId: string, enabled: boolean): void {
+  thinkingByChat.set(chatId, !!enabled);
+}
+export function deepSeekThinking(chatId: string): boolean {
+  const v = thinkingByChat.get(chatId);
+  return v === undefined ? true : v;
+}
+/** Restore the whole map from workspace state (once, at activate time). */
+export function restoreDeepSeekThinking(saved: Record<string, boolean> | undefined): void {
+  for (const [k, v] of Object.entries(saved || {})) thinkingByChat.set(k, !!v);
+}
+export function deepSeekThinkingSnapshot(): Record<string, boolean> {
+  return Object.fromEntries(thinkingByChat);
+}
+export const DEEPSEEK_THINKING_KEY = THINKING_KEY;
+
 export class DeepSeekConnection {
   private workspace?: { get<T>(key: string, dflt: T): T; update(key: string, value: unknown): Thenable<unknown> | Promise<unknown> };
   private login?: DeepSeekLogin;
@@ -386,6 +412,14 @@ export class DeepSeekConnection {
   private fetchImpl: typeof fetch = (globalThis as any).fetch;
   minIntervalMs = 3000;
   private lastSend = 0;
+  /**
+   * Solved proof-of-work headers per target path. The challenge is time-scoped
+   * (`expire_at`), not single-use, so one solve serves every turn until it expires.
+   * Saves the 0.2-1s synchronous hash loop on all but the first turn per account.
+   */
+  private powCache = new Map<string, { header: string; expiresAt: number }>();
+  /** Safety margin before `expire_at`: never send a header we think is about to die. */
+  powSafetyMs = 15000;
   /** Local ports the "Connect DeepSeek" listener scans (the bridge posts the login here). */
   connectPorts: number[] = [8787, 8788, 8789, 8790, 8791];
   private server?: import("http").Server;
@@ -633,11 +667,15 @@ export class DeepSeekConnection {
     });
   }
 
+  /** DeepThink is per Kairo chat and shared by all accounts (see thinkingByChat). */
   setThinking(chatId: string, enabled: boolean) {
     this.stateFor(chatId).thinking = !!enabled;
+    setDeepSeekThinking(chatId, !!enabled);
     this.persist();
   }
-  thinkingFor(chatId: string): boolean { return this.stateFor(chatId).thinking; }
+  thinkingFor(chatId: string): boolean {
+    return thinkingByChat.has(chatId) ? deepSeekThinking(chatId) : this.stateFor(chatId).thinking;
+  }
 
   stateFor(chatId: string): ChatState {
     let st = this.chats.get(chatId);
@@ -697,12 +735,35 @@ export class DeepSeekConnection {
     return s.id;
   }
 
-  private async powHeader(targetPath: string, signal?: AbortSignal): Promise<string> {
+  /** DeepSeek sends expiry in seconds; tolerate ms too. Returns an absolute ms deadline. */
+  private powDeadline(expireAt: unknown): number {
+    const n = Number(expireAt);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n > 1e12 ? n : n * 1000;
+  }
+
+  /**
+   * A solved POW header for `targetPath`, reusing a cached one while it is still valid.
+   * Pass `force` after DeepSeek rejects a header (40301 / INVALID_POW) to mint a new one.
+   */
+  private async powHeader(targetPath: string, signal?: AbortSignal, force = false): Promise<string> {
+    if (!force) {
+      const hit = this.powCache.get(targetPath);
+      if (hit && Date.now() < hit.expiresAt - this.powSafetyMs) return hit.header;
+    }
     const data = await this.post("/api/v0/chat/create_pow_challenge", { target_path: targetPath }, signal);
     const ch = data?.data?.biz_data?.challenge;
     if (!ch?.challenge || !ch?.salt) throw new DeepSeekError("Bad POW challenge from DeepSeek.", "BAD_POW");
     const answer = solvePow({ salt: ch.salt, expireAt: ch.expire_at, challenge: ch.challenge, difficulty: ch.difficulty || 144000 });
-    return buildPowResponse({ algorithm: ch.algorithm, challenge: ch.challenge, salt: ch.salt, answer, signature: ch.signature, targetPath });
+    const header = buildPowResponse({ algorithm: ch.algorithm, challenge: ch.challenge, salt: ch.salt, answer, signature: ch.signature, targetPath });
+    // Only cache when DeepSeek gave a usable deadline; otherwise solve as before.
+    const deadline = this.powDeadline(ch.expire_at);
+    if (deadline && deadline - this.powSafetyMs > Date.now()) {
+      this.powCache.set(targetPath, { header, expiresAt: deadline });
+    } else {
+      this.powCache.delete(targetPath);
+    }
+    return header;
   }
 
   /**
@@ -715,6 +776,12 @@ export class DeepSeekConnection {
     tools?: any[];
     /** Prebuilt prompt (corrections); skips prompt building and does not advance sentUpTo. */
     prompt?: string;
+    /**
+     * Stateless API mode (account rotation): always replay the whole conversation into a
+     * fresh session on this account, so any account can serve any turn. No server-side
+     * chain is relied on, so `sentUpTo` / wrap tracking are not used.
+     */
+    stateless?: boolean;
     thinking?: boolean;
     signal?: AbortSignal;
     onThinking?: (delta: string) => void;
@@ -732,8 +799,17 @@ export class DeepSeekConnection {
     let advance = true;
     let wrappedAt: number | null = null;
     if (opts.prompt != null) {
-      prompt = opts.prompt;
+      // A bare correction prompt only makes sense when the session already holds the
+      // conversation. In stateless mode the account may be brand new, so carry the
+      // history with the correction.
+      prompt = opts.stateless
+        ? buildChatGPTPrompt([...messages, { role: "user", content: opts.prompt }], opts.tools || [])
+        : opts.prompt;
       advance = false;
+    } else if (opts.stateless) {
+      // Full history every turn: the account serving this turn may never have seen
+      // this conversation, and the server keeps no chain we can rely on.
+      prompt = buildChatGPTPrompt(messages, opts.tools || []);
     } else if (!st.sessionId || st.wrapPending) {
       if (st.wrapPending && st.sentUpTo > 0) {
         wrappedAt = 60;
@@ -755,7 +831,7 @@ export class DeepSeekConnection {
     const toolNames = (opts.tools || []).map((t: any) => t?.function?.name).filter(Boolean).join(",");
 
     // ---- session ----
-    if (!st.sessionId || st.wrapPending) {
+    if (opts.stateless || !st.sessionId || st.wrapPending) {
       st.sessionId = await this.createSession(opts.signal);
       st.parentMessageId = null;
       st.wrapPending = false;
@@ -768,7 +844,7 @@ export class DeepSeekConnection {
 
     // ---- send (with one POW retry) ----
     for (let attempt = 0; attempt < 2; attempt++) {
-      const pow = await this.powHeader("/api/v0/chat/completion", opts.signal);
+      const pow = await this.powHeader("/api/v0/chat/completion", opts.signal, attempt > 0);
       const wait = this.lastSend + this.minIntervalMs - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       const res = await this.fetchImpl("https://chat.deepseek.com/api/v0/chat/completion", {
@@ -872,7 +948,7 @@ export class DeepSeekConnection {
       if (advance && (answer || thinking)) {
         st.sentUpTo = messages.length;
       }
-      if (contextPercent != null && contextPercent >= 60) st.wrapPending = true;
+      if (!opts.stateless && contextPercent != null && contextPercent >= 60) st.wrapPending = true;
       this.persist();
       this.log({ ev: "turn.end", chatId: opts.chatId, sessionId: st.sessionId, responseMessageId: respId, wrapPending: st.wrapPending, thinking, answer, usage, contextPercent });
       return { thinking, answer, usage, contextPercent, sessionId: st.sessionId, responseMessageId: respId };

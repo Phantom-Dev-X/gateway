@@ -121,6 +121,14 @@ export class DeepSeekAccountPool {
     return c;
   }
 
+  /** Forget every account and its connection (unlink all profiles). */
+  reset(): void {
+    for (const c of this.conns.values()) { try { c.dispose(); } catch { /* */ } }
+    this.meta.clear();
+    this.conns.clear();
+    this.persist();
+  }
+
   list(): DeepSeekAccountInfo[] { return [...this.meta.values()]; }
 
   get(id: string): DeepSeekAccountInfo | undefined { return this.meta.get(id); }
