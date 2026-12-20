@@ -2,7 +2,7 @@
  * DeepSeek account rotation — spread agent turns across every linked Chrome profile.
  *
  * The transport is STATELESS: each turn replays the whole conversation into a fresh
- * session on whichever account serves it (`turn({ stateless: true })`). That is what makes
+ * session on whichever account serves it. That is what makes
  * rotation possible at all — DeepSeek sessions belong to the account that created them, so
  * a chat can only move to another profile if it carries its own history with it.
  *

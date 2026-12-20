@@ -4,12 +4,13 @@ import { parseDeepSeekActionReply } from "../deepseek-reply";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, ModelProvider } from "./types";
 
 /**
- * DeepSeek as a stateless, account-rotating API.
+ * DeepSeek as an account-rotating API. Each Chrome profile keeps its own DeepSeek chat
+ * for each Kairo conversation and receives only what is new since it last saw that chat.
  *
- * Every turn replays the whole conversation into a fresh session on whichever linked
- * Chrome profile is next in the ring (`stateless: true`). DeepSeek sessions belong to the
- * account that created them, so carrying the history is what lets consecutive turns land
- * on different profiles — profile 1, then 2, then 3, then back to 1.
+ * Turns go round-robin across the linked profiles — profile 1, then 2, then 3, back to 1.
+ * Because each profile owns its chat, a turn returns to the chat that profile was already
+ * using and sends only the turns added since (see `buildDeltaPrompt`). When that chat
+ * reaches 60% of its context the next turn opens a fresh one and overwrites the stored id.
  *
  * Rotation exists because an agent loops read → write → read from one account, which
  * DeepSeek treats as message automation and answers by invalidating the token. Spreading
@@ -71,7 +72,7 @@ export class DeepSeekProvider implements ModelProvider {
         deepseekRotator.lease(target.accountId);
         try {
           const result = await target.conn.turn({
-            chatId, messages, tools, thinking, signal, stateless: true,
+            chatId, messages, tools, thinking, signal,
             onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
             onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
           });
@@ -95,11 +96,11 @@ export class DeepSeekProvider implements ModelProvider {
       if (!done) throw lastErr || new Error("DeepSeek could not serve this turn.");
     } else {
       // No linked profiles yet (single account, or a token pasted without the pool):
-      // use the primary connection, still stateless.
+      // use the primary connection.
       deepseekRotator.lease("");
       try {
         first = await deepseekConnection.turn({
-          chatId, messages, tools, thinking, signal, stateless: true,
+          chatId, messages, tools, thinking, signal,
           onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
           onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
         });
@@ -116,7 +117,7 @@ export class DeepSeekProvider implements ModelProvider {
       // reasoning-only reply: ask once, same account, for the final JSON
       try { onChatGPTCorrection?.("only reasoning, no answer"); } catch { /* */ }
       const again = await used.turn({
-        chatId, thinking, signal, stateless: true, messages,
+        chatId, thinking, signal, messages,
         prompt: "Your previous reply contained only reasoning and no answer. Return the final answer now as exactly ONE JSON object (status/answer or status/message/actions) and nothing else.",
       });
       raw = again.answer || "";
@@ -142,7 +143,7 @@ export class DeepSeekProvider implements ModelProvider {
           `Available actions: ${names.join(", ") || "none"}. Use their exact schemas and argument types; if a question is needed, ask it alone using the question tool.`,
           "None of the actions from the rejected response ran. Do not claim they did. Earlier successful actions may already have run; do not repeat them or actions the user declined. If the response is too large, request smaller batches.",
         ].join("\n");
-        const second = await used.turn({ chatId, thinking, signal, stateless: true, messages, tools, prompt: correction });
+        const second = await used.turn({ chatId, thinking, signal, messages, tools, prompt: correction });
         const againText = second.answer || "";
         try { parsed = parseReply(againText); }
         catch (again: any) {

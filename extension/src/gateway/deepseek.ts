@@ -298,6 +298,24 @@ export function createDecoder(): { feed(text: string): DSEvent[]; flush(): DSEve
 
 const { buildChatGPTPrompt } = require("./chatgpt-prompt.cjs") as { buildChatGPTPrompt: (messages: unknown[], tools: unknown[]) => string };
 
+/**
+ * Standing note on a profile's FIRST contact with a Kairo chat. Every profile keeps its own
+ * DeepSeek chat, so results for calls it never made will arrive as deltas; without this the
+ * model tends to re-derive (or contradict) work the rest of the rotation already did.
+ */
+const TEAM_BRIEFING = [
+  "TEAM CONTEXT: you are one of several assistants working this project in rotation, and you are sharing one workspace with them.",
+  "Tool results may arrive for actions you did not issue yourself in this chat — they were performed by another assistant earlier in the same task, or by an earlier turn of yours. Treat them as your own prior work: build on them, do not repeat them, and do not contradict them without checking.",
+  "Your memory of this conversation belongs to this chat only. The workspace on disk is the truth; if a result may be stale, read the file again.",
+  "Keep going from where the work stands. Never restart the task from scratch.",
+].join("\n");
+
+/** Append the standing team briefing to a full (first-contact / post-60%) prompt. */
+function withBriefing(prompt: string, existingMessages: number): string {
+  // Only worth saying once the task has actually got going.
+  return existingMessages > 1 ? `${prompt}\n\n${TEAM_BRIEFING}` : prompt;
+}
+
 function formatFooter(_tools: unknown[]): string {
   return [
     "",
@@ -321,18 +339,75 @@ function toolNameMap(messages: any[]): Map<string, string> {
   return map;
 }
 
+/** A catch-up delta is allowed to be this big before old results collapse to markers. */
+const DELTA_BUDGET_CHARS = 24000;
+/** How many of the newest tool results always keep their full text. */
+const DELTA_KEEP_RESULTS = 4;
+/** Assistant turns from other profiles are summarised to this many characters. */
+const DELTA_ASSISTANT_CHARS = 700;
+
+/**
+ * Prompt for a profile whose chat already holds this conversation.
+ *
+ * The delta is everything after `sentUpTo` — i.e. precisely the turns this chat has NOT
+ * seen. That matters for the assistant messages: inside the delta window they were
+ * produced by a DIFFERENT profile, so unlike the old single-chat design they must be
+ * carried. Dropping them left each profile staring at tool results with no record of what
+ * was asked or concluded.
+ */
 function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, string>): string {
-  const parts: string[] = [];
+  type Entry = { text: string; resultId?: string };
+  const entries: Entry[] = [];
+
   for (const m of delta) {
-    if (!m || m.role === "assistant") continue; // the server already has its own replies
-    if (m.role === "user") parts.push("## User\n" + textOf(m.content));
-    else if (m.role === "tool") {
+    if (!m) continue;
+    if (m.role === "assistant") {
+      const text = textOf(m.content).trim();
+      const called: string[] = ((m as any).tool_calls || []).map((tc: any) => tc?.function?.name).filter(Boolean);
+      if (!text && !called.length) continue;
+      const shown = text.length > DELTA_ASSISTANT_CHARS ? text.slice(0, DELTA_ASSISTANT_CHARS) + "…" : text;
+      const head = "## Earlier step (another assistant on this project)" + (called.length ? `\nCalled: ${called.join(", ")}` : "");
+      entries.push({ text: head + (shown ? `\n${shown}` : "") });
+      continue;
+    }
+    if (m.role === "user") {
+      entries.push({ text: "## User\n" + textOf(m.content) });
+      continue;
+    }
+    if (m.role === "tool") {
       const raw = textOf(m.content);
-      const shown = raw.length > 8000 ? raw.slice(0, 8000) + `\n…[trimmed ${raw.length - 8000} characters; request the action again if you need more]…` : raw;
-      parts.push("## Result of " + (names.get(m.tool_call_id) || "tool") + "\n" + shown);
+      entries.push({ text: "## Result of " + (names.get(m.tool_call_id) || "tool") + "\n" + raw, resultId: String(m.tool_call_id || "") });
     }
   }
-  if (!parts.length) parts.push("## User\nContinue the previous request and reply with the JSON answer.");
+
+  if (!entries.length) entries.push({ text: "## User\nContinue the previous request and reply with the JSON answer." });
+
+  // ---- FIX 2: budget. Keep the newest results word for word, collapse older ones to a
+  // read_output marker so a 30-profile catch-up cannot explode. ---------------------------------
+  const resultIdx = entries.map((e, i) => (e.resultId ? i : -1)).filter((i) => i >= 0);
+  let total = entries.reduce((n, e) => n + e.text.length, 0);
+  if (total > DELTA_BUDGET_CHARS && resultIdx.length > DELTA_KEEP_RESULTS) {
+    const collapsible = resultIdx.slice(0, resultIdx.length - DELTA_KEEP_RESULTS);
+    for (const i of collapsible) {
+      if (total <= DELTA_BUDGET_CHARS) break;
+      const e = entries[i];
+      const body = e.text.slice(e.text.indexOf("\n") + 1);
+      if (body.startsWith("[Hidden to save room")) continue;
+      const marker = `[Hidden to save room: an earlier result, ${body.length} characters. Call read_output with id "${e.resultId}" to see it again word for word. Run the tool again only if the content may have changed since.]`;
+      total -= body.length - marker.length;
+      entries[i] = { text: e.text.slice(0, e.text.indexOf("\n") + 1) + marker };
+    }
+  }
+
+  // Newest results keep their full text even when huge, but each is still capped.
+  const parts = entries.map((e) => {
+    if (!e.resultId) return e.text;
+    const nl = e.text.indexOf("\n");
+    const body = e.text.slice(nl + 1);
+    if (body.length <= 8000 || body.startsWith("[Hidden to save room")) return e.text;
+    return e.text.slice(0, nl + 1) + body.slice(0, 8000) + `\n…[trimmed ${body.length - 8000} characters; request the action again if you need more]…`;
+  });
+
   const toolNames = (tools || []).map((t: any) => t?.function?.name).filter(Boolean);
   parts.push("## Actions you can call now\n" + (toolNames.length ? toolNames.join(", ") : "none"));
   parts.push(formatFooter(tools));
@@ -791,12 +866,6 @@ export class DeepSeekConnection {
     tools?: any[];
     /** Prebuilt prompt (corrections); skips prompt building and does not advance sentUpTo. */
     prompt?: string;
-    /**
-     * Stateless API mode (account rotation): always replay the whole conversation into a
-     * fresh session on this account, so any account can serve any turn. No server-side
-     * chain is relied on, so `sentUpTo` / wrap tracking are not used.
-     */
-    stateless?: boolean;
     thinking?: boolean;
     signal?: AbortSignal;
     onThinking?: (delta: string) => void;
@@ -814,27 +883,20 @@ export class DeepSeekConnection {
     let advance = true;
     let wrappedAt: number | null = null;
     if (opts.prompt != null) {
-      // A bare correction prompt only makes sense when the session already holds the
-      // conversation. In stateless mode the account may be brand new, so carry the
-      // history with the correction.
-      prompt = opts.stateless
-        ? buildChatGPTPrompt([...messages, { role: "user", content: opts.prompt }], opts.tools || [])
-        : opts.prompt;
+      // A correction rides on the chat that just answered — it already holds the history.
+      prompt = opts.prompt;
       advance = false;
-    } else if (opts.stateless) {
-      // Full history every turn: the account serving this turn may never have seen
-      // this conversation, and the server keeps no chain we can rely on.
-      prompt = buildChatGPTPrompt(messages, opts.tools || []);
     } else if (!st.sessionId || st.wrapPending) {
       if (st.wrapPending && st.sentUpTo > 0) {
         wrappedAt = 60;
         prompt = buildWrapPrompt(messages, opts.tools || [], wrappedAt);
       } else {
-        prompt = buildChatGPTPrompt(messages, opts.tools || []);
+        // First contact for this profile's chat: full contract + standing team note.
+        prompt = withBriefing(buildChatGPTPrompt(messages, opts.tools || []), messages.length);
       }
     } else if (st.sentUpTo === 0) {
       // nothing has landed yet (earlier sends were dropped) — send the full contract again
-      prompt = buildChatGPTPrompt(messages, opts.tools || []);
+      prompt = withBriefing(buildChatGPTPrompt(messages, opts.tools || []), messages.length);
     } else if (messages.length >= st.sentUpTo) {
       prompt = buildDeltaPrompt(messages.slice(st.sentUpTo), opts.tools || [], toolNameMap(messages));
     } else {
@@ -846,7 +908,7 @@ export class DeepSeekConnection {
     const toolNames = (opts.tools || []).map((t: any) => t?.function?.name).filter(Boolean).join(",");
 
     // ---- session ----
-    if (opts.stateless || !st.sessionId || st.wrapPending) {
+    if (!st.sessionId || st.wrapPending) {
       st.sessionId = await this.createSession(opts.signal);
       st.parentMessageId = null;
       st.wrapPending = false;
@@ -963,7 +1025,9 @@ export class DeepSeekConnection {
       if (advance && (answer || thinking)) {
         st.sentUpTo = messages.length;
       }
-      if (!opts.stateless && contextPercent != null && contextPercent >= 60) st.wrapPending = true;
+      // 60% of the context on THIS profile's chat: the next turn opens a fresh chat and
+      // overwrites the stored session id, so a dead chat is never reopened.
+      if (contextPercent != null && contextPercent >= 60) st.wrapPending = true;
       this.persist();
       this.log({ ev: "turn.end", chatId: opts.chatId, sessionId: st.sessionId, responseMessageId: respId, wrapPending: st.wrapPending, thinking, answer, usage, contextPercent });
       return { thinking, answer, usage, contextPercent, sessionId: st.sessionId, responseMessageId: respId };

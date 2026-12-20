@@ -1153,7 +1153,13 @@ export class AgentLoop {
         // Close to filling the model's window (or the last reply ran out of room): move older steps
         // out of what is sent now, instead of waiting for the end of the request. read_output brings
         // any of them back word for word.
-        {
+        //
+        // DeepSeek is exempt: its window belongs to the DeepSeek chat, and each Chrome profile gets
+        // only the turns added since it last saw that chat (buildDeltaPrompt), so the request that
+        // actually reaches DeepSeek never approaches the window. The 60% rule inside deepseek.ts is
+        // the single owner of that decision — squeezing here as well would only strip steps out of
+        // the copy for no gain, and print a "Making room" notice the user did not need to see.
+        if (model !== "DEEPSEEK") {
           const toolsTokens = opts?.quiet ? 0 : Math.ceil(JSON.stringify(toolsForTurn).length / 4);
           const limit = lastWindow > 0 ? Math.max(4000, Math.floor(lastWindow * ROOM_SHARE) - toolsTokens) : Infinity;
           if (needRoom || limit !== Infinity) {

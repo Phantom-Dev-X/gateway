@@ -213,9 +213,9 @@ function freshConn(fetchFn) {
 test('POW is solved once per account and reused across turns', async () => {
   const fetchFn = makeFetch();
   const conn = freshConn(fetchFn);
-  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'one' }], stateless: true });
-  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'two' }], stateless: true });
-  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'three' }], stateless: true });
+  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'one' }] });
+  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'two' }] });
+  await conn.turn({ chatId: 'p1', messages: [{ role: 'user', content: 'three' }] });
   assert.equal(fetchFn.calls.completion, 3, 'three turns sent');
   assert.equal(fetchFn.calls.pow, 1, 'only ONE proof-of-work solve for all three turns');
 });
@@ -225,8 +225,8 @@ test('each account solves its own POW (it is per-account, not global)', async ()
   const f2 = makeFetch();
   const a = freshConn(f1);
   const b = freshConn(f2);
-  await a.turn({ chatId: 'x', messages: [{ role: 'user', content: 'hi' }], stateless: true });
-  await b.turn({ chatId: 'x', messages: [{ role: 'user', content: 'hi' }], stateless: true });
+  await a.turn({ chatId: 'x', messages: [{ role: 'user', content: 'hi' }] });
+  await b.turn({ chatId: 'x', messages: [{ role: 'user', content: 'hi' }] });
   assert.equal(f1.calls.pow, 1);
   assert.equal(f2.calls.pow, 1, 'the second account mints its own header');
 });
@@ -237,53 +237,124 @@ test('a rejected POW forces a fresh solve and the turn still succeeds', async ()
     return null;
   });
   const conn = freshConn(fetchFn);
-  const r = await conn.turn({ chatId: 'rp', messages: [{ role: 'user', content: 'go' }], stateless: true });
+  const r = await conn.turn({ chatId: 'rp', messages: [{ role: 'user', content: 'go' }] });
   assert.match(r.answer, /reply 2/);
   assert.equal(fetchFn.calls.completion, 2, 'retried once');
   assert.equal(fetchFn.calls.pow, 2, 'the cached header was not reused after rejection');
 });
 
-/* ---------------- stateless replay ---------------- */
+/* ---------------- per-profile chat reuse ---------------- */
 
-test('stateless turns replay the WHOLE conversation and mint a fresh session each time', async () => {
+test('the first turn on a profile opens a chat and sends the FULL contract with the team note', async () => {
   const fetchFn = makeFetch();
   const conn = freshConn(fetchFn);
-  const msgs1 = [{ role: 'system', content: 'SYSTEM RULES' }, { role: 'user', content: 'first request' }];
-  const r1 = await conn.turn({ chatId: 'st', messages: msgs1, stateless: true, tools: [] });
+  const msgs = [
+    { role: 'system', content: 'SYSTEM RULES' },
+    { role: 'user', content: 'first request' },
+    { role: 'assistant', content: 'reply 1' },
+    { role: 'system', content: 'TOOL SCHEMAS' },
+  ];
+  const r1 = await conn.turn({ chatId: 'st', messages: msgs, tools: [] });
 
-  const msgs2 = [...msgs1, { role: 'assistant', content: 'reply 1' }, { role: 'user', content: 'second request' }];
-  const r2 = await conn.turn({ chatId: 'st', messages: msgs2, stateless: true, tools: [] });
-
-  assert.notEqual(r1.sessionId, r2.sessionId, 'a brand-new session per turn');
-  assert.equal(fetchFn.calls.create, 2, 'two sessions created');
-
-  const p2 = fetchFn.calls.bodies[1].prompt;
-  assert.match(p2, /first request/, 'earlier history is replayed, not deltas');
-  assert.match(p2, /second request/, 'and the new message is there');
-  assert.match(p2, /SYSTEM RULES/, 'the system prompt comes along too');
-  assert.equal(fetchFn.calls.bodies[1].parent_message_id, null, 'no server-side chain is relied on');
+  assert.ok(r1.sessionId, 'a chat was created');
+  assert.equal(fetchFn.calls.create, 1);
+  const p1 = fetchFn.calls.bodies[0].prompt;
+  assert.match(p1, /SYSTEM RULES/, 'the system prompt comes along');
+  assert.match(p1, /first request/, 'the whole conversation so far');
+  assert.match(p1, /TOOL SCHEMAS/, 'tools are declared once, up front');
+  assert.match(p1, /one of several assistants working this project in rotation/, 'standing team briefing');
 });
 
-test('stateless never trips the 60% wrap rule (there is no chain to wrap)', async () => {
+test('a returning profile gets ONLY what is new — same chat, no replayed history', async () => {
+  const fetchFn = makeFetch();
+  const conn = freshConn(fetchFn);
+  const base = [{ role: 'system', content: 'SYSTEM RULES' }, { role: 'user', content: 'first request' }];
+  const r1 = await conn.turn({ chatId: 'db', messages: base, tools: [] });
+
+  const later = [
+    ...base,
+    { role: 'assistant', content: 'reply 1' },
+    { role: 'tool', tool_call_id: 't-9', content: 'FILE BODY' },
+    { role: 'user', content: 'second request' },
+  ];
+  const r2 = await conn.turn({ chatId: 'db', messages: later, tools: [] });
+
+  assert.equal(r2.sessionId, r1.sessionId, 'the SAME chat is reused');
+  assert.equal(fetchFn.calls.create, 1, 'no second chat');
+  const p2 = fetchFn.calls.bodies[1].prompt;
+  assert.ok(!p2.includes('SYSTEM RULES'), 'no system prompt on a delta');
+  assert.ok(!p2.includes('first request'), 'no replayed old user turn');
+  assert.match(p2, /second request/, 'only the new user turn');
+  assert.match(p2, /FILE BODY/, 'and the tool result it needs');
+  assert.ok(!p2.includes('one of several assistants'), 'the briefing is said once, not every turn');
+});
+
+test('assistant turns in the delta window are carried (another profile wrote them)', async () => {
+  const fetchFn = makeFetch();
+  const conn = freshConn(fetchFn);
+  const base = [{ role: 'system', content: 'S' }, { role: 'user', content: 'go' }];
+  await conn.turn({ chatId: 'as', messages: base, tools: [] });
+
+  await conn.turn({ chatId: 'as', tools: [], messages: [
+    ...base,
+    { role: 'assistant', content: 'I will edit the config first', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'edit_file', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+  ] });
+
+  const p2 = fetchFn.calls.bodies[1].prompt;
+  assert.match(p2, /I will edit the config first/, 'the earlier assistant reasoning survives');
+  assert.match(p2, /edit_file/, 'and the action it took is named');
+  assert.match(p2, /another assistant on this project/, 'attributed so it is not mistaken for its own work');
+});
+
+test('the 60% rule opens a fresh chat and the new session id replaces the old one', async () => {
   const fetchFn = makeFetch(() => sseStream(sseFor('{"status":"complete","answer":"ok"}', { contextPercent: 85 })));
   const conn = freshConn(fetchFn);
   const msgs = [{ role: 'user', content: 'a' }];
-  await conn.turn({ chatId: 'wr', messages: msgs, stateless: true });
-  const r2 = await conn.turn({ chatId: 'wr', messages: [...msgs, { role: 'user', content: 'b' }], stateless: true });
+  const r1 = await conn.turn({ chatId: 'wr', messages: msgs });
+
+  const r2 = await conn.turn({ chatId: 'wr', messages: [...msgs, { role: 'user', content: 'b' }] });
+
+  assert.equal(fetchFn.calls.create, 2, 'a second chat was opened');
+  assert.notEqual(r2.sessionId, r1.sessionId, 'and the stored session id was overwritten');
   const p2 = fetchFn.calls.bodies[1].prompt;
-  assert.ok(!p2.includes('moved to a fresh DeepSeek chat'), 'no wrap recap in stateless mode');
-  assert.equal(fetchFn.calls.create, 2);
-  assert.ok(r2.sessionId);
+  assert.match(p2, /moved to a fresh DeepSeek chat/, 'the new chat is briefed on the wrap');
+  assert.ok(p2.includes('a') && p2.includes('b'), 'and carries the conversation it missed');
 });
 
-test('a stateless correction carries the history with it (a new account saw nothing)', async () => {
+test('a correction rides on the chat that just answered (no history resent)', async () => {
   const fetchFn = makeFetch();
   const conn = freshConn(fetchFn);
   const msgs = [{ role: 'user', content: 'the original task' }];
-  await conn.turn({ chatId: 'cor', messages: msgs, stateless: true, prompt: 'your reply was rejected, fix it' });
-  const prompt = fetchFn.calls.bodies[0].prompt;
-  assert.match(prompt, /the original task/, 'history present');
-  assert.match(prompt, /your reply was rejected/, 'correction present');
+  await conn.turn({ chatId: 'cor', messages: msgs });
+  await conn.turn({ chatId: 'cor', messages: msgs, prompt: 'your reply was rejected, fix it' });
+  const prompt = fetchFn.calls.bodies[1].prompt;
+  assert.equal(prompt.trim(), 'your reply was rejected, fix it', 'bare correction — the chat already has the task');
+});
+
+test('a huge catch-up delta collapses old results to read_output markers, keeping the newest', async () => {
+  const fetchFn = makeFetch();
+  const conn = freshConn(fetchFn);
+  const base = [{ role: 'system', content: 'S' }, { role: 'user', content: 'go' }];
+  await conn.turn({ chatId: 'bud', messages: base, tools: [] });
+
+  const big = 'x'.repeat(4000);
+  const grown = [...base];
+  for (let i = 0; i < 12; i++) {
+    grown.push({ role: 'assistant', content: `step ${i}`, tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'read_file', arguments: '{}' } }] });
+    grown.push({ role: 'tool', tool_call_id: `c${i}`, content: `RESULT-${i} ${big}` });
+  }
+  await conn.turn({ chatId: 'bud', messages: grown, tools: [] });
+
+  const p2 = fetchFn.calls.bodies[1].prompt;
+  // ~48k of raw results; the 4 newest are deliberately kept whole (4 x 4k), so ~16k is the
+  // floor. The budget is 24k — comfortably under a full 41k replay.
+  assert.ok(p2.length < 24000, `delta stays inside its 24k budget (was ${p2.length} chars)`);
+  assert.match(p2, /Hidden to save room/, 'older results collapsed');
+  assert.ok(p2.includes('RESULT-11'), 'the newest result is intact');
+  assert.ok(p2.includes('RESULT-9'), 'and the last few before it');
+  assert.ok(!p2.includes('RESULT-0 '), 'the oldest body is gone');
+  assert.match(p2, /read_output with id "c0"/, 'but recoverable word for word by id');
 });
 
 /* ---------------- shared thinking state ---------------- */
@@ -440,4 +511,23 @@ test('checkLogin accepts a working token and rejects a dead one', async () => {
 test('checkLogin with no token says so instead of pretending', async () => {
   const c = new mod.DeepSeekConnection();
   assert.deepEqual(await c.checkLogin(), { ok: false, error: 'No token to check.' });
+});
+
+test('checking a token touches NO chat: no session, no message, no quota', async () => {
+  const calls = { pow: 0, create: 0, completion: 0 };
+  const fetchFn = async (url) => {
+    const u = String(url);
+    if (u.includes('create_pow_challenge')) { calls.pow++; return new Response(JSON.stringify({ code: 0, data: { biz_data: { challenge: {} } } }), { status: 200 }); }
+    if (u.includes('chat_session/create')) { calls.create++; return new Response('{}', { status: 200 }); }
+    if (u.includes('chat/completion')) { calls.completion++; return new Response('{}', { status: 200 }); }
+    return new Response('nope', { status: 404 });
+  };
+  const conn = new mod.DeepSeekConnection();
+  conn.setLogin({ token: 'probe-token', deviceId: 'd', hifLeim: 'h', shumeiDeviceId: 's' });
+  conn.setFetch(fetchFn);
+  const verdict = await conn.checkLogin();
+  assert.equal(verdict.ok, true);
+  assert.equal(calls.pow, 1, 'one cheap challenge request');
+  assert.equal(calls.create, 0, 'NO chat session is created');
+  assert.equal(calls.completion, 0, 'NO message is ever sent');
 });
