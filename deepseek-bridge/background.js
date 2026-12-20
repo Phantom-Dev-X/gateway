@@ -95,7 +95,11 @@ async function checkQueue() {
       if (!res.ok) continue;
       const j = await res.json();
       const pend = j && j.pending;
-      if (!pend || pend.id === lastDoneId) return;
+      // Keep looking: with several Chrome profiles each Kairo connection listens on its own
+      // port, and the item meant for THIS profile may well be queued on a later one. Returning
+      // on the first port that simply had nothing meant a captcha rescue for profile 2..5 was
+      // never picked up and the send timed out instead.
+      if (!pend || pend.id === lastDoneId) continue;
       startSend(pend, port);
       return;
     } catch { /* try the next port */ }

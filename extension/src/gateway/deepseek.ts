@@ -168,6 +168,37 @@ export function solvePow(p: { salt: string; expireAt: number; challenge: string;
   throw new DeepSeekError(`POW: no solution below difficulty ${p.difficulty} (expired challenge?)`, "POW");
 }
 
+/**
+ * The same search, but handing the event loop back between slices.
+ *
+ * One hash costs ~14us, so the average solve at DeepSeek's difficulty (144000) is ~1s and the
+ * worst case ~2s. Run as one synchronous loop that froze the whole extension host — the queue
+ * countdown, the profile panel and every other chat stalled for a second on each solve. The
+ * search is unchanged; it just yields every SLICE nonces so timers and messages can run.
+ */
+export async function solvePowAsync(
+  p: { salt: string; expireAt: number; challenge: string; difficulty: number },
+  signal?: AbortSignal,
+): Promise<number> {
+  const target = Buffer.from(String(p.challenge), "hex");
+  const prefix = `${p.salt}_${p.expireAt}_`;
+  for (let nonce = 0; nonce < p.difficulty; nonce++) {
+    if (nonce > 0 && nonce % POW_YIELD_EVERY === 0) {
+      if (signal?.aborted) {
+        const e: any = new Error("The request was stopped.");
+        e.name = "AbortError";
+        throw e;
+      }
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    if (dsHash(prefix + nonce).equals(target)) return nonce;
+  }
+  throw new DeepSeekError(`POW: no solution below difficulty ${p.difficulty} (expired challenge?)`, "POW");
+}
+
+/** Nonces solved between yields; ~230ms of work, small enough to feel instant. */
+const POW_YIELD_EVERY = 16384;
+
 function buildPowResponse(p: { algorithm?: string; challenge: string; salt: string; answer: number; signature: string; targetPath: string }): string {
   return Buffer.from(JSON.stringify({
     algorithm: p.algorithm || "DeepSeekHashV1",
@@ -841,15 +872,15 @@ export class DeepSeekConnection {
    * A solved POW header for `targetPath`, reusing a cached one while it is still valid.
    * Pass `force` after DeepSeek rejects a header (40301 / INVALID_POW) to mint a new one.
    */
-  private async powHeader(targetPath: string, signal?: AbortSignal, force = false): Promise<string> {
+  private async powHeader(targetPath: string, signal?: AbortSignal, force = false): Promise<{ header: string; cached: boolean }> {
     if (!force) {
       const hit = this.powCache.get(targetPath);
-      if (hit && Date.now() < hit.expiresAt - this.powSafetyMs) return hit.header;
+      if (hit && Date.now() < hit.expiresAt - this.powSafetyMs) return { header: hit.header, cached: true };
     }
     const data = await this.post("/api/v0/chat/create_pow_challenge", { target_path: targetPath }, signal);
     const ch = data?.data?.biz_data?.challenge;
     if (!ch?.challenge || !ch?.salt) throw new DeepSeekError("Bad POW challenge from DeepSeek.", "BAD_POW");
-    const answer = solvePow({ salt: ch.salt, expireAt: ch.expire_at, challenge: ch.challenge, difficulty: ch.difficulty || 144000 });
+    const answer = await solvePowAsync({ salt: ch.salt, expireAt: ch.expire_at, challenge: ch.challenge, difficulty: ch.difficulty || 144000 }, signal);
     const header = buildPowResponse({ algorithm: ch.algorithm, challenge: ch.challenge, salt: ch.salt, answer, signature: ch.signature, targetPath });
     // Only cache when DeepSeek gave a usable deadline; otherwise solve as before.
     const deadline = this.powDeadline(ch.expire_at);
@@ -858,7 +889,7 @@ export class DeepSeekConnection {
     } else {
       this.powCache.delete(targetPath);
     }
-    return header;
+    return { header, cached: false };
   }
 
   /**
@@ -925,8 +956,9 @@ export class DeepSeekConnection {
     });
 
     // ---- send (with one POW retry) ----
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const pow = await this.powHeader("/api/v0/chat/completion", opts.signal, attempt > 0);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const powInfo = await this.powHeader("/api/v0/chat/completion", opts.signal, attempt > 0);
+      const pow = powInfo.header;
       const wait = this.lastSend + this.minIntervalMs - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       const res = await this.fetchImpl("https://chat.deepseek.com/api/v0/chat/completion", {
@@ -1009,6 +1041,16 @@ export class DeepSeekConnection {
         thinkTail: thinking.slice(-300), answerHead: answer.slice(0, 300),
       });
       if (!answer && !thinking) {
+        // An empty stream has two causes and they look identical. The obvious one is a pending
+        // captcha. The other is our own reused POW header: some reports say DeepSeek treats a
+        // challenge as single-use and answers a replay with an empty stream rather than 40301.
+        // That would have been reported as a captcha the user cannot find. A fresh header is
+        // ~1s, so rule that out first.
+        if (powInfo.cached && attempt === 0) {
+          this.log({ ev: "turn.powReplaySuspected", chatId: opts.chatId, code: "EMPTY_CACHED_POW" });
+          this.powCache.delete("/api/v0/chat/completion");
+          continue;
+        }
         // DeepSeek silently DROPS sends while a captcha challenge is pending (empty stream).
         // Rescue: send the same message through the real Chrome page (the bridge drives it),
         // where the user can solve the captcha; the reply comes back through the bridge.

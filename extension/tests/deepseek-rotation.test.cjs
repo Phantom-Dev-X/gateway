@@ -13,7 +13,7 @@ function bundle() {
       contents: `
         export { deepseekRotator, DeepSeekRotator } from "./src/gateway/deepseek-rotation";
         export { deepseekAccounts, DeepSeekAccountPool } from "./src/gateway/deepseek-accounts";
-        export { DeepSeekConnection, deepseekConnection, setDeepSeekThinking, deepSeekThinking, dsHash } from "./src/gateway/deepseek";
+        export { DeepSeekConnection, deepseekConnection, setDeepSeekThinking, deepSeekThinking, dsHash, solvePow, solvePowAsync } from "./src/gateway/deepseek";
       `,
       resolveDir: process.cwd(),
       loader: 'ts',
@@ -397,6 +397,54 @@ test('a chat that no longer exists server-side is dropped, and the next turn ope
   const last = fetchFn.calls.bodies[fetchFn.calls.bodies.length - 1];
   assert.match(last.prompt, /the task/, 'the conversation is resent in full');
   assert.equal(last.parent_message_id, null, 'and the new chat starts with no parent');
+});
+
+test('an empty stream on a REUSED pow header retries with a fresh one before claiming captcha', async () => {
+  // First send succeeds (caching a header), the second silently drops. Replaying a POW answer
+  // is reported to yield exactly that, and it must not be reported to the user as a captcha.
+  let n = 0;
+  const fetchFn = makeFetch(() => {
+    n++;
+    if (n === 1) return null;                                    // normal reply, header cached
+    if (n === 2) return sseStream(['data: {"p": "response/status", "v": "FINISHED"}', '', 'data: [DONE]', ''].join('\n')); // empty
+    return null;                                                 // fresh header works
+  });
+  const conn = freshConn(fetchFn);
+  const msgs = [{ role: 'user', content: 'go' }];
+  await conn.turn({ chatId: 'rp2', messages: msgs });
+  const r = await conn.turn({ chatId: 'rp2', messages: [...msgs, { role: 'user', content: 'again' }] });
+
+  assert.match(r.answer, /reply/, 'the retry got a real reply');
+  assert.equal(fetchFn.calls.pow, 2, 'a second challenge was fetched instead of reusing the dead one');
+  assert.equal(fetchFn.calls.completion, 3, 'one empty send, then the retry');
+});
+
+test('the POW search yields to the event loop instead of freezing the host', async () => {
+  // Real difficulty (144000), answer pushed to ~90% so the search actually runs ~130k hashes.
+  const salt = 'yieldtest', expireAt = 1790959021012, difficulty = 144000;
+  const answer = Math.floor(difficulty * 0.9);
+  const challenge = mod.dsHash(`${salt}_${expireAt}_${answer}`).toString('hex');
+
+  let ticks = 0;
+  const iv = setInterval(() => { ticks++; }, 1);
+  const started = Date.now();
+  const found = await mod.solvePowAsync({ salt, expireAt, challenge, difficulty });
+  const elapsed = Date.now() - started;
+  clearInterval(iv);
+
+  assert.equal(found, answer, 'the right nonce was found');
+  assert.ok(elapsed > 200, `the search really did take work (${elapsed}ms)`);
+  assert.ok(ticks >= 2, `timers kept firing throughout (${ticks} ticks in ${elapsed}ms) — a synchronous loop would starve them`);
+});
+
+test('a stopped request aborts a POW search instead of running to the end', async () => {
+  const { solvePowAsync } = mod;
+  const salt = 'abc', expireAt = 1, difficulty = 200000;
+  const challenge = mod.dsHash(`${salt}_${expireAt}_999999`).toString('hex'); // unsolvable in range
+  const ac = new AbortController();
+  const p = solvePowAsync({ salt, expireAt, challenge, difficulty }, ac.signal);
+  setTimeout(() => ac.abort(), 5);
+  await assert.rejects(p, /stopped/);
 });
 
 /* ---------------- shared thinking state ---------------- */

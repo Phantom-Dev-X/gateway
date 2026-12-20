@@ -118,8 +118,9 @@ async function kairoQueueState() {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/kairo-deepseek-queue${accId ? "?account=" + encodeURIComponent(accId) : ""}`);
       const j = await r.json();
-      if (j && j.pending && j.pending.id) pending = j.pending;
-      break;
+      // Only stop at the port that actually holds this profile's item; several Kairo
+      // connections listen on consecutive ports (one per Chrome profile).
+      if (j && j.pending && j.pending.id) { pending = j.pending; break; }
     } catch { /* try the next port */ }
   }
   if (pending) {
