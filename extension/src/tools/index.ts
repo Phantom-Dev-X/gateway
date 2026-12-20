@@ -1,14 +1,13 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import * as crypto from "crypto";
-import { allSeenScopes, currentRunContext } from "./runContext";
+import { allSeenScopes, currentRunContext, runWithContext } from "./runContext";
 import * as vscode from "vscode";
 import * as fsSync from "fs";
 import { getWorkspaceRoot, resolveWorkspacePath, toWorkspaceRelative } from "../host/paths";
 import { TOOL_DEFS, TOOL_EXAMPLES, canonicalToolName, normalizeToolArgs, parseToolArgs } from "./definitions";
 import { deepseekAccounts } from "../gateway/deepseek-accounts";
 import { runWorkerTask, startWorkerJob } from "../gateway/deepseek-workers";
-import { currentRunContext, runWithContext } from "./runContext";
 import { createWorkerSandbox, collectSandboxChanges, diffChange, applySandboxChanges, discardSandbox, workerSandboxDir, type WorkerSandbox } from "./worker-sandbox";
 import { runShell } from "./shell";
 import { gitInfo } from "./git";

@@ -210,6 +210,8 @@ export function runShell(
     child.stderr?.on("data", push);
     const killTree = (hard: boolean) => {
       try {
+        // spawn may fail before the child has a pid; in that case only its handle can be signalled.
+        if (child.pid === undefined) { try { child.kill(hard ? "SIGKILL" : "SIGTERM"); } catch { /* already gone */ } return; }
         if (isWin) {
           try { spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }); } catch { try { child.kill(); } catch { /* already gone */ } }
         } else {

@@ -291,11 +291,16 @@ export interface SupabaseStateView {
   undo?: SupabaseUndoView;
 }
 
+export interface DeepSeekAccountView { label: string; role: "boss" | "worker"; paused: boolean }
+export interface DeepSeekProfileView { dir: string; name: string }
+
 export type ToWebview =
-  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes; deepthink?: boolean }
+  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes; deepthink?: boolean; deepseekAccounts?: DeepSeekAccountView[] }
   | { type: "health"; ok: boolean }
   | { type: "state"; mode: GatewayMode }
   | { type: "chatgptState"; profileConfigured: boolean; connected: boolean; connecting: boolean }
+  | { type: "deepseekAccounts"; accounts: DeepSeekAccountView[] }
+  | { type: "dsLinkState"; profiles: DeepSeekProfileView[]; linking: boolean; busy: boolean; progress: string[]; current: string | null }
   | { type: "model"; model: GatewayModel }
   | { type: "permissions"; permissions: Permissions }
   | { type: "textSizes"; textSizes: TextSizes }
@@ -403,6 +408,11 @@ export type FromWebview =
   | { type: "setModel"; model: GatewayModel }
   | { type: "deepseekThink"; enabled: boolean }
   | { type: "deepseekConnect" }
+  | { type: "dsLinkGet" }
+  | { type: "dsLinkStart"; selections: { dir: string; name: string; role: "boss" | "worker" }[] }
+  | { type: "dsLinkNext" }
+  | { type: "dsLinkToken"; token: string; role?: "boss" | "worker" }
+  | { type: "dsLinkStop" }
   | { type: "setMode"; mode: GatewayMode }
   | { type: "setPermission"; key: PermissionKey; value: boolean }
   | { type: "setTextSize"; key: keyof TextSizes; value: number }
