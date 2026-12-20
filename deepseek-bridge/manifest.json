@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Kairo DeepSeek Bridge",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Streams DeepSeek chat replies (thinking included) live and hands the login to Kairo for the Connect DeepSeek button.",
   "permissions": [
     "storage",
