@@ -375,6 +375,30 @@ test('the 60% rule still fires when the footer text has no "%" (progress fractio
   assert.equal(fetchFn.calls.create, 2, 'and the wrap still fired');
 });
 
+test('a chat that no longer exists server-side is dropped, and the next turn opens a fresh one', async () => {
+  let killNext = false;
+  const fetchFn = makeFetch(() => (killNext
+    ? new Response('{"code":40003,"msg":"SESSION_NOT_FOUND"}', { status: 404 })
+    : null));
+  const conn = freshConn(fetchFn);
+  const msgs = [{ role: 'user', content: 'the task' }];
+  await conn.turn({ chatId: 'dead', messages: msgs });
+  assert.equal(fetchFn.calls.create, 1);
+
+  killNext = true;
+  await assert.rejects(
+    () => conn.turn({ chatId: 'dead', messages: [...msgs, { role: 'user', content: 'more' }] }),
+    /no longer exists on the server/,
+  );
+
+  killNext = false;
+  await conn.turn({ chatId: 'dead', messages: [...msgs, { role: 'user', content: 'more' }] });
+  assert.equal(fetchFn.calls.create, 2, 'a fresh chat was opened instead of retrying the dead id');
+  const last = fetchFn.calls.bodies[fetchFn.calls.bodies.length - 1];
+  assert.match(last.prompt, /the task/, 'the conversation is resent in full');
+  assert.equal(last.parent_message_id, null, 'and the new chat starts with no parent');
+});
+
 /* ---------------- shared thinking state ---------------- */
 
 test('DeepThink is shared across accounts, not stuck to one connection', () => {

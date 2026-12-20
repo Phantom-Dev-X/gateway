@@ -954,6 +954,15 @@ export class DeepSeekConnection {
         if (res.status === 403 && /40301|INVALID_POW/.test(asText) && attempt === 0) continue;
         if (/40303|CHALLENGE_REQUIRED/.test(asText)) throw new DeepSeekError("DeepSeek asked for a captcha. Open chat.deepseek.com in Chrome, solve it, then try again.", 40303);
         if (/frequent/i.test(asText)) throw new DeepSeekError("DeepSeek: messages too frequent. Wait a few seconds and press Continue.", 429);
+        // A stored chat can die server-side: DeepSeek expires idle sessions and deletes them.
+        // Retrying the same id would fail on every turn that profile ever gets, so forget it —
+        // the next turn opens a fresh chat and sends the full contract. The Kairo conversation
+        // is untouched, so nothing is actually lost.
+        if (res.status === 404 || /session[_ ]?not[_ ]?found|session.*(expired|invalid|deleted)|chat.*not.*exist/i.test(asText)) {
+          this.forgetSession(opts.chatId);
+          this.log({ ev: "turn.staleSession", chatId: opts.chatId, sessionId: st.sessionId, code: "STALE_SESSION" });
+          throw new DeepSeekError("That DeepSeek chat no longer exists on the server, so Kairo dropped it. Press Continue: a fresh chat is opened automatically and the conversation is resent. Nothing is lost.", "STALE_SESSION");
+        }
         throw new DeepSeekError(`DeepSeek HTTP ${res.status}: ${asText.slice(0, 200)}`, res.status);
       }
 
@@ -1038,6 +1047,19 @@ export class DeepSeekConnection {
       return { thinking, answer, usage, contextPercent, sessionId: st.sessionId, responseMessageId: respId };
     }
     throw new DeepSeekError("DeepSeek POW retry exhausted.", "POW");
+  }
+
+  /**
+   * Throw away a chat that no longer exists server-side. The next turn takes the
+   * `!sessionId` branch: new chat, full contract, briefing included.
+   */
+  forgetSession(chatId: string): void {
+    const st = this.stateFor(chatId);
+    st.sessionId = null;
+    st.parentMessageId = null;
+    st.sentUpTo = 0;
+    st.wrapPending = false;
+    this.persist();
   }
 
   /** Start a fresh DeepSeek chat for this Kairo chat (the old conversation stays on the server). */
