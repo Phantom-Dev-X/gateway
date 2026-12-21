@@ -383,6 +383,15 @@ const DELTA_KEEP_RESULTS = 4;
 const DELTA_ASSISTANT_CHARS = 700;
 
 /**
+ * True when only a delta would travel but there is nothing to put in it: the history is exactly as
+ * long as the last send (re-sent unchanged, or a request replaced in place). Sending the full prompt
+ * again costs one long message; sending an empty delta costs the answer.
+ */
+export function needsFullPrompt(messageCount: number, sentUpTo: number): boolean {
+  return sentUpTo > 0 && messageCount === sentUpTo;
+}
+
+/**
  * Prompt for a profile whose chat already holds this conversation.
  *
  * The delta is everything after `sentUpTo` — i.e. precisely the turns this chat has NOT
@@ -1004,7 +1013,11 @@ export class DeepSeekConnection {
     } else if (st.sentUpTo === 0) {
       // nothing has landed yet (earlier sends were dropped) — send the full contract again
       prompt = withBriefing(buildChatGPTPrompt(messages, opts.tools || []), messages.length);
-    } else if (messages.length >= st.sentUpTo) {
+    } else if (needsFullPrompt(messages.length, st.sentUpTo)) {
+      // Same history as the last send (a request re-sent after a failure, or one edited in place):
+      // the delta would be empty, so the model would answer with nothing new in front of it.
+      prompt = withBriefing(buildChatGPTPrompt(messages, opts.tools || []), messages.length);
+    } else if (messages.length > st.sentUpTo) {
       prompt = buildDeltaPrompt(messages.slice(st.sentUpTo), opts.tools || [], toolNameMap(messages));
     } else {
       // history was trimmed server-side unknowns: wrap safely

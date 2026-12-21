@@ -165,6 +165,24 @@ test('failed image analysis stops the turn without sending a fake placeholder', 
   const result = await agent.send('describe', [{ name: 'x.png', content: 'data:image/png;base64,x', kind: 'image' }], 'SONNET');
   assert.match(result.error, /No active vision key/); assert.equal(called, false); assert.equal(agent.isBusy, false);
 });
+test('a Continue on a text-only request does not carry an older turn\'s picture', async () => {
+  const { agent, gateway } = setup('normal');
+  // A real 1x1 PNG: the loop sniffs the bytes, so a fake base64 string would be rejected here.
+  const raw = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+  // A native-image model: the picture travels as bytes (gateway_images), not as a description.
+  gateway.chatStream = async () => { throw Error('stream dropped'); };
+  const first = await agent.send('explain this', [{ name: 'mock.png', content: raw, kind: 'image' }], 'META_ANON');
+  assert.ok(first.error, 'the request with the picture failed: ' + first.error);
+  // A later request with no picture at all fails too.
+  const second = await agent.send('now something unrelated', [], 'META_ANON');
+  assert.ok(second.error, 'the text-only request failed: ' + second.error);
+  // Continue on THAT request: it must not silently re-attach the old picture.
+  let sent;
+  gateway.chatStream = async body => { sent = body; return { content: 'done', tool_calls: [], finish_reason: 'stop' }; };
+  await agent.send('', [], 'META_ANON', { turnId: 'resume-1', resume: true });
+  assert.deepEqual(sent.gateway_images || [], [], 'the resumed request carries no picture bytes');
+});
+
 test('save_image writes original image as a new file and refuses to overwrite it', async () => {
   setup('normal');
   const code = esbuild.buildSync({ entryPoints: [path.resolve('src/tools/index.ts')], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['vscode'] }).outputFiles[0].text;

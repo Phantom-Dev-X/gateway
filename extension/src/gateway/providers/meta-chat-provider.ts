@@ -131,10 +131,12 @@ export class MetaChatProvider implements ModelProvider {
     if (unavailable) throw new Error(unavailable);
 
     const st = this.stateFor(chatId);
-    // History went backwards (Kairo trimmed or compacted it): the delta would be wrong, so
-    // start a new conversation with the full prompt instead.
+    // History went backwards (Kairo trimmed or compacted it) or was edited in place without growing
+    // (a request replaced after a failure, a plan summary substituted for the raw exchange): the
+    // delta would be empty or wrong, so start from the full prompt instead of sending nothing.
     const trimmed = messages.length < st.sentUpTo;
-    const fresh = !st.conversationId || trimmed;
+    const nothingNew = messages.length <= st.sentUpTo;
+    const fresh = !st.conversationId || trimmed || nothingNew;
 
     let repairedTotal = 0;
     let tailRestored = "";

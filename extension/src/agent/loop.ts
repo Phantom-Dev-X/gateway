@@ -1160,8 +1160,11 @@ export class AgentLoop {
       // the transcript, so without them the model would answer about a picture it cannot see.
       if (opts?.resume) {
         if (!attachments.length) attachments = this.lastTurnAttachments;
-      } else if (attachments.length) {
-        this.lastTurnAttachments = attachments;
+      } else {
+        // Every real turn replaces this, including a text-only one: otherwise a later "Continue"
+        // after a text-only failure would re-send a picture from an older request and the model
+        // would answer about an image this request never had.
+        this.lastTurnAttachments = attachments.length ? attachments : [];
       }
       const parts: string[] = [];
       /**

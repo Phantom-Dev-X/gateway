@@ -13,7 +13,7 @@ function bundle() {
       contents: `
         export { deepseekRotator, DeepSeekRotator } from "./src/gateway/deepseek-rotation";
         export { deepseekAccounts, DeepSeekAccountPool } from "./src/gateway/deepseek-accounts";
-        export { DeepSeekConnection, deepseekConnection, setDeepSeekThinking, deepSeekThinking, dsHash, solvePow, solvePowAsync } from "./src/gateway/deepseek";
+        export { DeepSeekConnection, deepseekConnection, setDeepSeekThinking, deepSeekThinking, dsHash, solvePow, solvePowAsync, needsFullPrompt } from "./src/gateway/deepseek";
       `,
       resolveDir: process.cwd(),
       loader: 'ts',
@@ -630,4 +630,13 @@ test('a picture DeepSeek refuses is not treated as a dead login', () => {
   assert.equal(mod.DeepSeekRotator.classify(new Error('login expired, log in again')), 'auth');
   assert.equal(mod.DeepSeekRotator.classify(new Error('invalid token')), 'auth');
   assert.equal(mod.DeepSeekRotator.classify({ code: 401, message: 'x' }), 'auth');
+});
+
+test('a send with nothing new in the history is a full prompt, never an empty delta', () => {
+  // DeepSeek appends only the turns after sentUpTo. When the history is the same length as the last
+  // send (a request re-sent after a failure, or replaced in place), that slice is empty.
+  assert.equal(mod.needsFullPrompt(5, 5), true, 'same length: send the request whole');
+  assert.equal(mod.needsFullPrompt(6, 5), false, 'grew: a delta carries the new turn');
+  assert.equal(mod.needsFullPrompt(4, 5), false, 'shrank: the wrap path handles a cut history');
+  assert.equal(mod.needsFullPrompt(0, 0), false, 'first contact uses the full contract already');
 });

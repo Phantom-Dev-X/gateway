@@ -270,3 +270,29 @@ test('compaction: a call id the provider reused gets "#n", and read_output finds
   assert.equal(comp.findHiddenText(msgs, 'call_0#3'), null);
   assert.match(comp.findHiddenText(msgs, 'c3'), /result 3$/);
 });
+
+test('compaction: a reused tool-call id from an earlier request still reads back the right result', () => {
+  // Meta and DeepSeek restart their call ids (call_0, call_1 …) every reply, so the id of an older
+  // result usually also exists in the request in progress. The note must name exactly one result.
+  const old = 'O'.repeat(6000);
+  const fresh = 'N'.repeat(6000);
+  const id = 'call_0';
+  const path = (p) => JSON.stringify({ path: p });
+  const msgs = [
+    { role: 'user', content: 'first request' },
+    { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'read_file', arguments: path('old.ts') } }] },
+    { role: 'tool', tool_call_id: id, content: old },
+    { role: 'assistant', content: 'First answer.' },
+    { role: 'user', content: 'second request' },
+    { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'read_file', arguments: path('new.ts') } }] },
+    { role: 'tool', tool_call_id: id, content: fresh },
+  ];
+  const room = comp.makeRoom(msgs, 0, true, () => 1);
+  const note = room.messages[2].content;
+  assert.match(note, /^\[Hidden to save room/, 'the older result was hidden to make room');
+  const named = /read_output with id "([^"]+)"/.exec(note)[1];
+  assert.equal(named, 'call_0#1', 'the older use of the id is named as the first one');
+  assert.equal(comp.findHiddenText(msgs, named), old, 'and it reads back the OLD result, not the newer one sharing the id');
+  // The request in progress is untouched and keeps the plain id.
+  assert.equal(room.messages[6].content, fresh);
+});

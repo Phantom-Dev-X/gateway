@@ -30,6 +30,31 @@ export function currentRequestStart(messages: ChatMessage[]): number {
   return 0;
 }
 
+/**
+ * The id a hidden result is addressed by: its tool_call_id, plus "#n" (its n-th use in the whole
+ * conversation) when a provider reuses that id. Both hiding passes and read_output use this one map,
+ * so an id always names exactly the result the note was written for.
+ */
+function resultIds(messages: ChatMessage[]): Map<number, string> {
+  const uses = new Map<string, number>();
+  const seen = new Map<string, number>();
+  const out = new Map<number, string>();
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role !== "tool") continue;
+    const id = (messages[i] as any).tool_call_id as string | undefined;
+    if (id) uses.set(id, (uses.get(id) || 0) + 1);
+  }
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role !== "tool") continue;
+    const id = (messages[i] as any).tool_call_id as string | undefined;
+    if (!id) continue;
+    const n = (seen.get(id) || 0) + 1;
+    seen.set(id, n);
+    out.set(i, (uses.get(id) || 0) > 1 ? `${id}#${n}` : id);
+  }
+  return out;
+}
+
 export function compactOlderResults(messages: ChatMessage[], keep = KEEP_RECENT_RESULTS): ChatMessage[] {
   const start = currentRequestStart(messages);
   const toolIdx: number[] = [];
@@ -44,22 +69,16 @@ export function compactOlderResults(messages: ChatMessage[], keep = KEEP_RECENT_
   for (let i = start + 1; i < messages.length; i++) {
     for (const tc of (messages[i] as any).tool_calls || []) calls.set(tc.id, { name: tc.function?.name || "tool", args: tc.function?.arguments || "" });
   }
-  // Some providers reuse call ids (call_0, call_1 …); a repeated id in this request gets "#n" (its
-  // n-th use) so read_output finds exactly this result.
-  const uses = new Map<string, number>(); const dupIds = new Set<string>();
-  for (let i = start + 1; i < messages.length; i++) {
-    const id = messages[i].role === "tool" ? (messages[i] as any).tool_call_id : undefined;
-    if (id) { const n = (uses.get(id) || 0) + 1; uses.set(id, n); if (n > 1) dupIds.add(id); }
-  }
-  const nth = new Map<string, number>();
+  // Some providers reuse call ids (call_0, call_1 …); a repeated id gets "#n" (its n-th use in the
+  // conversation) so read_output finds exactly this result.
+  const numbered = resultIds(messages);
   let changed = false;
   const out = messages.map((m, i) => {
     const rawId = m.role === "tool" && i > start ? (m as any).tool_call_id as string | undefined : undefined;
-    const occurrence = rawId ? (nth.set(rawId, (nth.get(rawId) || 0) + 1), nth.get(rawId)!) : 0;
     if (older.has(i)) {
       const text = typeof m.content === "string" ? m.content : "";
       const call = rawId ? calls.get(rawId) : undefined;
-      const id = rawId && dupIds.has(rawId) ? `${rawId}#${occurrence}` : rawId;
+      const id = numbered.get(i);
       if (!id || text.length < MIN_HIDE_CHARS || (call && NEVER_HIDE.has(call.name))) return m;
       const target = call ? actionTarget(call.args) : "";
       changed = true;
@@ -86,7 +105,7 @@ export function findHiddenText(messages: ChatMessage[], id: string): string | nu
   const numbered = /^(.+)#(\d+)$/.exec(id);
   if (numbered && !id.startsWith(NOTES_ID_PREFIX)) {
     let n = 0;
-    for (let i = currentRequestStart(messages) + 1; i < messages.length; i++) {
+    for (let i = 0; i < messages.length; i++) {
       const m = messages[i] as any;
       if (m.role === "tool" && m.tool_call_id === numbered[1] && ++n === Number(numbered[2])) return typeof m.content === "string" ? m.content : null;
     }
@@ -121,14 +140,18 @@ export function makeRoom(messages: ChatMessage[], limitTokens: number, force = f
   for (let i = 0; i < start; i++) {
     for (const tc of (out[i] as any).tool_calls || []) calls.set(tc.id, { name: tc.function?.name || "tool", args: tc.function?.arguments || "" });
   }
+  // An earlier request can reuse the ids of the current one (call_0, call_1 …): address those
+  // results the same numbered way, or read_output would resolve the id to a different, newer result.
+  const numbered = resultIds(out);
   let changed = false;
   const squeezed = out.map((m, i) => {
     if (i >= start) return m;
     const text = typeof m.content === "string" ? m.content : "";
     if (m.role === "tool" && text.length >= MIN_HIDE_CHARS && !text.startsWith("[Hidden to save room")) {
-      const id = (m as any).tool_call_id as string | undefined;
-      const call = id ? calls.get(id) : undefined;
-      if (!id || (call && NEVER_HIDE.has(call.name))) return m;
+      const rawId = (m as any).tool_call_id as string | undefined;
+      const call = rawId ? calls.get(rawId) : undefined;
+      if (!rawId || (call && NEVER_HIDE.has(call.name))) return m;
+      const id = numbered.get(i) || rawId;
       const target = call ? actionTarget(call.args) : "";
       changed = true;
       return { ...m, content: `[Hidden to save room: a ${call?.name || "tool"} result from an earlier request${target ? ` (${target})` : ""}, ${text.length} characters. Call read_output with id "${id}" to see it again word for word. Run the tool again only if the content may have changed since.]` };

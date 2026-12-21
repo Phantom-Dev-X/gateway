@@ -433,3 +433,18 @@ test("a deleted chat's client and conversation are dropped, the next turn starts
   const prompt = made.at(-1).prompts.at(-1);
   assert.match(prompt, /read notes\.txt/, "the full prompt travels again, not a bare delta");
 });
+
+test("a request whose history was edited in place is sent whole, not as an empty delta", async () => {
+  // The history can be replaced without growing (a request re-sent after a failure, a plan summary
+  // where the raw exchange was). A length-only check called that a delta and sent no text at all.
+  const ok = '{"status":"complete","answer":"done"}';
+  // One client (one conversation) for both turns, so its script holds both replies.
+  const p = providerWith([[ok, ok]]);
+  const first = call(p, { gateway_meta_chat_id: "chat-E", messages: [{ role: "system", content: "SYS" }, { role: "user", content: "first question" }] });
+  await first.done;
+  const client = made.at(-1);
+  const second = call(p, { gateway_meta_chat_id: "chat-E", messages: [{ role: "system", content: "SYS" }, { role: "user", content: "a different question" }] });
+  await second.done;
+  const prompt = client.prompts.at(-1);
+  assert.match(prompt, /a different question/, "the new text reached the model");
+});
