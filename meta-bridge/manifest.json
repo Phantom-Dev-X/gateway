@@ -1,23 +1,43 @@
 {
   "manifest_version": 3,
   "name": "Kairo Meta AI Bridge (capture)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-only capture of Meta AI requests and DOM so Kairo can learn the API shape and drive the page.",
-  "permissions": ["storage", "tabs"],
-  "host_permissions": ["http://127.0.0.1/*", "*://*.meta.ai/*"],
-  "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html", "default_title": "Kairo Meta AI Bridge" },
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "*://*.meta.ai/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Kairo Meta AI Bridge"
+  },
   "content_scripts": [
     {
-      "matches": ["*://*.meta.ai/*"],
-      "js": ["scrape.js", "hook.js"],
+      "matches": [
+        "*://*.meta.ai/*"
+      ],
+      "js": [
+        "scrape.js",
+        "hook.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": false
     },
     {
-      "matches": ["*://*.meta.ai/*"],
-      "js": ["content.js"],
+      "matches": [
+        "*://*.meta.ai/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_start",
       "all_frames": false
     }

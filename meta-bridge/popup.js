@@ -22,6 +22,27 @@ $("snap").onclick = async () => { await chrome.runtime.sendMessage({ type: "meta
 $("flush").onclick = async () => { await chrome.runtime.sendMessage({ type: "meta-flush" }); setTimeout(refresh, 400); };
 $("clear").onclick = async () => { await chrome.runtime.sendMessage({ type: "meta-clear" }); refresh(); };
 
+$("copy").onclick = async () => {
+  const r = await chrome.runtime.sendMessage({ type: "meta-export" });
+  const recs = (r && r.records) ? r.records : [];
+  if (!recs.length) { $("status").textContent = "Nothing captured yet — open meta.ai and send a message first."; return; }
+  const text = recs.map((x) => JSON.stringify(x)).join("\n") + "\n";
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch { /* fall through */ }
+  if (!copied) {
+    // Clipboard API can be denied in a popup; this always works.
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    try { copied = document.execCommand("copy"); } catch { copied = false; }
+    ta.remove();
+  }
+  $("status").textContent = copied
+    ? `Copied ${recs.length} record(s) — paste them straight into chat.`
+    : "Could not copy automatically — use Download instead.";
+};
+
 $("export").onclick = async () => {
   const r = await chrome.runtime.sendMessage({ type: "meta-export" });
   const lines = (r && r.records ? r.records : []).map((x) => JSON.stringify(x)).join("\n") + "\n";
