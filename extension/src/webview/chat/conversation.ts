@@ -45,9 +45,9 @@ export function dateDivider(text: string) {
 
 /* ---------------- messages ---------------- */
 
-export function addUser(text: string, attachments: { name: string; selection?: boolean }[] = [], doRecord = true, turnId?: string) {
+export function addUser(text: string, attachments: { name: string; selection?: boolean; kind?: "image" | "text" }[] = [], doRecord = true, turnId?: string) {
   const row = el("div", "msg user");
-  const atts = attachments.length ? `<div class="msg-attachments">${attachments.map((a) => `<span>${a.selection ? "✂ " : "📎 "}${esc(a.name)}</span>`).join("")}</div>` : "";
+  const atts = attachments.length ? `<div class="msg-attachments">${attachments.map((a) => `<span>${a.selection ? "✂ " : a.kind === "image" ? "🖼 " : "📎 "}${esc(a.name)}</span>`).join("")}</div>` : "";
   row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="sender">You</span></div><div class="userbubble"></div>${atts}<div class="msgfoot"><span class="msgactions"></span><span class="time">${timeLabel()}</span></div></div><div class="avatar">${ICON.user}</div>`;
   ($(".userbubble", row) as HTMLElement).textContent = text;
   const actions = $(".msgactions", row);

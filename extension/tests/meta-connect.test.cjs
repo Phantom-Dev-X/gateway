@@ -355,3 +355,34 @@ test("only the meta.ai tab Kairo opened hands the login over by itself", () => {
   assert.deepEqual(runAuto(""), []);
   assert.deepEqual(runAuto("?other=1"), []);
 });
+
+/* ---------------- who may receive the cookies ---------------- */
+
+test("cookies are never posted to a port that does not name itself Kairo, and go to the one that asked", async () => {
+  const source = fs.readFileSync(path.resolve("../meta-bridge/background.js"), "utf8");
+  const posts = [];
+  const listener = { fn: null };
+  const chrome = {
+    cookies: { getAll: (_q, cb) => cb(SIGNED_IN) },
+    runtime: { lastError: null, onMessage: { addListener: (fn) => { listener.fn = fn; } } },
+    storage: { local: { set: () => {} } },
+    notifications: { create: () => {} },
+  };
+  // 8792: some other app that even answers POSTs with {ok:true}. 8794: the Kairo that asked.
+  const fetchImpl = async (url, opts = {}) => {
+    const port = Number(/127\.0\.0\.1:(\d+)/.exec(String(url))[1]);
+    if (String(url).endsWith("/kairo-meta-ping")) {
+      if (port === 8794) return { ok: true, status: 200, json: async () => ({ ok: true, app: "kairo-meta", waiting: true }) };
+      if (port === 8792) return { ok: true, status: 200, json: async () => ({ ok: true, app: "some-other-app", waiting: false }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    }
+    posts.push({ port, body: JSON.parse(opts.body) });
+    return { ok: port === 8794, status: port === 8794 ? 200 : 400, json: async () => ({ ok: port === 8794 }) };
+  };
+  const ctx = vm.createContext({ chrome, fetch: fetchImpl, console, setTimeout, clearTimeout, AbortController, Date, JSON, Array, Buffer });
+  vm.runInContext(source, ctx);
+
+  const r = await new Promise((resolve) => listener.fn({ type: "meta-connect" }, {}, resolve));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(posts.map((p) => p.port), [8794], "only Kairo itself received the cookies");
+});

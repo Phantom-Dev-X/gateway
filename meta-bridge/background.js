@@ -35,25 +35,39 @@ function getAllCookies() {
   });
 }
 
-/** Is a Kairo actually waiting for a login on this port? Nothing is sent unless it is. */
-async function kairoWaiting(port) {
+/**
+ * Who holds this port? `atKairo` is true only when a Kairo answers and names itself, so cookies are
+ * never posted to whatever else happens to be listening on 8792-8796. `waiting` also requires
+ * Kairo to be expecting a login right now.
+ */
+async function kairoInfo(port) {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 1500);
     const res = await fetch(`http://127.0.0.1:${port}/kairo-meta-ping`, { signal: ctrl.signal });
     clearTimeout(timer);
-    if (!res.ok) return false;
+    if (!res.ok) return { atKairo: false, waiting: false };
     const json = await res.json().catch(() => ({}));
-    // Check it is Kairo answering, not some other local server that happens to hold the port.
-    return !!(json && json.ok && json.waiting && json.app === "kairo-meta");
-  } catch { return false; }
+    const atKairo = !!(json && json.ok && json.app === "kairo-meta");
+    return { atKairo, waiting: atKairo && !!json.waiting };
+  } catch { return { atKairo: false, waiting: false }; }
 }
 
-async function postToKairo(payload) {
+/** Is a Kairo actually waiting for a login on this port? Nothing is sent uninvited. */
+async function kairoWaiting(port) {
+  return (await kairoInfo(port)).waiting;
+}
+
+async function postToKairo(payload, preferPort) {
   let answered = null;
-  for (const port of KAIRO_PORTS) {
+  // The port whose ping said "waiting" comes first: with two Kairo windows open, the login goes to
+  // the one that asked for it, not to whichever happens to sit on the lowest port.
+  const ports = preferPort ? [preferPort, ...KAIRO_PORTS.filter((p) => p !== preferPort)] : KAIRO_PORTS;
+  for (const port of ports) {
     {
       try {
+        // Never post cookies to a port that has not identified itself as Kairo.
+        if (!(await kairoInfo(port)).atKairo) continue;
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 4000);
         const res = await fetch(`http://127.0.0.1:${port}/kairo-meta-login`, {
@@ -89,7 +103,7 @@ async function postToKairo(payload) {
 async function autoConnect() {
   for (const port of KAIRO_PORTS) {
     if (!(await kairoWaiting(port))) continue;
-    const result = await connect();
+    const result = await connect(port);
     // Report plainly, because this happens without the user pressing anything.
     if (result && result.ok) {
       chrome.notifications?.create?.({
@@ -104,7 +118,7 @@ async function autoConnect() {
   return { ok: false, skipped: true, error: "Kairo is not waiting for a Meta AI login." };
 }
 
-async function connect() {
+async function connect(preferPort) {
   const got = await getAllCookies();
   if (got.error) return { ok: false, error: got.error };
   if (!got.cookies.length) {
@@ -113,7 +127,7 @@ async function connect() {
   if (!got.cookies.some((c) => c.name === "datr") || !got.cookies.some((c) => c.name === "ecto_1_sess")) {
     return { ok: false, error: "This profile has meta.ai cookies but not a signed-in session (no datr/ecto_1_sess). Sign in to meta.ai in this profile first." };
   }
-  return postToKairo({ cookies: got.cookies });
+  return postToKairo({ cookies: got.cookies }, preferPort);
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

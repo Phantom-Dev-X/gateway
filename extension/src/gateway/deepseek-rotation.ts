@@ -157,7 +157,11 @@ export class DeepSeekRotator {
   static classify(err: any): RotationOutcome {
     const code = err instanceof DeepSeekError ? err.code : err?.code;
     const msg = String(err?.message || "");
-    if (code === 401 || code === "AUTH" || /login expired|token expired|invalid/i.test(msg)) return "auth";
+    // A picture DeepSeek would not take is not a dead login: reading "invalid" in "INVALID_POW" or
+    // "invalid file type" as an auth failure parked a healthy profile for ten minutes.
+    if (code === "IMAGE_UPLOAD" || code === "POW" || /\bINVALID_POW\b/i.test(msg)) return "error";
+    if (code === 401 || code === "AUTH"
+      || /login expired|token expired|session expired|not logged in|unauthori[sz]ed|invalid (token|session|cookie|credentials|login)/i.test(msg)) return "auth";
     if (code === 40303 || /captcha|CHALLENGE_REQUIRED/i.test(msg)) return "captcha";
     if (code === 429 || /frequent|rate/i.test(msg)) return "rate";
     return "error";

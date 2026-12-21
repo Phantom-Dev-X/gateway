@@ -632,3 +632,27 @@ test('Continue still carries the picture, instead of answering from memory of on
   assert.equal(next.error, undefined, next.error);
   assert.equal(perRequest.at(-1), 1, 'and again on Continue — Meta rebuilds the request, so it would otherwise answer blind');
 });
+
+test('the transcript knows a picture from a text file, so a rewind can warn about it', async () => {
+  const { agent, gateway, events } = setup('normal');
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001', 'hex');
+  gateway.chatStream = async () => ({ content: 'A red square.', tool_calls: [], finish_reason: 'stop' });
+  await agent.send('look', [{ name: 'fox.png', content: `data:image/png;base64,${png.toString('base64')}`, kind: 'image' }], 'META_ANON');
+  const shown = events.find((e) => e.type === 'userMessage');
+  assert.equal(shown.attachments[0].name, 'fox.png');
+  assert.equal(shown.attachments[0].kind, 'image', 'the transcript records that it was a picture');
+  assert.ok(!JSON.stringify(shown).includes('base64'), 'but never the image bytes themselves');
+});
+
+test('a huge attached file does not go to the model whole: it is capped and points at read_file', async () => {
+  const { agent, gateway } = setup('normal');
+  let sent;
+  gateway.chatStream = async (body) => { sent = body; return { content: 'ok', tool_calls: [], finish_reason: 'stop' }; };
+  const big = 'x'.repeat(200_000);
+  await agent.send('summarize this log', [{ name: 'server.log', path: 'logs/server.log', content: big, selection: false }], 'SONNET');
+  const user = sent.messages.find((m) => m.role === 'user').content;
+  assert.ok(user.length < 80_000, `prompt stayed small (${user.length})`);
+  assert.doesNotMatch(user, /x{100000}/, 'not the whole file');
+  assert.match(user, /truncated: this attachment is 200000 characters/);
+  assert.match(user, /read_file on "logs\/server\.log"/, 'and says how to read the rest');
+});

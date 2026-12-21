@@ -107,11 +107,20 @@ import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraf
 
 
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
+/** Most of a text attachment sent inline; the host allows 2MB, which no model can take at once. */
+export const MAX_INLINE_ATTACHMENT_CHARS = 60_000;
+
 function buildAttachmentBlock(a: Attachment): string {
   const label = (a.selection ? `selection from ${a.name}` : (a.path || a.name)).replace(/[\r\n]/g, " ");
-  const runs = a.content.match(/`+/g) || [];
+  const text = String(a.content ?? "");
+  const cut = text.length > MAX_INLINE_ATTACHMENT_CHARS;
+  const body = cut
+    ? `${text.slice(0, MAX_INLINE_ATTACHMENT_CHARS)}\n… truncated: this attachment is ${text.length} characters and only the first ${MAX_INLINE_ATTACHMENT_CHARS} are included.`
+      + (a.path ? ` Read the rest with read_file on "${a.path}" (start_line/end_line, or query to search it).` : " Ask the user for the part you need.")
+    : text;
+  const runs = body.match(/`+/g) || [];
   const fence = "`".repeat(runs.reduce((max, r) => Math.max(max, r.length + 1), 3));
-  return `File attachment: ${label}\n${fence}${a.name.replace(/[\r\n]/g, " ")}\n${a.content}\n${fence}`;
+  return `File attachment: ${label}\n${fence}${a.name.replace(/[\r\n]/g, " ")}\n${body}\n${fence}`;
 }
 
 export const FINALIZE_PLAN_PROMPT = `Turn the agreed draft into a staged execution plan for the user's actual request. Return only valid JSON:
@@ -953,7 +962,7 @@ export class AgentLoop {
       this.hasDraftPlan = false;
       if (this.finalizedPlan) { this.finalizedPlan = null; this.post({ type: "planCleared" }); }
     }
-    if (!opts?.quiet && !opts?.resume) this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection })), turnId: opts?.internal ? undefined : turnId });
+    if (!opts?.quiet && !opts?.resume) this.post({ type: "userMessage", text: userText, attachments: attachments.map((a) => ({ name: a.name, selection: a.selection, ...(a.kind ? { kind: a.kind } : {}) })), turnId: opts?.internal ? undefined : turnId });
 
     const mode = opts?.forceMode ?? this.getMode();
     if (!opts?.quiet && !opts?.internal) this.requestStartedAt = Date.now();
@@ -2097,7 +2106,9 @@ export class AgentLoop {
       this.pendingApproval = { callId, resolve };
       if (this.planRunning) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "waiting", detail: flow.countdown ? "Auto-approving in a few seconds." : "Waiting for action approval." });
       // Supabase, terminal and file cards can get a second opinion (the button, or started here).
-      const reviewable = kind === "supabase" || kind === "file" || kind === "planFile" || name === "run_command";
+      // A generated picture has no diff to review and the reviewer cannot see it: offering a
+      // second opinion on "draw this prompt" would be a text critique of a picture it never sees.
+      const reviewable = (kind === "supabase" || kind === "file" || kind === "planFile" || name === "run_command") && name !== "generate_image";
       const preparedReview = reviewable && this.prepareReview(callId, name, args, supabase, flow.secondOpinion);
       const autoReview = (this.turnModel !== "META" && this.turnModel !== "CHATGPT") && preparedReview;
       if (flow.countdown) this.countdowns.set(callId, { go: () => this.approve(callId, true), afterReview: autoReview });

@@ -1147,7 +1147,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       if (restoredNote) chat.entries.push({ kind: "restore", ...restoredNote });
       this.saveChats();
       this.sendChatState();
-      if (point === "before" && original && original.kind === "user") this.post({ type: "composerFill", text: original.text });
+      if (point === "before" && original && original.kind === "user") {
+        this.post({ type: "composerFill", text: original.text });
+        // The transcript keeps a picture's name, never its bytes, so a rewound message comes back
+        // without the image. Saying nothing would let the user resend a request that lost it.
+        if (original.attachments.some((a) => a.kind === "image")) {
+          this.post({ type: "toast", text: "That message had a picture attached. Chats do not store the image itself, so attach it again before sending." });
+        }
+      }
     } else if (restoredNote) {
       this.post({ type: "restored", ...restoredNote });
     }

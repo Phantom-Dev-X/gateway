@@ -129,7 +129,7 @@ export type StagePhase = "working" | "editing" | "checking" | "completed" | "wai
 export interface PageImage { id: string; dataUrl: string; caption: string }
 
 export type UiHistEntry =
-  | { kind: "user"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
+  | { kind: "user"; text: string; attachments: { name: string; selection?: boolean; kind?: "image" | "text" }[]; turnId?: string }
   /** End of a request: the rewind point "after this reply" and its changed-file count. */
   | { kind: "turnEnd"; turnId: string; files: number; usage?: TurnUsage }
   /** "Continue" after a failed, stopped or interrupted request (a rewind point like a user message). */
@@ -336,7 +336,7 @@ export type ToWebview =
   | { type: "chatStart" }
   | { type: "chatEnd"; error?: string; stopped?: boolean; resumable?: boolean }
   | { type: "clear" }
-  | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean }[]; turnId?: string }
+  | { type: "userMessage"; text: string; attachments: { name: string; selection?: boolean; kind?: "image" | "text" }[]; turnId?: string }
   /** Which gateway model is answering (from the gateway's routing label). */
   | { type: "modelInUse"; group?: string; label: string }
   /** Token usage of one model response, when the provider reports it. */

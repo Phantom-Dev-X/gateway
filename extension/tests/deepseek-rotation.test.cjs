@@ -621,3 +621,13 @@ test('checking a token touches NO chat: no session, no message, no quota', async
   assert.equal(calls.create, 0, 'NO chat session is created');
   assert.equal(calls.completion, 0, 'NO message is ever sent');
 });
+
+test('a picture DeepSeek refuses is not treated as a dead login', () => {
+  // These messages arrive from the upload path (retried once, then surfaced).
+  assert.equal(mod.DeepSeekRotator.classify(new Error('DeepSeek would not take the image "x.png" ... HTTP 403: {"code":40301,"msg":"INVALID_POW"}')), 'error');
+  assert.equal(mod.DeepSeekRotator.classify({ code: 'IMAGE_UPLOAD', message: 'invalid file type' }), 'error');
+  // A real token problem still parks the profile.
+  assert.equal(mod.DeepSeekRotator.classify(new Error('login expired, log in again')), 'auth');
+  assert.equal(mod.DeepSeekRotator.classify(new Error('invalid token')), 'auth');
+  assert.equal(mod.DeepSeekRotator.classify({ code: 401, message: 'x' }), 'auth');
+});
