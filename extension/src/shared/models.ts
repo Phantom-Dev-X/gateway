@@ -4,7 +4,7 @@
  * `id` is the model group the local gateway routes on (it picks the actual provider/model).
  * Add or remove a model by editing one entry in `MODELS`; `GatewayModel` is derived below.
  */
-export type ModelBackend = "gateway" | "meta" | "deepseek" | "chatgpt";
+export type ModelBackend = "gateway" | "meta" | "meta_anon" | "deepseek" | "chatgpt";
 
 export interface ModelInfo {
   id: string;
@@ -20,6 +20,7 @@ export const MODELS = [
   { id: "CHATGPT", backend: "chatgpt", label: "ChatGPT (experimental)", sigil: "CG", blurb: "Your selected Chrome tab · sends context to ChatGPT" },
   { id: "META", backend: "meta", label: "Meta AI (experimental)", sigil: "WA", blurb: "WhatsApp via Studio Bot · sends context to Meta" },
   { id: "DEEPSEEK", backend: "deepseek", label: "DeepSeek (experimental)", sigil: "DS", blurb: "DeepSeek web · your account · DeepThink toggle" },
+  { id: "META_ANON", backend: "meta_anon", label: "Meta AI anonymous (experimental)", sigil: "MA", blurb: "meta.ai anonymously · no Chrome, no account · no streaming" },
   { id: "OPUS", backend: "gateway", label: "Optus", sigil: "OP", blurb: "Fast analysis & coordination" },
   { id: "SONNET", backend: "gateway", label: "Sonnet", sigil: "SN", blurb: "Reasoning & implementation" },
   { id: "HAIKU", backend: "gateway", label: "Haiku", sigil: "HK", blurb: "Focused tasks & verification" },

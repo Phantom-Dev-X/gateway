@@ -4,6 +4,7 @@ import { GatewayProvider } from "./gateway-provider";
 import { ChatGPTProvider } from "./chatgpt-provider";
 import { DeepSeekProvider } from "./deepseek-provider";
 import { MetaProvider } from "./meta-provider";
+import { MetaAnonProvider } from "./meta-anon-provider";
 
 export type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
 
@@ -16,17 +17,20 @@ export class ProviderRegistry {
   private readonly byModel = new Map<string, ModelProvider>();
   readonly gateway: GatewayProvider;
   readonly meta: MetaProvider;
+  readonly meta_anon: MetaAnonProvider;
 
   constructor(context: ProviderContext) {
     this.gateway = new GatewayProvider(context);
     this.meta = new MetaProvider(context);
     const chatgpt = new ChatGPTProvider();
     const deepseek = new DeepSeekProvider();
+    this.meta_anon = new MetaAnonProvider();
     const byBackend: Record<ModelProvider["backend"], ModelProvider> = {
       gateway: this.gateway,
       meta: this.meta,
       deepseek,
       chatgpt,
+      meta_anon: this.meta_anon,
     };
     for (const model of MODELS) this.byModel.set(model.id, byBackend[model.backend]);
   }
