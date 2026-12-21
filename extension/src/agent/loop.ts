@@ -313,6 +313,8 @@ export class AgentLoop {
   private resumeAllowedFiles: string[] | null = null;
   /** Notes and actions of the last send(), for the handover when a stage is retried. */
   private lastRunLog: { stageNumber?: number; notes: string; actions: string[] } | null = null;
+  /** Attachments of the last real turn, so "Continue" (resume) still carries its pictures. */
+  private lastTurnAttachments: Attachment[] = [];
   /** Handover for the next try of a paused stage: its notes, actions and the error. */
   private stageHandover: { stage: number; text: string } | null = null;
   /** Mode of the last user request, so a switch (e.g. Plan → Build) can be pointed out to the model. */
@@ -1144,6 +1146,14 @@ export class AgentLoop {
       this.executedToolCallIdsByTurn.set(turnId, executedToolCallIds);
     }
     try {
+      // A resume ("Continue" after a stop, or a retry after a failure) arrives with no attachments,
+      // but the pictures it was about are still in the conversation. Meta's request is rebuilt from
+      // the transcript, so without them the model would answer about a picture it cannot see.
+      if (opts?.resume) {
+        if (!attachments.length) attachments = this.lastTurnAttachments;
+      } else if (attachments.length) {
+        this.lastTurnAttachments = attachments;
+      }
       const parts: string[] = [];
       /**
        * Models that look at the picture themselves. The image bytes travel with the request
@@ -1938,6 +1948,8 @@ export class AgentLoop {
         }
       }
     }
+    // A turn that finished cleanly cannot be resumed, so its pictures need not be held in memory.
+    if (!error && !signal.aborted) this.lastTurnAttachments = [];
     return { output, error, failed, touched, reads, rateLimited };
   }
 

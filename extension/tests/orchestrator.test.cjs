@@ -611,3 +611,24 @@ test('plan stage validation distinguishes invalid groups, empty and oversized pr
   assert.throws(()=>m.exports.parsePlan(plan('OPUS', 'x'.repeat(10001))),/10001 characters/);
   assert.equal(m.exports.parsePlan(plan(' opus ', 'x'.repeat(10000))).stages[0].prompt.length,10000);
 });
+
+test('Continue still carries the picture, instead of answering from memory of one', async () => {
+  const { agent, gateway } = setup('normal');
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001', 'hex');
+  const raw = `data:image/png;base64,${png.toString('base64')}`;
+  const perRequest = [];
+  let phase = 1;
+  gateway.chatStream = async (body) => {
+    perRequest.push((body.gateway_images || []).length);
+    if (phase === 1) throw new Error('the connection dropped');   // every retry of turn 1 fails
+    return { content: 'A red square.', tool_calls: [], finish_reason: 'stop' };
+  };
+  const first = await agent.send('What is this?', [{ name: 'fox.png', content: raw, kind: 'image' }], 'META_ANON');
+  assert.match(first.error || '', /connection dropped/, 'the first turn really failed, so Continue is the retry path');
+  assert.equal(perRequest[0], 1, 'the picture travelled with the message itself');
+  perRequest.length = 0;
+  phase = 2;
+  const next = await agent.send('Continue', [], 'META_ANON', { resume: true });
+  assert.equal(next.error, undefined, next.error);
+  assert.equal(perRequest.at(-1), 1, 'and again on Continue — Meta rebuilds the request, so it would otherwise answer blind');
+});

@@ -1014,6 +1014,12 @@ export class DeepSeekConnection {
     }
     const toolNames = (opts.tools || []).map((t: any) => t?.function?.name).filter(Boolean).join(",");
 
+    // A wrap (or a first contact) opens a NEW DeepSeek chat, which has seen nothing yet. The
+    // "already sent" record belongs to the old chat, so images must be allowed in again — otherwise
+    // the replayed history says the picture is attached while the new chat has no picture at all.
+    const newSession = !st.sessionId || st.wrapPending;
+    if (newSession) this.imagesSent.delete(opts.chatId);
+
     // ---- images attached to this turn, uploaded before anything else ----
     // Only images this DeepSeek chat has not already been given: a tool round or a retry must not
     // post the same picture again (it would be read again and bill context). A different profile
@@ -1026,7 +1032,7 @@ export class DeepSeekConnection {
     for (const file of filesToSend) refFileIds.push(await this.uploadImage(file, opts.signal));
 
     // ---- session ----
-    if (!st.sessionId || st.wrapPending) {
+    if (newSession) {
       st.sessionId = await this.createSession(opts.signal);
       st.parentMessageId = null;
       st.wrapPending = false;
@@ -1170,7 +1176,8 @@ export class DeepSeekConnection {
       for (const file of filesToSend) sentImages.add(imageKey(file));
       this.persist();
       this.log({ ev: "turn.end", chatId: opts.chatId, sessionId: st.sessionId, responseMessageId: respId, wrapPending: st.wrapPending, thinking, answer, usage, contextPercent });
-      return { thinking, answer, usage, contextPercent, sessionId: st.sessionId, responseMessageId: respId };
+      // The session block above guarantees an id (it is created when missing).
+      return { thinking, answer, usage, contextPercent, sessionId: st.sessionId!, responseMessageId: respId };
     }
     throw new DeepSeekError("DeepSeek POW retry exhausted.", "POW");
   }

@@ -186,11 +186,22 @@ export function onVoiceState(msg: { state: VoiceState; text?: string; note?: str
   voiceCaret = null;
 }
 
+/** The image types Kairo can actually read (magic bytes are checked again in the extension). */
+const IMAGE_OK = /^image\/(png|jpe?g|webp|gif)$/i;
+const MAX_IMAGE_ATTACH = 5 * 1024 * 1024;
+const MAX_TEXT_ATTACH = 2 * 1024 * 1024;
+
 function readInBrowser(f: File) {
-  if (f.size > 2 * 1024 * 1024) { toast(`${f.name} is too large to attach`); return; }
+  const looksImage = /^image\//i.test(f.type);
+  if (looksImage && !IMAGE_OK.test(f.type)) {
+    toast(`${f.name}: Kairo takes PNG, JPEG, WebP or GIF images — this one is ${f.type}. Save it as PNG and try again.`);
+    return;
+  }
+  const limit = looksImage ? MAX_IMAGE_ATTACH : MAX_TEXT_ATTACH;
+  if (f.size > limit) { toast(`${f.name} is too large to attach (max ${looksImage ? "5MB for an image" : "2MB for text"})`); return; }
   const reader = new FileReader();
-  reader.onload = () => addAttachment({ name: f.name, content: String(reader.result || ""), kind: /^image\//.test(f.type) ? "image" : "text" });
-  if (/^image\//.test(f.type)) reader.readAsDataURL(f); else reader.readAsText(f);
+  reader.onload = () => addAttachment({ name: f.name, content: String(reader.result || ""), kind: looksImage ? "image" : "text" });
+  if (looksImage) reader.readAsDataURL(f); else reader.readAsText(f);
 }
 
 export function addAttachment(a: Attachment) {

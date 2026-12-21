@@ -14,13 +14,13 @@ import { MetaChatProvider } from "./meta-chat-provider";
  * conversation created here lands in that account's history, so it wants a throwaway account.
  */
 export class MetaLoginProvider extends MetaChatProvider {
-  constructor(makeClient: () => MetaAnonClient = () => new AuthMetaChat("thinking"), mode: MetaMode = "thinking") {
+  constructor(makeClient?: () => MetaAnonClient, mode: MetaMode = "thinking") {
     super({
       backend: "meta_login",
       label: mode === "thinking" ? "Meta AI · thinking (your account)" : "Meta AI · instant (your account)",
       modelName: mode === "thinking" ? "Meta AI Thinking (logged in)" : "Meta AI Instant (logged in)",
       where: "Meta AI (logged in)",
-      makeClient,
+      makeClient: makeClient || (() => new AuthMetaChat(mode === "instant" ? "instant" : "thinking")),
       unavailable: () => (hasMetaLoginCookies() ? null : missingMetaLoginMessage()),
     });
   }

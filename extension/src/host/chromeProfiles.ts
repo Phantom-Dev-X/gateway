@@ -68,7 +68,11 @@ export function chromeExecutable(platform: NodeJS.Platform = process.platform, e
   return list.find((c) => { try { return fs.existsSync(c); } catch { return false; } }) || null;
 }
 
-/** Open one profile's window at the DeepSeek page. null when Chrome was not found. */
+/**
+ * Open one profile's window at `url`. Returns null when Chrome was not found OR could not be
+ * started — it never throws for that, so callers must check the result before telling the user a
+ * window is opening.
+ */
 export function openChromeProfile(profileDir: string, url: string, chromePath?: string | null): ChildProcess | null {
   const exe = chromePath === undefined ? chromeExecutable() : chromePath;
   if (!exe) return null;

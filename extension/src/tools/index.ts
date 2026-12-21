@@ -1063,7 +1063,15 @@ export async function executeTool(
         if (!bytes.length || bytes.length > 5 * 1024 * 1024) return { ok: false, output: "Invalid image size." };
         return await observedWrite(abs, "save_image", null, async () => {
           await fs.mkdir(path.dirname(abs), { recursive: true });
-          await fs.writeFile(abs, bytes, { flag: "wx" });
+          try {
+            await fs.writeFile(abs, bytes, { flag: "wx" });
+          } catch (e: any) {
+            // A raw EEXIST would just make the model retry the same path.
+            if (e?.code === "EEXIST") {
+              return { ok: false, output: `“${toWorkspaceRelative(abs)}” already exists. save_image only creates new files — choose a different path (or delete the old file first).` };
+            }
+            throw e;
+          }
           return { ok: true, output: `Saved original image to ${toWorkspaceRelative(abs)} (${bytes.length} bytes).` };
         });
       }

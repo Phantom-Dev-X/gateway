@@ -177,8 +177,12 @@ export function activate(context: vscode.ExtensionContext) {
 
     const chrome = chromeExecutable();
     if (chosen && chrome) {
-      try { openChromeProfile(chosen.dir, "https://meta.ai/?kairo_connect=1", chrome); }
-      catch (e: any) { void vscode.window.showWarningMessage(`Could not open that Chrome profile (${String(e?.message || e)}). Open meta.ai yourself and press the bridge.`); }
+      // openChromeProfile RETURNS null when Chrome could not be started; it does not throw. Saying
+      // "Chrome is opening" then would leave the user waiting for a window that never appears.
+      let opened: unknown = null;
+      try { opened = openChromeProfile(chosen.dir, "https://meta.ai/?kairo_connect=1", chrome); }
+      catch (e: any) { opened = null; void vscode.window.showWarningMessage(`Could not open that Chrome profile (${String(e?.message || e)}). Open meta.ai yourself and press the bridge.`); }
+      if (!opened) void vscode.window.showWarningMessage(`Chrome did not open the profile “${chosen.name}”. Open meta.ai in that profile yourself — Kairo is still waiting, and the bridge will hand the login over when the page loads.`);
     } else {
       if (!chrome) void vscode.window.showWarningMessage("Chrome was not found, so open meta.ai in the browser you use and press the bridge there.");
       try { await vscode.env.openExternal(vscode.Uri.parse("https://meta.ai/")); } catch { /* the user has a browser */ }

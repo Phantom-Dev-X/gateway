@@ -630,7 +630,10 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     } catch { /* */ }
     try {
       const url = sessionId ? `https://chat.deepseek.com/a/chat/s/${sessionId}` : "https://chat.deepseek.com/";
-      if (accDir) openChromeProfile(accDir, url, chromeExecutable());
+      // Returns null (it does not throw) when Chrome cannot be started: do not promise a window.
+      if (accDir && !openChromeProfile(accDir, url, chromeExecutable())) {
+        void vscode.window.showWarningMessage(`Chrome did not open “${meta?.label || accDir}”. Open ${url} in that profile yourself and solve the captcha there.`);
+      }
       else void vscode.env.openExternal(vscode.Uri.parse(url));
     } catch { /* */ }
   }
@@ -684,7 +687,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     link.progress.push(`Opening "${item.name}" (${item.dir}) \u2014 waiting for its DeepSeek login\u2026`);
     deepseekConnection.autoCloseNext = true;
     try {
-      openChromeProfile(item.dir, "https://chat.deepseek.com/", chromePath);
+      if (!openChromeProfile(item.dir, "https://chat.deepseek.com/", chromePath)) {
+        link.progress.push(`Chrome did not open \u201c${item.name}\u201d. Open chat.deepseek.com in that profile yourself, then press Next once its login is there.`);
+      }
     } catch (err: any) {
       link.progress.push(`Could not open ${item.dir}: ${String(err?.message || err)}`);
     }

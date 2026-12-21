@@ -466,3 +466,19 @@ test("a first turn that needed a correction still does not post the image twice"
   assert.equal(seen[0].files.length, 1, "the first turn carries it");
   assert.equal("files" in seen[1], false, "the correction in the SAME conversation does not re-post it");
 });
+
+test("a wrap starts a new DeepSeek chat, so the picture is offered to it again", async () => {
+  const fetchFn = dsFetch();
+  const conn = dsConn(fetchFn);
+  const files = [{ bytes: RED, name: "red.png", mime: "image/png" }];
+  await conn.turn({ chatId: "dcWrap", messages: [{ role: "user", content: "what colour?" }], files });
+  const firstSession = fetchFn.calls.bodies[0].chat_session_id;
+  assert.deepEqual(fetchFn.calls.bodies[0].ref_file_ids, ["file-up-1"]);
+
+  // History went backwards (trimmed): DeepSeek wraps into a fresh chat and replays the transcript.
+  await conn.turn({ chatId: "dcWrap", messages: [], files });
+  assert.notEqual(fetchFn.calls.bodies[1].chat_session_id, firstSession, "a new chat was opened");
+  assert.deepEqual(fetchFn.calls.bodies[1].ref_file_ids, ["file-up-1"],
+    "so the new chat gets the picture too, instead of a transcript that claims it is attached");
+  assert.equal(fetchFn.calls.upload, 1, "and the bytes are not uploaded a second time");
+});

@@ -227,9 +227,22 @@ export class DeepSeekRotator {
     const abortError = () => { const e: any = new Error("The request was stopped."); e.name = "AbortError"; return e; };
     if (signal?.aborted) throw abortError();
     const deadline = this.now() + maxWaitMs;
+    // First come, first served. The loop below only re-checks a shared timer, so without this
+    // ticket two waiting turns could be woken in either order.
+    const ticket = ++this.ticketSeq;
+    this.waiters.add(ticket);
+    try {
+      await this.waitLoop(ticket, signal, deadline);
+    } finally {
+      this.waiters.delete(ticket);
+    }
+  }
+
+  private async waitLoop(ticket: number, signal: AbortSignal | undefined, deadline: number): Promise<void> {
+    const abortError = () => { const e: any = new Error("The request was stopped."); e.name = "AbortError"; return e; };
     for (;;) {
       if (signal?.aborted) throw abortError();
-      if (this.hasAvailable()) { this.clearQueue(); return; }
+      if (this.hasAvailable() && Math.min(...this.waiters) === ticket) { this.clearQueue(); return; }
       if (!this.ring().length) { this.clearQueue(); throw new Error("No DeepSeek account is linked yet. Link a Chrome profile first."); }
       // Every profile parked by a captcha/invalid token: waiting will not help.
       const usable = this.ring().filter(({ id }) => !this.blocked.has(id));
@@ -255,6 +268,10 @@ export class DeepSeekRotator {
       await this.sleep(Math.max(50, wait), signal);
     }
   }
+
+  /** Tickets of turns waiting for a slot; the lowest one is served first. */
+  private waiters = new Set<number>();
+  private ticketSeq = 0;
 
   private clearQueue(): void {
     if (!this.queue) return;
