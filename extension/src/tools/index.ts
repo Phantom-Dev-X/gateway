@@ -1092,7 +1092,15 @@ export async function executeTool(
         const renamed = abs !== asked;
         return await observedWrite(abs, "generate_image", null, async () => {
           await fs.mkdir(path.dirname(abs), { recursive: true });
-          await fs.writeFile(abs, out.bytes, { flag: "wx" });
+          try {
+            await fs.writeFile(abs, out.bytes, { flag: "wx" });
+          } catch (e: any) {
+            // A raw EEXIST would just make the model retry the same path.
+            if (e?.code === "EEXIST") {
+              return { ok: false, output: `“${toWorkspaceRelative(abs)}” already exists. generate_image only creates new files — choose a different path (or delete the old picture first). The picture was generated but NOT saved.` };
+            }
+            throw e;
+          }
           return {
             ok: true,
             output: `Generated ${toWorkspaceRelative(abs)} (${out.bytes.length} bytes, ${out.mime})${renamed ? ` — Meta returned ${out.mime}, so the requested extension was corrected` : ""}.`,

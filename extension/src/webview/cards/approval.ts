@@ -79,11 +79,15 @@ export function approvalResult(callId: string, ok: boolean, text: string) {
 }
 
 /** What a file edit will change, for the card (the first edit of the file; later edits of it don't ask again). */
-function editPreview(name: string, args: string): string {
+export function editPreview(name: string, args: string): string {
   let a: any = {};
   try { a = JSON.parse(args || "{}"); } catch { return ""; }
   const cap = (t: unknown) => { const s = String(t ?? ""); return s.length > 20000 ? `${s.slice(0, 20000)}\n… (${s.length - 20000} more characters)` : s; };
   if ((name === "write_file" || name === "apply_file_draft") && typeof a.content === "string") return `${a.path || ""}\n\n${name === "apply_file_draft" ? "Assembled draft (preview):" : "New content:"}\n${cap(a.content)}`;
+  if (name === "generate_image") {
+    // There is no diff to show: the model has not written this file, Meta is about to draw it.
+    return `${a.path || ""}\n\nPicture to draw (Meta AI):\n${cap(a.prompt)}`;
+  }
   if (name === "edit_file") {
     const where = a.start_line ? ` (lines ${a.start_line}${a.end_line ? `–${a.end_line}` : ""})` : "";
     const parts = [`${a.path || ""}${where}`];
@@ -136,11 +140,16 @@ export function addApprovalCard(callId: string, kind: ApprovalKind, name: string
     return;
   }
   if (kind === "file" || kind === "planFile") {
-    const verb = name === "write_file" || name === "apply_file_draft" ? "create or overwrite" : name === "save_editor_file" ? "save your unsaved changes in" : name === "save_image" ? "save an image to" : "edit";
+    const verb = name === "write_file" || name === "apply_file_draft" ? "create or overwrite"
+      : name === "save_editor_file" ? "save your unsaved changes in"
+      : name === "save_image" ? "save an image to"
+      : name === "generate_image" ? "draw a new picture into"
+      : "edit";
     const desc = kind === "planFile"
       ? `This file is not in the approved plan. Kairo wants to ${verb} it too.`
       : `Kairo wants to ${verb} this file. Allowing it covers more edits to this file in this request.`;
-    wire(callId, card(kind === "planFile" ? "Also edit this file?" : "File edit", ICON.edit, desc, editPreview(name, args) || path || describeTool(name, args).detail || undefined), "Allow", { review: true, autoReview, verb: "is applied" });
+    const title = kind === "planFile" ? "Also edit this file?" : name === "generate_image" ? "New picture" : "File edit";
+    wire(callId, card(title, ICON.edit, desc, editPreview(name, args) || path || describeTool(name, args).detail || undefined), "Allow", { review: true, autoReview, verb: "is applied" });
     return;
   }
   const d = describeTool(name, args);

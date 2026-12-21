@@ -33,7 +33,10 @@ export function activate(context: vscode.ExtensionContext) {
   void context.secrets.get(META_LOGIN_KEY).then((value) => setMetaLoginCookies(value || null), () => { /* no login yet */ });
 
   // A login the bridge (or the paste command) got accepted is saved, so it survives a reload.
-  onMetaLoginAccepted((value) => { void context.secrets.store(META_LOGIN_KEY, value); });
+  onMetaLoginAccepted((value) => {
+    // Failing to persist must never break the connection that just worked.
+    void context.secrets.store(META_LOGIN_KEY, value).then(undefined, () => { /* memory-only login is still usable */ });
+  });
 
   // meta.ai sessions die every so often. When that happens the user is told once, in front of a
   // button that re-runs the grab with the same Chrome profile — no homework, no hunting.
@@ -174,7 +177,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     const chrome = chromeExecutable();
     if (chosen && chrome) {
-      try { openChromeProfile(chosen.dir, "https://meta.ai/", chrome); }
+      try { openChromeProfile(chosen.dir, "https://meta.ai/?kairo_connect=1", chrome); }
       catch (e: any) { void vscode.window.showWarningMessage(`Could not open that Chrome profile (${String(e?.message || e)}). Open meta.ai yourself and press the bridge.`); }
     } else {
       if (!chrome) void vscode.window.showWarningMessage("Chrome was not found, so open meta.ai in the browser you use and press the bridge there.");

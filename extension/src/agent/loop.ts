@@ -965,7 +965,16 @@ export class AgentLoop {
     if (userRequest) this.lastRequestMode = mode;
     let environment = "";
     try { environment = await collectEnvironment(this.getRootName()); } catch { /* optional context */ }
-    const hasImages = this.imageRefs.size > 0 || attachments.some((a) => a.kind === "image");
+    /**
+     * Images the GATEWAY described (imageId + cached description), which is what the system
+     * prompt's imageId text and inspect_image/save_image are for. A picture handed straight to a
+     * model that can see it (Meta, DeepSeek) is not one of these — telling that model to look up
+     * an imageId it never got would be a lie. Attachments for the other models are described by
+     * the gateway later in this same turn, so they count here.
+     */
+    const nativeImageTurn = model !== undefined && NATIVE_IMAGE_MODELS.has(model);
+    const hasImages = this.imageRefs.size > 0
+      || (attachments.some((a) => a.kind === "image") && !nativeImageTurn);
     const contextNotes = this.getContextNotes();
     // How this project is checked after a change (Build mode): .kairo/verify.txt, or found from its files.
     const verifyRoot = (() => { try { return resolveWorkspacePath("."); } catch { return ""; } })();

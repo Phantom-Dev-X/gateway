@@ -149,3 +149,28 @@ test("the tool is offered to models as a loadable tool with a usable schema", ()
   assert.match(def.function.description, /aspect ratio/i, "and that size is set in words");
   assert.ok(LAZY_TOOLS.generate_image, "it is listed by name in load_tools, so it costs nothing until needed");
 });
+
+test("the approval card says 'draw', not 'edit', and shows the prompt it will use", () => {
+  // The card module expects a browser; only its text builder is under test here.
+  const stub = () => {
+    const node = { classList: { add() {}, remove() {}, toggle() {} }, style: {}, dataset: {}, children: [],
+      appendChild() {}, append() {}, prepend() {}, setAttribute() {}, addEventListener() {},
+      insertAdjacentHTML() {}, remove() {}, querySelector: () => null, innerHTML: "", textContent: "" };
+    return node;
+  };
+  global.document = { createElement: stub, createTextNode: stub, getElementById: () => null,
+    querySelector: () => null, querySelectorAll: () => [], head: stub(), body: stub(), addEventListener() {} };
+  global.window = { addEventListener() {} };
+  const code = esbuild.buildSync({
+    entryPoints: [path.resolve("src/webview/cards/approval.ts")],
+    bundle: true, write: false, platform: "browser", format: "cjs", external: ["vscode"],
+  }).outputFiles[0].text;
+  const m = new Module(path.resolve("tests/.genimg-approval.cjs"), module);
+  m.filename = path.resolve("tests/.genimg-approval.cjs");
+  m.paths = module.paths;
+  m._compile(code, m.filename);
+  const preview = m.exports.editPreview("generate_image", JSON.stringify({ path: "shots/fox.png", prompt: "a red fox in snow, landscape 16:9" }));
+  assert.match(preview, /shots\/fox\.png/, "the file it will create");
+  assert.match(preview, /a red fox in snow/, "and the actual description, so Allow is informed consent");
+  assert.match(preview, /Meta AI/, "and who draws it");
+});

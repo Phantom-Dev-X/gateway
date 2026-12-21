@@ -118,7 +118,11 @@ async function connect() {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "meta-connect") { connect().then(sendResponse); return true; }
-  if (msg && msg.type === "meta-auto") { autoConnect().then(sendResponse); return true; }
+  if (msg && msg.type === "meta-auto") {
+    // Only the tab Kairo opened (auto.js sends this message only there) may answer on its own.
+    autoConnect().then(sendResponse);
+    return true;
+  }
   if (msg && msg.type === "meta-status") {
     chrome.storage.local.get(["kairoMetaPairedAt", "kairoMetaPort"], (s) => sendResponse({ ok: true, state: s || {} }));
     return true;

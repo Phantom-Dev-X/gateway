@@ -334,3 +334,24 @@ test("two Chrome windows cannot fight over the account: the first verified login
     assert.equal(events.filter((e) => e.type === "connected").length, 1, "one connection, one account");
   });
 });
+
+/* ---------------- which tab is allowed to answer on its own ---------------- */
+
+function runAuto(search) {
+  const source = fs.readFileSync(path.resolve("../meta-bridge/auto.js"), "utf8");
+  const sent = [];
+  const chrome = { runtime: { sendMessage: (m) => { sent.push(m); return Promise.resolve({ ok: true }); } } };
+  vm.runInContext(source, vm.createContext({ chrome, location: { search, hash: "" }, Promise, console }));
+  return sent;
+}
+
+test("only the meta.ai tab Kairo opened hands the login over by itself", () => {
+  const marked = runAuto("?kairo_connect=1");
+  assert.equal(marked.length, 1, "the tab Kairo opened does answer");
+  assert.equal(marked[0].type, "meta-auto");
+
+  // Another Chrome window that happens to be on meta.ai must stay silent, or the wrong
+  // account could be connected.
+  assert.deepEqual(runAuto(""), []);
+  assert.deepEqual(runAuto("?other=1"), []);
+});
