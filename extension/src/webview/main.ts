@@ -96,6 +96,9 @@ function init() {
   // File references and code copy buttons anywhere in the conversation.
   document.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
+    // A link in an answer: VS Code blocks navigation, so without this the click does nothing.
+    const anchor = t.closest<HTMLAnchorElement>("a[href]");
+    if (anchor) { e.preventDefault(); send({ type: "openLink", url: anchor.getAttribute("href") || "" }); return; }
     const ref = t.closest<HTMLElement>(".fileref");
     if (ref?.dataset.file) { send({ type: "openFile", path: ref.dataset.file, line: ref.dataset.line ? Number(ref.dataset.line) : undefined, endLine: ref.dataset.end ? Number(ref.dataset.end) : undefined }); return; }
     const copy = t.closest<HTMLElement>("[data-copy]");

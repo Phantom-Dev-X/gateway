@@ -386,3 +386,27 @@ test("cookies are never posted to a port that does not name itself Kairo, and go
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.deepEqual(posts.map((p) => p.port), [8794], "only Kairo itself received the cookies");
 });
+
+/* ---------------- a later connect owns the listener ---------------- */
+
+test("a finished connect's timer cannot end a later one with 'stopped waiting'", async () => {
+  const events = [];
+  const conn = new mod.MetaConnect(async () => ({ ok: true }), [0], { idle: 500, afterSuccess: 20 });
+  const listening = () => new Promise((r) => { const w = () => (events.some((e) => e.type === "listening") ? r() : setTimeout(w, 5)); w(); });
+  conn.startConnect((e) => events.push(e));
+  await listening();
+  await post(conn.port(), { cookies: SIGNED_IN });
+  await new Promise((r) => { const w = () => (events.some((e) => e.type === "connected") ? r() : setTimeout(w, 10)); w(); });
+
+  // The first attempt is over. A little later the user connects a different profile.
+  await new Promise((r) => setTimeout(r, 200));
+  events.length = 0;
+  conn.startConnect((e) => events.push(e));
+  await listening();
+  // This is past the moment the FIRST attempt's idle timer would have fired (500ms), and well
+  // before the new attempt's own (500ms after it started).
+  await new Promise((r) => setTimeout(r, 330));
+  assert.equal(conn.isConnecting(), true, "still waiting for the new profile");
+  assert.equal(events.some((e) => e.type === "error"), false, "and nothing claimed it timed out");
+  conn.stopConnect();
+});

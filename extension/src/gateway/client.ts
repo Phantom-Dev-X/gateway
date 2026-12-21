@@ -18,6 +18,13 @@ export class GatewayClient {
     this.providers = new ProviderRegistry({ get baseUrl() { return client.url; }, meta });
   }
 
+  /** The chat was deleted: drop its Meta conversations (each keeps a socket and a client). */
+  forgetChat(chatId: string) {
+    for (const p of [this.providers.meta, this.providers.meta_anon, this.providers.meta_login]) {
+      try { (p as any).forgetChat?.(chatId); } catch { /* nothing to forget */ }
+    }
+  }
+
   resetMetaContext() {
     this.providers.meta.resetMetaContext();
     // Anonymous Meta chats are per Kairo chat and hold an open socket each: drop them with the

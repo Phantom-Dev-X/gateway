@@ -112,6 +112,11 @@ export class MetaChatProvider implements ModelProvider {
     this.chats.delete(chatId);
   }
 
+  /** Forget one chat's client and conversation (a deleted chat must not keep a socket open). */
+  forgetChat(chatId: string): void {
+    this.dropChat(chatId);
+  }
+
   /** Forget every Meta conversation (used when a chat is deleted or the provider is reset). */
   resetMetaContext(): void {
     for (const id of [...this.chats.keys()]) this.dropChat(id);

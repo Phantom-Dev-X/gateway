@@ -415,3 +415,21 @@ test("Thinking reasoning is forwarded to the reasoning pane for anonymous too", 
   await client.ask("hi", { mode: "thinking", onReasoning: (t) => seen.push(t) });
   assert.deepEqual(seen, ["thinking hard…"]);
 });
+
+test("a deleted chat's client and conversation are dropped, the next turn starts clean", async () => {
+  // Turn 1 with a delta-shaped reply, then forgetChat, then turn 2: the provider must build a NEW
+  // client (one client = one socket) and send a full prompt instead of a delta into a dead chat.
+  const ok = '{"status":"complete","answer":"done"}';
+  const p = providerWith([[ok], [ok]]);
+  const { done: first } = call(p, { gateway_meta_chat_id: "chat-D" });
+  await first;
+  const firstClient = made.at(-1);
+  p.forgetChat("chat-D");
+  assert.equal(firstClient.closed, true, "the old client (and its socket) was closed");
+
+  const { done: second } = call(p, { gateway_meta_chat_id: "chat-D" });
+  await second;
+  assert.equal(made.length, 2, "a fresh client was created for that chat");
+  const prompt = made.at(-1).prompts.at(-1);
+  assert.match(prompt, /read notes\.txt/, "the full prompt travels again, not a bare delta");
+});

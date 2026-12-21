@@ -45,6 +45,8 @@ export class MetaConnect {
   private cb: ((e: MetaConnectEvent) => void) | null = null;
   private waiting = false;
   private idleTimer: any = null;
+  /** Increments on every start/stop, so a timer from an older attempt can never act on a newer one. */
+  private session = 0;
   /** A login has already been accepted in this connect session (first one wins). */
   private confirmed = false;
 
@@ -55,6 +57,8 @@ export class MetaConnect {
   constructor(
     private readonly verify: (cookies: string) => Promise<{ ok: boolean; error?: string }> = verifyMetaLoginCookies,
     private readonly ports: number[] = META_CONNECT_PORTS,
+    /** Waits, injectable so the timer behaviour can be tested without waiting minutes. */
+    private readonly waits: { idle: number; afterSuccess: number } = { idle: 5 * 60_000, afterSuccess: 15_000 },
   ) {}
 
   isConnecting(): boolean { return this.waiting; }
@@ -65,23 +69,30 @@ export class MetaConnect {
     this.cb = onStatus;
     this.waiting = true;
     this.confirmed = false;
+    const session = ++this.session;
     this.ensureServer();
     // A listener nobody answers must not sit open for the whole session: five minutes is plenty
     // to sign in and press the bridge, and closing it quietly leaves no port behind.
-    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.clearIdle();
     this.idleTimer = setTimeout(() => {
-      if (!this.waiting) return;
+      // An attempt that has already been replaced or stopped must not speak for this one.
+      if (session !== this.session || !this.waiting) return;
       this.waiting = false;
       this.cb?.({ type: "error", message: "stopped waiting after five minutes" });
       this.stopConnect();
-    }, 5 * 60_000);
+    }, this.waits.idle);
     this.idleTimer?.unref?.();
+  }
+
+  private clearIdle(): void {
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
   }
 
   stopConnect(): void {
     this.waiting = false;
     this.cb = null;
-    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    this.session++;
+    this.clearIdle();
     try { this.server?.close(); } catch { /* already closed */ }
     this.server = null;
   }
@@ -160,6 +171,7 @@ export class MetaConnect {
   /** Check the cookies with meta.ai, then tell the caller what really happened. */
   private async confirm(cookies: string): Promise<void> {
     if (this.confirmed) return;
+    const session = this.session;
     let result: { ok: boolean; error?: string };
     try {
       result = await this.verify(cookies);
@@ -173,8 +185,11 @@ export class MetaConnect {
       adoptMetaLoginCookies(cookies);
       this.waiting = false;
       this.cb?.({ type: "connected", cookies });
-      // Nothing else is expected; close shortly so no port is held open for the session.
-      this.idleTimer = setTimeout(() => this.stopConnect(), 15000);
+      // Nothing else is expected; close shortly so no port is held open for the session. The old
+      // five-minute timer is cleared here: leaving it armed let it fire during a LATER connect and
+      // announce "stopped waiting" while the user was still signing in.
+      this.clearIdle();
+      this.idleTimer = setTimeout(() => { if (session === this.session) this.stopConnect(); }, this.waits.afterSuccess);
       this.idleTimer?.unref?.();
     } else {
       // Keep waiting: the user may be signed out in that profile and can try again. The login

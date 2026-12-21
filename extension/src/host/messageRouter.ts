@@ -173,6 +173,10 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
       self.queue = self.queue.filter((q: any) => q.chatId !== msg.id);
       self.saveQueue();
       if (s) { s.loop.dispose(); self.sessions.delete(msg.id); }
+      // The transports keep one client, conversation and socket per chat: a deleted chat must not
+      // keep them (nor its images) alive for the rest of the session.
+      self.gateway.forgetChat(msg.id);
+      deepseekConnection.forgetChat(msg.id);
       self.chats.delete(msg.id);
       void self.history?.archive.deleteChat(msg.id);
       self.session(self.chats.current().id);
@@ -396,6 +400,18 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
       break;
     }
     case "openFile": await self.openFile(msg.path, msg.line, msg.endLine); break;
+    case "openLink": {
+      // Model answers are untrusted text: only real web links reach the browser. A `command:` URI
+      // would run a VS Code command, and `file:`/`vscode:` are not things a chat link should open.
+      let url: URL | null = null;
+      try { url = new URL(String(msg.url || "")); } catch { url = null; }
+      if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
+        self.post({ type: "toast", text: "That link is not a web address, so it was not opened." });
+        break;
+      }
+      try { await vscode.env.openExternal(vscode.Uri.parse(url.toString())); } catch { /* no browser */ }
+      break;
+    }
     case "openSettingsJson": await vscode.commands.executeCommand("workbench.action.openSettings", "kairo"); break;
   }
 }

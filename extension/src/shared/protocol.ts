@@ -466,6 +466,8 @@ export type FromWebview =
   | { type: "finalizePlan"; model: GatewayModel }
   | { type: "executePlan"; model: GatewayModel; stageModels?: GatewayModel[] }
   | { type: "openFile"; path: string; line?: number; endLine?: number }
+  /** A link in the chat: open it in the real browser (never inside the webview). */
+  | { type: "openLink"; url: string }
   | { type: "openSettingsJson" }
   | { type: "rewind"; turnId: string; point: "before" | "after"; mode: RewindMode }
   | { type: "restoreCheckpoint"; cpId: string }

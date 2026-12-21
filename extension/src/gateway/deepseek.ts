@@ -1186,6 +1186,13 @@ export class DeepSeekConnection {
    * Throw away a chat that no longer exists server-side. The next turn takes the
    * `!sessionId` branch: new chat, full contract, briefing included.
    */
+  /** Drop everything about a deleted chat (its session id, sent-image record and thinking flag). */
+  forgetChat(chatId: string): void {
+    this.chats.delete(chatId);
+    this.imagesSent.delete(chatId);
+    thinkingByChat.delete(chatId);
+  }
+
   forgetSession(chatId: string): void {
     const st = this.stateFor(chatId);
     st.sessionId = null;

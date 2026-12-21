@@ -221,20 +221,21 @@ export class HistoryService implements vscode.Disposable {
   /* ---------------- retention ---------------- */
 
   async prune(approvedBefore: (chatId: string) => number | undefined) {
-    await this.settle();
     const s = config.historySettings();
     const hour = 3600000;
-    return this.changes.prune(
+    // Inside the record queue: sealing works out which blobs to keep from the records it can see,
+    // and collects the rest. A record written in the middle of that would have its content deleted
+    // out from under it (its undo would then fail with "the stored version is missing").
+    return this.queue(() => this.changes.prune(
       { maxCheckpoints: s.maxCheckpoints, maxDays: s.maxDays, maxBytes: s.maxBytes },
       // Requests of a task you marked complete stay undoable for an hour, then may be sealed.
       (cp) => { const at = approvedBefore(cp.chatId); return !(at && cp.ts <= at && Date.now() - cp.ts > hour); },
       () => this.archive.liveBlobs(),
-    );
+    ));
   }
 
   async clearUndoHistory() {
-    await this.settle();
-    return this.changes.sealAll(() => this.archive.liveBlobs());
+    return this.queue(() => this.changes.sealAll(() => this.archive.liveBlobs()));
   }
 
   isRestorable(cpId?: string): boolean { return !!cpId && this.changes.isRestorable(this.changes.getCheckpoint(cpId)); }
