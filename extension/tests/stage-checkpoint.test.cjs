@@ -51,3 +51,36 @@ test('failed ambiguous edit never invokes a potentially mutating operation',asyn
  const r=await c.run('edit_file',JSON.stringify({path:'a.txt',target:'repeat',replacement:'x'}),async()=>{ran=true;return {ok:true,output:''}});
  assert.equal(r.ok,false);assert.equal(ran,false);assert.match(r.output,/not unique/);
 });
+
+test('a CRLF file can be edited in a stage, exactly as edit_file would edit it',async()=>{
+  // The model writes LF targets even for CRLF files. edit_file converts to the file's own line
+  // endings; the checkpoint's own copy of the rule did not, so every such edit was refused.
+  setup();
+  fs.writeFileSync(path.join(root,'win.txt'),'line1\r\nline2\r\nline3\r\n');
+  const c=new StageCheckpoint(1);
+  let ran=false;
+  const r=await c.run('edit_file',JSON.stringify({path:'win.txt',target:'line2\n',replacement:'LINE2\n'}),async()=>{
+    ran=true;
+    fs.writeFileSync(path.join(root,'win.txt'),'line1\r\nLINE2\r\nline3\r\n');
+    return {ok:true,output:'edited'};
+  });
+  assert.equal(r.ok,true,r.output);
+  assert.equal(ran,true,'the edit was allowed to run');
+  const undone=await c.rollback();
+  assert.equal(undone.ok,true,undone.message);
+  assert.equal(fs.readFileSync(path.join(root,'win.txt'),'utf8'),'line1\r\nline2\r\nline3\r\n','undo restores the CRLF file');
+});
+
+test('a target pasted with read_file line-number prefixes is editable in a stage too',async()=>{
+  setup();
+  fs.writeFileSync(path.join(root,'p.txt'),'alpha\nbeta\ngamma\n');
+  const c=new StageCheckpoint(1);
+  let ran=false;
+  const r=await c.run('edit_file',JSON.stringify({path:'p.txt',target:'2\tbeta\n',replacement:'BETA\n'}),async()=>{
+    ran=true;
+    fs.writeFileSync(path.join(root,'p.txt'),'alpha\nBETA\ngamma\n');
+    return {ok:true,output:'edited'};
+  });
+  assert.equal(r.ok,true,r.output);
+  assert.equal(ran,true);
+});

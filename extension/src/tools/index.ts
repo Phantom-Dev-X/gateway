@@ -550,6 +550,30 @@ async function saveEditorText(abs: string, expected: string, next: string): Prom
   return null;
 }
 
+/**
+ * The one rule for making a model's target/replacement match the file it is editing:
+ *  - Windows files use CRLF while models write LF, so match in the file's own line-ending style;
+ *  - models often paste read_file output including the "12\t" line-number prefixes.
+ * `edit_file` and the staged-plan checkpoint both call this, so what the checkpoint predicts is
+ * exactly what the edit will do (a separate copy of this logic once blocked every CRLF file).
+ */
+export function adaptEditToFile(text: string, target: string, replacement: string, from = 0): { target: string; replacement: string } {
+  if (text.includes("\r\n") && !target.includes("\r\n")) {
+    target = target.replace(/\n/g, "\r\n");
+    replacement = replacement.replace(/\r?\n/g, "\r\n");
+  }
+  if (text.indexOf(target, from) !== -1) return { target, replacement };
+  const lines = target.split(/\r?\n/);
+  const prefixed = lines.filter((l) => l.length).every((l) => /^\s*\d+\t/.test(l));
+  if (!prefixed || !lines.some((l) => l.length)) return { target, replacement };
+  const eol = target.includes("\r\n") ? "\r\n" : "\n";
+  const stripped = lines.map((l) => l.replace(/^\s*\d+\t/, "")).join(eol);
+  if (text.indexOf(stripped, from) === -1) return { target, replacement };
+  const replLines = replacement.split(/\r?\n/);
+  if (replLines.filter((l) => l.length).every((l) => /^\s*\d+\t/.test(l))) replacement = replLines.map((l) => l.replace(/^\s*\d+\t/, "")).join(eol);
+  return { target: stripped, replacement };
+}
+
 async function edit_file(args: any): Promise<ToolResult> {
   if (typeof args.path !== "string" || !args.path.trim()) return { ok: false, output: `edit_file needs "path", "target" and "replacement". Example: ${TOOL_EXAMPLES.edit_file}` };
   const abs = resolveWorkspacePath(args.path);
@@ -578,27 +602,9 @@ async function edit_file(args: any): Promise<ToolResult> {
     if (args.start_line > starts.length || args.end_line > starts.length) return { ok: false, output: "Line range is outside the current file; re-read before editing." };
     from = starts[args.start_line - 1]; until = args.end_line < starts.length ? starts[args.end_line] : text.length;
   }
-  // Windows files use CRLF while models write LF: match in the file's own line-ending style.
-  if (text.includes("\r\n") && !target.includes("\r\n")) {
-    target = target.replace(/\n/g, "\r\n");
-    replacement = replacement.replace(/\r?\n/g, "\r\n");
-  }
+  const adapted = adaptEditToFile(text, target, replacement, from);
+  target = adapted.target; replacement = adapted.replacement;
   let first = text.indexOf(target, from);
-  // Models often paste read_file output including the "12\t" line-number prefixes.
-  if (first === -1) {
-    const lines = target.split(/\r?\n/);
-    const prefixed = lines.filter((l) => l.length).every((l) => /^\s*\d+\t/.test(l));
-    if (prefixed && lines.some((l) => l.length)) {
-      const eol = target.includes("\r\n") ? "\r\n" : "\n";
-      const stripped = lines.map((l) => l.replace(/^\s*\d+\t/, "")).join(eol);
-      const strippedIdx = text.indexOf(stripped, from);
-      if (strippedIdx !== -1) {
-        const replLines = replacement.split(/\r?\n/);
-        if (replLines.filter((l) => l.length).every((l) => /^\s*\d+\t/.test(l))) replacement = replLines.map((l) => l.replace(/^\s*\d+\t/, "")).join(eol);
-        target = stripped; first = strippedIdx;
-      }
-    }
-  }
   if (first === -1 || first + target.length > until) {
     const loose = looseLineMatch(text.slice(from, until), target);
     if (loose) {

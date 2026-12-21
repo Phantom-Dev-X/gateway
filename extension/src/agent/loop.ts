@@ -2101,6 +2101,16 @@ export class AgentLoop {
         if (!approved) return { ok: false, rejected: true, output: "The user did not allow this Supabase change. Nothing was changed. Ask what they would like instead, or continue without it." };
       }
     }
+    if (plan.change) {
+      // The approval card can wait for minutes, and the file was read before it appeared. Never send
+      // bytes the user did not see: re-expand now and refuse if the content moved.
+      const again = expandSupabaseFiles(name, args, resolveWorkspacePath);
+      if (again.error) return { ok: false, output: `${name}: ${again.error} Nothing was sent.` };
+      const before = (expanded.args || {}) as any, now = (again.args || {}) as any;
+      if (before.content_base64 !== now.content_base64 || JSON.stringify(before.file_contents) !== JSON.stringify(now.file_contents)) {
+        return { ok: false, output: `${name}: the file changed while this change waited for approval, so nothing was sent. Read it again and propose the change with its current content.` };
+      }
+    }
     try {
       const r = await this.gateway.supabase<{ output: string; change?: SupabaseChange }>("POST", "/call", { connection: choice.connectionId, project: choice.project.ref, tool: name, args: expanded.args }, { signal, timeoutMs: 200000 });
       let output = String(r.output ?? "") || "Done.";

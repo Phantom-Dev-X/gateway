@@ -209,6 +209,9 @@ test('callTool runs SQL read-only for reads, migrations for schema, storage with
   assert.match(await run('supabase_activity', { action: 'terminate', pid: 42 }), /Done/);
 
   await assert.rejects(run('supabase_api', { method: 'GET', path: '/v1/projects/otherproject123/secrets' }), /Only this project/);
+  // A longer ref that merely starts with this one is a different project: `/v1/projects/abcdefghijklmnop` + "x".
+  await assert.rejects(run('supabase_api', { method: 'GET', path: `/v1/projects/${ref}x/secrets` }), /Only this project/);
+  await assert.rejects(run('supabase_api', { method: 'GET', path: `/v1/projects/${ref}-other/keys` }), /Only this project/);
   await assert.rejects(run('supabase_api', { method: 'GET', path: '/v1/organizations' }), /Only this project/);
   await assert.rejects(callTool({ connection: conn.id, project: 'Bad Ref!', tool: 'supabase_overview', args: {}, fetchImpl: sb.fetchImpl }), /No Supabase project chosen/);
   await assert.rejects(callTool({ connection: 'sb_gone', project: ref, tool: 'supabase_overview', args: {}, fetchImpl: sb.fetchImpl }), /no longer exists/);

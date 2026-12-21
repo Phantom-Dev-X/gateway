@@ -112,7 +112,10 @@ export function expandSupabaseFiles(name: string, args: any, resolve: (p: string
   try {
     if (name === "supabase_storage" && out.action === "upload" && typeof out.file === "string" && out.file.trim()) {
       const abs = resolve(out.file);
-      const st = fs.statSync(abs);
+      // lstat, never stat: a symlink inside the workspace can point at anything on the machine, and
+      // these bytes leave for a third-party service. A cloned repo can plant such a link.
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink()) return { error: `${out.file} is a symbolic link; Kairo uploads only real workspace files (a link can point outside the workspace).` };
       if (!st.isFile()) return { error: `${out.file} is not a file.` };
       if (st.size > MAX_UPLOAD) return { error: `${out.file} is ${(st.size / 1048576).toFixed(1)} MB; uploads through Kairo are limited to 35 MB (upload bigger files in the Supabase dashboard).` };
       out.content_base64 = fs.readFileSync(abs).toString("base64");
@@ -127,7 +130,10 @@ export function expandSupabaseFiles(name: string, args: any, resolve: (p: string
       out.file_contents = files.map((f) => {
         const rel = String(f).replace(/\\/g, "/").replace(/^\.\//, "");
         const abs = resolve(rel);
-        if (fs.statSync(abs).size > MAX_FUNCTION_FILE) throw new Error(`${rel} is larger than 2 MB.`);
+        const st = fs.lstatSync(abs);
+        if (st.isSymbolicLink()) throw new Error(`${rel} is a symbolic link; deploy real files from the workspace.`);
+        if (!st.isFile()) throw new Error(`${rel} is not a file.`);
+        if (st.size > MAX_FUNCTION_FILE) throw new Error(`${rel} is larger than 2 MB.`);
         return { name: rel.startsWith(folder) ? rel.slice(folder.length) : path.basename(rel), content: fs.readFileSync(abs, "utf8") };
       });
       delete out.files;

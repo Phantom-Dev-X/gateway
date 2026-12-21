@@ -2,7 +2,7 @@ import * as fs from "fs/promises";
 import * as crypto from "crypto";
 import * as vscode from "vscode";
 import { resolveWorkspacePath } from "../host/paths";
-import { parseEditParts, ToolResult } from "../tools";
+import { adaptEditToFile, parseEditParts, ToolResult } from "../tools";
 
 const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
 type Saved = { original: Buffer | null; expected: Buffer | null; name: string };
@@ -62,11 +62,14 @@ export class StageCheckpoint {
           if (!Number.isInteger(args.start_line) || !Number.isInteger(args.end_line) || args.start_line < 1 || args.end_line < args.start_line || args.end_line > starts.length || crypto.createHash("sha256").update(source).digest("hex") !== args.expected_sha256) throw new Error("stale or invalid edit range");
           start = starts[args.start_line - 1]; end = args.end_line < starts.length ? starts[args.end_line] : source.length;
         }
-        const first = source.indexOf(parts.target, start), next = first < 0 ? -1 : source.indexOf(parts.target, first + 1);
-        if (first < 0 || first + parts.target.length > end || (next !== -1 && next + parts.target.length <= end)) {
+        // The same normalisation edit_file applies (CRLF files, pasted line-number prefixes): without
+        // it every edit to a CRLF file was refused here even though the real edit would have worked.
+        const aimed = adaptEditToFile(source, parts.target, parts.replacement, start);
+        const first = source.indexOf(aimed.target, start), next = first < 0 ? -1 : source.indexOf(aimed.target, first + 1);
+        if (first < 0 || first + aimed.target.length > end || (next !== -1 && next + aimed.target.length <= end)) {
           return { ok: false, output: "target is not unique or not found; use find_edit_match to inspect one candidate at a time." };
         }
-        predicted = Buffer.from(source.slice(0, first) + parts.replacement + source.slice(first + parts.target.length), "utf8");
+        predicted = Buffer.from(source.slice(0, first) + aimed.replacement + source.slice(first + aimed.target.length), "utf8");
       }
       if (predicted.length > MAX_BACKUP_BYTES) throw new Error("result exceeds 2MB checkpoint limit");
       text(predicted);

@@ -464,7 +464,10 @@ export const TOOLS = [
     preview: (a) => ({ title: `Management API: ${String(a.method).toUpperCase()} ${a.path}`, detail: a.body !== undefined ? json(maskSecrets(a.body)) : '' }),
     run: async (ctx, a) => {
       const path = String(a.path).replace(/\{ref\}/g, ctx.ref).replace(/^(?!\/)/, '/');
-      if (!path.startsWith(`/v1/projects/${ctx.ref}`) || path.includes('..')) throw new SupabaseError(`Only this project's API is allowed: the path must start with /v1/projects/${ctx.ref}.`, 400);
+      // The ref must be the whole path segment: `/v1/projects/abcdef` also starts with the ref of a
+      // project called `abc`, so a prefix test alone would reach a DIFFERENT project's API.
+      const ownPath = new RegExp(`^/v1/projects/${ctx.ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(/|$)`);
+      if (!ownPath.test(path) || path.includes('..')) throw new SupabaseError(`Only this project's API is allowed: the path must start with /v1/projects/${ctx.ref}.`, 400);
       return cap(json(maskSecrets(await mgmt(ctx.connection, String(a.method).toUpperCase(), path, a.body, ctx))));
     }
   },

@@ -682,3 +682,31 @@ test('manual draft review carries actual function signatures without private res
   const result = events.find(e=>e.type==='reviewResult' && e.status==='done');
   assert.equal(result.issues[0].evidence,'Signature metadata only');
 });
+
+test('a symlink inside the workspace is never uploaded or deployed', () => {
+  // A cloned repo can hold assets/logo.png -> ~/.ssh/id_rsa. These bytes would leave the machine.
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-link-'));
+  const secret = path.join(root, 'outside.txt');
+  fs.writeFileSync(secret, 'PRIVATE');
+  fs.writeFileSync(path.join(root, 'real.png'), 'png');
+  try { fs.symlinkSync(secret, path.join(root, 'link.png')); } catch { return; } // Windows without privilege
+  const up = sbTools.expandSupabaseFiles('supabase_storage', { action: 'upload', file: 'link.png', bucket: 'b' }, (p) => path.join(root, p));
+  assert.match(up.error, /symbolic link/);
+  assert.equal(up.args, undefined, 'nothing was expanded for sending');
+  const ok = sbTools.expandSupabaseFiles('supabase_storage', { action: 'upload', file: 'real.png', bucket: 'b' }, (p) => path.join(root, p));
+  assert.equal(ok.error, undefined);
+  assert.equal(Buffer.from(ok.args.content_base64, 'base64').toString(), 'png');
+  const dep = sbTools.expandSupabaseFiles('supabase_edge_function', { action: 'deploy', slug: 'f', files: ['link.png'] }, (p) => path.join(root, p));
+  assert.match(dep.error, /symbolic link/);
+});
+
+test('a file that changes while the change waits for approval is not sent', async () => {
+  // The card describes the file as it was read; the user then approves minutes later. Uploading
+  // whatever is on disk by then would send bytes nobody looked at.
+  const { agent, sbCalls } = makeLoop([[['supabase_storage', { action: 'upload', file: 'logo.png', bucket: 'b' }]]], {
+    decide: () => { fs.writeFileSync(path.join(root, 'logo.png'), 'NEW BYTES'); return { approved: true }; },
+  });
+  fs.writeFileSync(path.join(root, 'logo.png'), 'OLD BYTES');
+  await agent.send('upload it', [], 'SONNET', { turnId: 'T1' });
+  assert.equal(sbCalls.filter((c) => c.path === '/call').length, 0, 'the call was not sent');
+});
