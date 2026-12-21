@@ -6,6 +6,12 @@ import { getWorkspaceRoot, toWorkspaceRelative } from "../host/paths";
 import { execFile } from "child_process";
 import { shellDescription } from "../tools/shell";
 
+/** Today's date as YYYY-MM-DD in the user's own timezone. */
+export function localDate(now = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
 /**
  * System prompt for Kairo.
  *
@@ -422,7 +428,9 @@ export async function collectEnvironment(rootName: string): Promise<string> {
   const shell = runShellName();
   lines.push(`OS: ${os.type()} ${os.release()} (${process.platform}); shell for run_command: ${shell}`);
   lines.push(`Workspace root: ${rootName} (all paths are relative to it)`);
-  lines.push(`Date: ${new Date().toISOString().slice(0, 10)}`);
+  // The LOCAL date, not the UTC one: `toISOString()` is UTC, so a user in UTC+8 was told the wrong
+  // day for the first eight hours of every day (and UTC+1 for the first hour).
+  lines.push(`Date: ${localDate()}`);
   try {
     const win: any = (vscode as any).window;
     const active = win?.activeTextEditor;

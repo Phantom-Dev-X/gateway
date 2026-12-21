@@ -131,6 +131,14 @@ test('describeCall: reads need no approval, changes show SQL and risks', () => {
   assert.throws(() => describeCall('supabase_nope', {}), /Unknown/);
   const s = describeCall('supabase_secrets', { action: 'set', secrets: [{ name: 'STRIPE_KEY', value: 'sk_live_123' }] });
   assert.ok(!s.detail.includes('sk_live_123'), 'secret value must not appear on the card');
+  // camelCase key names hid secrets in plain text on the card (and so in the saved transcript).
+  const api = describeCall('supabase_api', { method: 'POST', path: '/v1/projects/{ref}/config', body: {
+    apiKey: 'sk_live_AAA', authToken: 'bbb', serviceRoleKey: 'ccc', connectionString: 'ddd',
+    jwtSecret: 'eee', region: 'eu-west-1', tables: 3, note: 'eyJhbGciOiJIUzI1NiJ9.payload.sig',
+  } });
+  for (const leaked of ['sk_live_AAA', 'bbb', 'ccc', 'ddd', 'eee', 'payload.sig']) assert.ok(!api.detail.includes(leaked), `leaked ${leaked}`);
+  assert.match(api.detail, /eu-west-1/, 'ordinary values are still shown');
+  assert.match(api.detail, /"tables": 3/, 'numbers are unchanged');
 });
 
 test('policy SQL', () => {

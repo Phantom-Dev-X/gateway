@@ -28,11 +28,18 @@ const json = (v) => JSON.stringify(v, null, 1);
 /** First value of the first row of a catalog query. */
 const scalar = (rows) => (Array.isArray(rows) && rows[0] ? Object.values(rows[0])[0] : null);
 
-const SECRET_KEY = /(secret|password|passwd|pass|_key|token|private)$/i;
+// The NAME decides, with everything that is not a letter or digit removed: `apiKey`, `serviceRoleKey`
+// and `apikey` all end in "key" and used to be printed in full on the approval card (it required a
+// literal "_key"). A credential-shaped VALUE is masked whatever it is called.
+const SECRET_KEY = /(?:secret|password|passwd|passphrase|pass|key|token|private|credential|dsn|connectionstring|connstr)s?$/i;
+const SECRET_VALUE = /^(?:eyJ[\w-]{8,}\.|sk_(?:live|test)_|pk_(?:live|test)_|ghp_|gho_|ghs_|xox[baprs]-|sbp_)/;
 function maskSecrets(value) {
   if (Array.isArray(value)) return value.map(maskSecrets);
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, SECRET_KEY.test(k) && typeof v === 'string' && v ? '••••(set)' : maskSecrets(v)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [
+      k,
+      typeof v === 'string' && v && (SECRET_KEY.test(String(k).replace(/[^A-Za-z0-9]/g, '')) || SECRET_VALUE.test(v)) ? '••••(set)' : maskSecrets(v),
+    ]));
   }
   return value;
 }

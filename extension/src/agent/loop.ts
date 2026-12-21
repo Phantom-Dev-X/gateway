@@ -85,7 +85,7 @@ import { StageCheckpoint } from "./stageCheckpoint";
 import { compareWithPlan, selfCheckPrompt, selfCheckSummary, RecordedChange } from "./selfCheck";
 import { clearFileDrafts, executeTool, fileDraftApprovalArgs, isMutating, prepareToolCall, TOOLS } from "../tools";
 import { dropSeenScope, newSeenScope, runWithContext, type RunContext } from "../tools/runContext";
-import { buildSystemPrompt, collectEnvironment } from "./prompts";
+import { buildSystemPrompt, collectEnvironment, localDate } from "./prompts";
 import { loadProjectRules } from "./projectRules";
 import { autoContinueNote, looksLikeAnnouncement } from "./announce";
 import { stripGatewayTag } from "../gateway/reasoning";
@@ -1849,7 +1849,7 @@ export class AgentLoop {
           if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code", "get_problems", "find_references", "symbol_info", "package_exports"].includes(tc.name)) reads++;
           if (toolOk && ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image", "generate_image", "undo_changes"].includes(tc.name)) fileChanges++;
           if (toolOk && ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image", "generate_image"].includes(tc.name)) {
-            try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && tc.name !== "generate_image" && !NOT_CODE.test(args.path)) { checkState = "needed"; verifyPassed.clear(); if (verify.source === "detected" && verifyRoot && saveVerify(verifyRoot, verify.commands, `Found by Kairo from this project's files on ${new Date().toISOString().slice(0, 10)}.`)) verify = { ...verify, source: "file" }; } } }
+            try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && tc.name !== "generate_image" && !NOT_CODE.test(args.path)) { checkState = "needed"; verifyPassed.clear(); if (verify.source === "detected" && verifyRoot && saveVerify(verifyRoot, verify.commands, `Found by Kairo from this project's files on ${localDate()}.`)) verify = { ...verify, source: "file" }; } } }
             catch { failed = true; }
           }
           if (tc.name === "run_command" && checkState !== "none") {
@@ -1865,7 +1865,7 @@ export class AgentLoop {
                 // No saved way to verify this project: any passing check counts, and the one Kairo
                 // marked with "verify" is saved for next time (never one that proves nothing).
                 checkState = "passed"; lastCheck = cmd.trim();
-                if (askedVerify && verifyRoot && saveVerify(verifyRoot, [cmd.trim()], `Chosen by Kairo on ${new Date().toISOString().slice(0, 10)} (no build script found). Replace it if there is a better check.`)) {
+                if (askedVerify && verifyRoot && saveVerify(verifyRoot, [cmd.trim()], `Chosen by Kairo on ${localDate()} (no build script found). Replace it if there is a better check.`)) {
                   verify = { commands: [cmd.trim()], source: "file" };
                   verifyPassed.add(cmd.trim());
                   if (!opts?.quiet) this.post({ type: "notice", text: `Saved how to check this project: ${cmd.trim()} (in ${VERIFY_FILE}). Kairo runs it after changing code from now on; edit that file to change it.`, caption: "Verify" });

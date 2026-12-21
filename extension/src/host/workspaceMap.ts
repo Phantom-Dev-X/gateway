@@ -8,6 +8,7 @@ import { SKIP_DIRS, isCode } from "../workspace/files";
 import { SCAN_PHASES, WorkspaceFacts, scanWorkspace } from "../workspace/scanner";
 import { detectVerify, readVerifyFile, saveVerify } from "../agent/verify";
 import { MapNarrative, compactMap, mapSection, narrativeMessages, parseNarrative, renderMap, summarize } from "../workspace/mapWriter";
+import { localDate } from "../agent/prompts";
 
 interface SavedMap { version: 1; createdAt: number; updatedAt: number; facts: WorkspaceFacts; narrative: MapNarrative | null }
 
@@ -82,7 +83,7 @@ export class WorkspaceMapService implements vscode.Disposable {
   /** Compact map for the system prompt (empty without a map). */
   promptSection(): string {
     if (!this.saved) return "";
-    const when = new Date(this.saved.updatedAt).toISOString().slice(0, 10);
+    const when = localDate(new Date(this.saved.updatedAt));
     return `# Workspace map (saved ${when}; call workspace_map for the full map or one section)\n${compactMap(this.saved.facts, this.saved.narrative)}`;
   }
 
@@ -125,7 +126,7 @@ export class WorkspaceMapService implements vscode.Disposable {
       // time the map is made. The user can edit it; Kairo must see it pass after code changes.
       if (readVerifyFile(this.root) === null) {
         const found = detectVerify(this.root);
-        if (found.length) saveVerify(this.root, found, `Found by the workspace map on ${new Date(now).toISOString().slice(0, 10)}. Edit it if your project checks changes another way.`);
+        if (found.length) saveVerify(this.root, found, `Found by the workspace map on ${localDate(new Date(now))}. Edit it if your project checks changes another way.`);
       }
       this.startWatching();
       this.post({ type: "mapState", ...this.savedView(), background });
