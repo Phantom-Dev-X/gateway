@@ -2,9 +2,14 @@
  * Meta AI (anonymous) transport — no Chrome, no account, no cookie.
  *
  * Talks meta.ai's private DGW WebSocket through the vendored `metaai-reversed` client.
- * Kairo's own conversation is the memory: every turn is sent as a full prompt, exactly like
- * the DeepSeek path did before chats were reused, so no server-side session is required and
- * nothing is lost when the socket drops.
+ *
+ * A meta.ai tab keeps its conversation for as long as the tab lives, and so does this: the
+ * socket's conversation id is remembered per Kairo chat and passed back, so Meta's server
+ * remembers every earlier turn (measured: a code planted in turn 1 was recalled by a turn 2
+ * that carried only the question, while a fresh conversation had no idea). That means the
+ * DeepSeek rule applies here too — send only what is new — and Kairo's messages stay the
+ * durable memory because the server-side conversation dies with the process, exactly like a
+ * tab refresh.
  *
  * Two things this module owns that no other provider needs:
  *
@@ -85,10 +90,12 @@ export interface MetaAnonReply {
   text: string;
   /** How many invalid escapes had to be repaired (0 = the reply was already legal JSON). */
   repaired: number;
+  /** The server-side conversation this turn belongs to; pass it back to continue that chat. */
+  conversationId: string | null;
 }
 
 export interface MetaAnonClient {
-  ask(prompt: string, opts?: { signal?: AbortSignal }): Promise<MetaAnonReply>;
+  ask(prompt: string, opts?: { signal?: AbortSignal; conversationId?: string | null }): Promise<MetaAnonReply>;
   reset(): void;
   close(): void;
 }
@@ -131,17 +138,19 @@ export class AnonMetaChat implements MetaAnonClient {
     return this.chat;
   }
 
-  async ask(prompt: string, opts: { signal?: AbortSignal } = {}): Promise<MetaAnonReply> {
+  async ask(prompt: string, opts: { signal?: AbortSignal; conversationId?: string | null } = {}): Promise<MetaAnonReply> {
     if (opts.signal?.aborted) {
       const e: any = new Error("The request was stopped.");
       e.name = "AbortError";
       throw e;
     }
-    const raw = await this.instance().complete(prompt);
+    const chat = this.instance();
+    const options = opts.conversationId ? { conversationId: opts.conversationId } : undefined;
+    const raw = await chat.complete(prompt, options);
     const text = typeof raw === "string" ? raw : JSON.stringify(raw);
     this.lastRaw = text;
     const fixed = repairJsonText(text);
-    return { text: fixed.text, repaired: fixed.repaired };
+    return { text: fixed.text, repaired: fixed.repaired, conversationId: chat._lastResponse?.conversationId || null };
   }
 
   /** Start a brand-new conversation with Meta (drops its socket-side context). */
@@ -156,6 +165,47 @@ export class AnonMetaChat implements MetaAnonClient {
 }
 
 /** Convenience for callers that just want one parsed object out of a raw reply. */
+/** Where a JSON string's frame stands at the end of the text — the only honest cut detector. */
+export interface JsonEndState {
+  /** The text stops inside a string literal: the file body itself is incomplete. */
+  inString: boolean;
+  /** Brackets/braces still open at the end. */
+  open: string[];
+  /** A closer arrived that does not match the opener: corruption, not truncation. */
+  broken: boolean;
+}
+
+function scanJson(text: string): JsonEndState {
+  const open: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let broken = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === "{" || ch === "[") { open.push(ch); continue; }
+    if (ch === "}" || ch === "]") {
+      logged: {
+        if (open[open.length - 1] !== (ch === "}" ? "{" : "[")) { broken = true; break logged; }
+        open.pop();
+      }
+    }
+  }
+  return { inString, open, broken };
+}
+
+/** True when the reply simply stopped early (as opposed to being malformed). */
+export function isCutOffJson(text: string): boolean {
+  const st = scanJson(text.replace(/\s+$/, ""));
+  return !st.broken && (st.inString || st.open.length > 0);
+}
+
 /**
  * Meta sometimes ends a turn one framing step early: the text of the file is complete, but the
  * closing `]}` of the envelope never arrives (measured on a 6,658-char reply that stopped at
@@ -166,29 +216,9 @@ export class AnonMetaChat implements MetaAnonClient {
 export function closeTruncatedJson(text: string): { text: string; added: string } | null {
   const body = text.replace(/\s+$/, "");
   if (!body) return null;
-  const stack: string[] = [];
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') { inString = true; continue; }
-    if (ch === "{" || ch === "[") { stack.push(ch); continue; }
-    if (ch === "}" || ch === "]") {
-      const want = ch === "}" ? "{" : "[";
-      // A mismatch means the envelope is malformed, not merely cut short: do not guess.
-      if (stack[stack.length - 1] !== want) return null;
-      stack.pop();
-    }
-  }
-  // Cut off mid-string (would be a half-written file) or already balanced (nothing to restore).
-  if (inString || !stack.length) return null;
-  const added = stack.reverse().map(o => (o === "{" ? "}" : "]")).join("");
+  const st = scanJson(body);
+  if (st.inString || st.broken || !st.open.length) return null;
+  const added = st.open.reverse().map(o => (o === "{" ? "}" : "]")).join("");
   return { text: body + added, added };
 }
 

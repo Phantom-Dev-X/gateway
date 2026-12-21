@@ -365,7 +365,7 @@ function textOf(content: unknown): string {
   return String(content ?? "");
 }
 
-function toolNameMap(messages: any[]): Map<string, string> {
+export function toolNameMap(messages: any[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const m of messages) {
     if (m?.role === "assistant" && Array.isArray(m.tool_calls)) {
@@ -391,7 +391,7 @@ const DELTA_ASSISTANT_CHARS = 700;
  * carried. Dropping them left each profile staring at tool results with no record of what
  * was asked or concluded.
  */
-function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, string>): string {
+export function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, string>): string {
   type Entry = { text: string; resultId?: string };
   const entries: Entry[] = [];
 

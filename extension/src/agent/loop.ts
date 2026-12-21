@@ -1195,7 +1195,7 @@ export class AgentLoop {
             gateway_min_output_tokens: MIN_REPLY_ROOM,
             ...(avoidModel ? { gateway_retry_cut_off: true } : {}),
             gateway_mode: mode,
-            ...((model === "META" || model === "CHATGPT" || model === "DEEPSEEK") && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
+            ...((model === "META" || model === "CHATGPT" || model === "DEEPSEEK" || model === "META_ANON") && this.runCtx.chatId ? { gateway_meta_chat_id: this.runCtx.chatId } : {}),
             ...(model === "META" && metaFormatRetries > 0 && retryHint.startsWith("[Kairo: your previous response was rejected;") ? { gateway_meta_correction: true } : {}),
           },
           onDelta,
