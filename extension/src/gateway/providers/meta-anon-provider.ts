@@ -28,8 +28,20 @@ const FILE_NOTE = [
   "When the last chunk is in, call apply_file_draft.",
   "Never pad a file with filler lines or empty comments to reach a line count; write real content, and if a size is",
   "asked for, reach it with real markup and real code.",
+  "Chunks must agree with each other: define shared classes and variables in chunk 1 and reuse them exactly.",
+  "If you are unsure what you already wrote, call draft_file_chunk with inspect:true to read the draft back",
+  "(up to 12,000 characters per call) instead of guessing or starting over.",
   "",
 ].join("\n");
+
+/**
+ * Deltas carry only the turns that are new, so the long note above is sent once per conversation.
+ * Long-file work still needs the rule present on the turn that starts a file, so a one-line
+ * reminder rides along — small enough that it never dominates a delta.
+ */
+const DELTA_NOTE =
+  "\n## Reminder\nFor a file over ~150 lines: draft_file_chunk in order (chunk_index 1..total, ≤120 lines each), " +
+  "then apply_file_draft. inspect:true reads the draft back if you are unsure what you already wrote.\n";
 
 /** How many times one reply may be completed before the turn is declared broken. */
 const MAX_CONTINUATIONS = 3;
@@ -233,9 +245,9 @@ class Unusable extends Error {
   constructor(readonly reply: string, message: string) { super(message); }
 }
 
-/** The delta prompt, plus the one instruction that keeps chunky replies chunky. */
+/** The delta prompt, plus the one-line reminder that keeps chunky replies chunky. */
 function withDeltaNote(delta: unknown[], tools: unknown[]): string {
-  return buildDeltaPrompt(delta as any[], tools as any[], toolNameMap(delta as any[])) + FILE_NOTE;
+  return buildDeltaPrompt(delta as any[], tools as any[], toolNameMap(delta as any[])) + DELTA_NOTE;
 }
 
 /**
