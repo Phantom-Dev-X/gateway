@@ -32,7 +32,10 @@ function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts
   const yes = el("button", "btn primary small", esc(allowLabel));
   const no = el("button", "btn danger small", "Deny");
   const finish = (approved: boolean, scope?: "project", feedback?: string, silent = false) => {
-    if (!open.has(callId)) return;
+    // Only the card that is currently live for this call may answer: if the same call was delivered
+    // twice (a live event and its playback), a click on the replaced card used to delete the entry
+    // and leave the visible card's buttons dead.
+    if (open.get(callId) !== c) return;
     open.delete(callId);
     appliers.delete(callId);
     closeReview(callId);

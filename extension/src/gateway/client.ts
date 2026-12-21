@@ -164,20 +164,30 @@ export class GatewayClient {
     if (opts.signal?.aborted) ctrl.abort(); else opts.signal?.addEventListener("abort", onAbort, { once: true });
     const signal = ctrl.signal;
     let res: Response;
+    let data: any = null;
     try {
-      res = await fetch(`${this.baseUrl}/api/supabase${path}`, {
-        method, signal, headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-        body: body === undefined ? undefined : JSON.stringify(body),
+      try {
+        res = await fetch(`${this.baseUrl}/api/supabase${path}`, {
+          method, signal, headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      } catch {
+        if (opts.signal?.aborted) throw new Error("Stopped.");
+        if (timedOut) throw new Error("Supabase did not answer in time (the gateway waited too long).");
+        throw new Error(`Could not reach the gateway at ${this.baseUrl}. Is it running (npm start)?`);
+      }
+      // The timer covers the BODY as well: it used to be cleared as soon as the headers arrived, so a
+      // response that stalled half way (a big result, a gateway killed mid-write) hung the turn with
+      // no message at all.
+      data = await res.json().catch(() => {
+        if (timedOut) throw new Error("Supabase did not finish answering in time (the gateway waited too long).");
+        if (opts.signal?.aborted) throw new Error("Stopped.");
+        return null; // not JSON: the status checks below decide what to report
       });
-    } catch {
-      if (opts.signal?.aborted) throw new Error("Stopped.");
-      if (timedOut) throw new Error("Supabase did not answer in time (the gateway waited too long).");
-      throw new Error(`Could not reach the gateway at ${this.baseUrl}. Is it running (npm start)?`);
     } finally {
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
     }
-    const data: any = await res.json().catch(() => null);
     if (res.status === 404 && !data?.error) throw new Error("This gateway has no Supabase support yet: update it (npm run git) and restart it (npm start).");
     if (!res.ok || data?.ok === false) throw new Error(String(data?.error || `Gateway error ${res.status}`));
     return data as T;
