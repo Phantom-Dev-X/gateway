@@ -17,11 +17,14 @@ export function initToolbar() {
   $("#modelOptions").innerHTML = MODELS.map((m) => `<button class="modelopt" data-model="${m.id}"><span class="modelsigil">${esc(m.sigil)}</span><span><strong>${esc(m.label)}</strong><small>${esc(m.blurb)}</small></span><span class="tick"></span></button>`).join("")
     + `<label id="deepthinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="deepthinkToggle" checked style="margin-right:8px"><span><strong>DeepThink</strong><small>DeepSeek reasoning · on/off per request</small></span><span class="tick"></span></label>`
     + `<label id="metaThinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="metaThinkToggle" checked style="margin-right:8px"><span><strong>Thinking</strong><small>Meta AI · reasons before answering (+3-4s) · on/off per chat</small></span><span class="tick"></span></label>`
+    + `<div id="metaConnectRow" class="modelopt" style="display:none"><button id="metaConnectBtn" type="button" style="width:100%;padding:8px;border-radius:8px;border:1px solid #4f8cff;background:#4f8cff;color:#fff;font-weight:600;cursor:pointer">Open Chrome &amp; connect Meta AI</button><small style="display:block;margin-top:6px">One tap: your chosen profile hands its meta.ai login over. Needed for Thinking and for drawing pictures.</small></div>`
     + `<div id="deepseekConnectRow" class="modelopt" style="display:none"><button id="deepseekConnectBtn" type="button" style="width:100%;padding:8px;border-radius:8px;border:1px solid #4f8cff;background:#4f8cff;color:#fff;font-weight:600;cursor:pointer">Open Chrome & connect DeepSeek</button><small style="display:block;margin-top:6px">One-time login · then close Chrome and chat here</small><div id="deepseekAccountsSummary" style="margin-top:8px;font-size:11px;opacity:.85"></div><button id="deepseekAddAccountBtn" type="button" style="width:100%;margin-top:6px;padding:6px;border-radius:8px;border:1px solid #4f8cff;background:transparent;color:#4f8cff;cursor:pointer">+ Connect another account</button><button id="dsLinkBtn" type="button" style="width:100%;margin-top:6px;padding:6px;border-radius:8px;border:1px solid #7bdcb5;background:transparent;color:#7bdcb5;cursor:pointer">Link Chrome profiles</button><span class="tick"></span></div>`;
   const dtToggle = document.getElementById("deepthinkToggle") as HTMLInputElement | null;
   if (dtToggle) dtToggle.addEventListener("change", () => send({ type: "deepseekThink", enabled: !!dtToggle.checked }));
   const mtToggle = document.getElementById("metaThinkToggle") as HTMLInputElement | null;
   if (mtToggle) mtToggle.addEventListener("change", () => send({ type: "metaThink", enabled: !!mtToggle.checked }));
+  const metaConnectBtn = document.getElementById("metaConnectBtn") as HTMLButtonElement | null;
+  if (metaConnectBtn) metaConnectBtn.addEventListener("click", () => send({ type: "metaConnect" }));
   const dsConnect = document.getElementById("deepseekConnectBtn") as HTMLButtonElement | null;
   if (dsConnect) dsConnect.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -82,6 +85,8 @@ export function renderModel(model: GatewayModel) {
   if (dtRow) dtRow.style.display = model === "DEEPSEEK" ? "flex" : "none";
   const mtRow = document.getElementById("metaThinkRow");
   if (mtRow) mtRow.style.display = model === "META_ANON" || model === "META_THINK" ? "flex" : "none";
+  const mcRow = document.getElementById("metaConnectRow");
+  if (mcRow) mcRow.style.display = model === "META_ANON" || model === "META_THINK" ? "block" : "none";
   const dsRow = document.getElementById("deepseekConnectRow");
   if (dsRow) dsRow.style.display = model === "DEEPSEEK" ? "block" : "none";
   renderChatgpt();

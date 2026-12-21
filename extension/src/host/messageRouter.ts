@@ -106,6 +106,7 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
       break;
     }
     case "chatgptProfile": await vscode.commands.executeCommand("kairo.connectChatGPT"); break;
+    case "metaConnect": await vscode.commands.executeCommand("kairo.connectMetaLogin"); break;
     case "chatgptConnect":
     case "chatgptFresh": {
       const s=self.cur;if(self.running(s)||self.chatgptConnecting.has(s.chatId)){self.post({type:"toast",text:"Wait for this Kairo chat to finish first."});break;}

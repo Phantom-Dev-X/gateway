@@ -427,6 +427,8 @@ export type FromWebview =
   | { type: "deepseekThink"; enabled: boolean }
   | { type: "metaThink"; enabled: boolean }
   | { type: "deepseekConnect" }
+  /** Open the chosen Chrome profile and wait for the Meta AI bridge to hand its login over. */
+  | { type: "metaConnect" }
   /** The user solved the captcha in that Chrome profile. */
   | { type: "dsAccountSolved"; accountId: string }
   /** A fresh token pasted for a profile whose login was invalidated. */

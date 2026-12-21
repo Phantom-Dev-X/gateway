@@ -3,45 +3,25 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { margin:0; width:320px; font:13px/1.45 system-ui,-apple-system,sans-serif; background:#16181d; color:#e8eaed; }
-  header { padding:12px 14px 8px; border-bottom:1px solid #262a33; }
-  h1 { margin:0; font-size:13px; font-weight:600; }
-  .sub { color:#9aa4b2; font-size:11px; margin-top:2px; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:12px 14px; }
-  .cell { background:#1e2129; border:1px solid #2a2f3a; border-radius:8px; padding:8px 10px; }
-  .cell b { display:block; font-size:16px; }
-  .cell span { color:#9aa4b2; font-size:11px; }
-  .row { display:flex; gap:8px; padding:0 14px 12px; }
-  button { flex:1; background:#2b3240; color:#e8eaed; border:1px solid #39404f; border-radius:7px; padding:8px 0; font:inherit; cursor:pointer; }
-  button:hover { background:#39404f; }
-  #status { padding:0 14px 12px; color:#9aa4b2; font-size:11px; min-height:14px; }
-  .warn { padding:0 14px 12px; color:#f0b46b; font-size:11px; }
+  body { width: 330px; margin: 0; font: 12px/1.5 system-ui, sans-serif; background: #17181c; color: #e8e8ec; }
+  header { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #2c2d33; }
+  header b { font-size: 13px; }
+  section { padding: 12px; }
+  button { cursor: pointer; width: 100%; border: 1px solid #3b6fe0; background: #3b6fe0; color: #fff; border-radius: 8px; padding: 9px; font-size: 12.5px; font-weight: 600; }
+  button:disabled { opacity: .6; cursor: default; }
+  #status { margin-top: 10px; color: #9aa0ab; white-space: pre-wrap; word-break: break-word; }
+  .ok { color: #7ee787 !important; }
+  .bad { color: #ff9b9b !important; }
+  small { display: block; margin-top: 10px; color: #6b7078; }
 </style>
 </head>
 <body>
-  <header>
-    <h1>Kairo · Meta AI capture</h1>
-    <div class="sub">Requests + DOM → local log. Nothing leaves this machine.</div>
-  </header>
-  <div class="grid">
-    <div class="cell"><b id="http">0</b><span>requests seen</span></div>
-    <div class="cell"><b id="dom">0</b><span>DOM snapshots</span></div>
-    <div class="cell"><b id="sent">0</b><span>written to log</span></div>
-    <div class="cell"><b id="buffered">0</b><span>buffered here</span></div>
-  </div>
-  <div class="row">
-    <button id="snap">Snapshot now</button>
-    <button id="flush">Flush</button>
-  </div>
-  <div class="row">
-    <button id="copy" style="flex:2;background:#2563eb;border-color:#2563eb;font-weight:600">Copy all (paste to Kairo)</button>
-    <button id="export">Download</button>
-  </div>
-  <div class="row">
-    <button id="clear">Clear</button>
-  </div>
-  <div class="warn">Open a meta.ai tab and send one message. Request bodies are captured — they contain your prompt.</div>
-  <div id="status"></div>
-  <script src="popup.js"></script>
+<header><b>Kairo · Meta AI Login</b></header>
+<section>
+  <button id="go">Send this profile's login to Kairo</button>
+  <div id="status">Reading meta.ai cookies…</div>
+  <small>Only this profile's meta.ai cookies are sent, and only to Kairo on your own machine (127.0.0.1).</small>
+</section>
+<script src="popup.js"></script>
 </body>
 </html>

@@ -1,58 +1,39 @@
-"use strict";
-const $ = (id) => document.getElementById(id);
-const set = (id, v) => { $(id).textContent = String(v); };
+const statusEl = document.getElementById("status");
+const goBtn = document.getElementById("go");
 
-async function refresh() {
+function show(text, kind) {
+  statusEl.textContent = text;
+  statusEl.className = kind === "ok" ? "ok" : kind === "bad" ? "bad" : "";
+}
+
+async function send() {
+  goBtn.disabled = true;
+  show("Sending this profile's meta.ai login to Kairo…");
+  let r;
   try {
-    const s = await chrome.runtime.sendMessage({ type: "meta-status" });
-    if (!s || !s.ok) return;
-    set("http", s.counters.http || 0);
-    set("dom", s.counters.dom || 0);
-    set("sent", s.counters.sent || 0);
-    set("buffered", s.buffered || 0);
-    $("status").textContent = s.counters.failed
-      ? `${s.counters.failed} flush attempt(s) found no collector — is Kairo running? Records are buffered.`
-      : "Collector reachable. Log: command palette → “Kairo: Open Meta AI capture log”.";
-  } catch {
-    $("status").textContent = "Could not reach the extension worker.";
+    r = await chrome.runtime.sendMessage({ type: "meta-connect" });
+  } catch (e) {
+    r = { ok: false, error: String((e && e.message) || e) };
+  }
+  goBtn.disabled = false;
+  if (r && r.ok) {
+    show(`Sent ✓ — Kairo is checking it with meta.ai now.\nPort ${r.port}. You can close this and see the result in Kairo.`, "ok");
+  } else {
+    show((r && r.error) || "Could not send the login.", "bad");
   }
 }
 
-$("snap").onclick = async () => { await chrome.runtime.sendMessage({ type: "meta-snapshot" }); setTimeout(refresh, 700); };
-$("flush").onclick = async () => { await chrome.runtime.sendMessage({ type: "meta-flush" }); setTimeout(refresh, 400); };
-$("clear").onclick = async () => { await chrome.runtime.sendMessage({ type: "meta-clear" }); refresh(); };
+goBtn.addEventListener("click", send);
 
-$("copy").onclick = async () => {
-  const r = await chrome.runtime.sendMessage({ type: "meta-export" });
-  const recs = (r && r.records) ? r.records : [];
-  if (!recs.length) { $("status").textContent = "Nothing captured yet — open meta.ai and send a message first."; return; }
-  const text = recs.map((x) => JSON.stringify(x)).join("\n") + "\n";
-  let copied = false;
-  try { await navigator.clipboard.writeText(text); copied = true; } catch { /* fall through */ }
-  if (!copied) {
-    // Clipboard API can be denied in a popup; this always works.
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    try { copied = document.execCommand("copy"); } catch { copied = false; }
-    ta.remove();
+// A paired profile does not need a tap: opening the popup tries once on its own.
+chrome.runtime.sendMessage({ type: "meta-status" }).then((r) => {
+  const pairedAt = r && r.state && r.state.kairoMetaPairedAt;
+  if (pairedAt && Date.now() - pairedAt < 24 * 3600e3) {
+    show("Paired with Kairo ✓ (login already sent). Press the button if you signed in again since.", "ok");
+  } else {
+    show("Press the button — Kairo must be waiting (Open Chrome & connect Meta AI in Kairo).");
   }
-  $("status").textContent = copied
-    ? `Copied ${recs.length} record(s) — paste them straight into chat.`
-    : "Could not copy automatically — use Download instead.";
-};
+}).catch(() => show("Press the button to send this profile's meta.ai login."));
 
-$("export").onclick = async () => {
-  const r = await chrome.runtime.sendMessage({ type: "meta-export" });
-  const lines = (r && r.records ? r.records : []).map((x) => JSON.stringify(x)).join("\n") + "\n";
-  const blob = new Blob([lines], { type: "application/x-ndjson" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `meta-capture-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-};
-
-refresh();
-setInterval(refresh, 1500);
+// When Kairo opens this profile at meta.ai, the popup is often opened straight after login.
+// Nothing auto-posts: cookies are credentials, so a human presses the button.
