@@ -160,14 +160,19 @@ export class MetaChatProvider implements ModelProvider {
     const onReasoning = callbacks.onReasoning
       ? (text: string) => { if (text) { sawReasoning = true; try { callbacks.onReasoning!(text); } catch { /* UI */ } } }
       : undefined;
-    // Images attached to this request: uploaded with the turn they belong to. Only ones this
-    // conversation has not already received, so a retry cannot post the same picture twice.
-    const filesForTurn: MetaFileInput[] = [];
+    // Images attached to this request. `pending` is what the request carries; `unsent()` is what
+    // THIS conversation still needs — so a retry never posts the same picture twice, while a
+    // rebuilt (or brand-new) conversation gets the picture again instead of answering blind.
+    const pending: MetaFileInput[] = [];
     for (const img of Array.isArray(body.gateway_images) ? body.gateway_images : []) {
-      if (!img?.bytes?.length || !img.mime || st.sentImages.has(imageHash(img.bytes, img.mime))) continue;
-      if (filesForTurn.length >= 4) break;
-      filesForTurn.push({ bytes: Buffer.from(img.bytes), name: String(img.name || "image"), mime: img.mime });
+      if (!img?.bytes?.length || !img.mime) continue;
+      if (pending.length >= 4) break;
+      pending.push({ bytes: Buffer.from(img.bytes), name: String(img.name || "image"), mime: img.mime });
     }
+    // A conversation that does not exist yet has seen nothing, whatever the old one knew.
+    if (fresh) st.sentImages.clear();
+    const unsent = () => pending.filter((f) => !st.sentImages.has(imageHash(f.bytes, f.mime)));
+    const markSent = (files: MetaFileInput[]) => { for (const f of files) st.sentImages.add(imageHash(f.bytes, f.mime)); };
     // Instant or Thinking for this chat, read every turn so the toggle takes effect immediately.
     const mode = metaModeFor(chatId);
     const ask = async (prompt: string, conversationId: string | null, files?: MetaFileInput[]): Promise<string> => {
@@ -191,9 +196,10 @@ export class MetaChatProvider implements ModelProvider {
         nextSentUpTo = messages.length;
       }
 
-      let reply = await ask(prompt, fresh ? null : st.conversationId, filesForTurn);
+      const sending = unsent();
+      let reply = await ask(prompt, fresh ? null : st.conversationId, sending);
       // Meta accepted the turn, so these images are now in the conversation: never send them again.
-      for (const file of filesForTurn) st.sentImages.add(imageHash(file.bytes, file.mime));
+      markSent(sending);
       let parsed = attempt(reply);
 
       // ---- a reply that stopped mid-file: finish it in pieces rather than lose the turn ----
@@ -237,7 +243,12 @@ export class MetaChatProvider implements ModelProvider {
         callbacks.onChatGPTCorrection?.(reasonFor(parsed));
         st.conversationId = null;
         st.sentUpTo = 0;
-        reply = await ask(buildPrompt(messages, tools) + FILE_NOTE, null);
+        // The rebuilt conversation has seen nothing: the pictures go with it, or Meta would be
+        // asked about an image that is no longer in front of it.
+        st.sentImages.clear();
+        const rebuildImages = unsent();
+        reply = await ask(buildPrompt(messages, tools) + FILE_NOTE, null, rebuildImages);
+        markSent(rebuildImages);
         nextSentUpTo = messages.length;
         parsed = attempt(reply);
       }

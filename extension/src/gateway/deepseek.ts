@@ -1185,6 +1185,9 @@ export class DeepSeekConnection {
     st.parentMessageId = null;
     st.sentUpTo = 0;
     st.wrapPending = false;
+    // The chat that held the images is gone, so forget that they were delivered: the next turn
+    // that carries them must attach them again rather than assume they are still in context.
+    this.imagesSent.delete(chatId);
     this.persist();
   }
 

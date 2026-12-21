@@ -323,7 +323,7 @@ export const TOOL_DEFS: ToolDef[] = [
   ),
   fn(
     "generate_image",
-    "Create a NEW picture from a text description and save it as an image file in the workspace. The picture is drawn by Meta AI's image model, not by you: you write the description, Meta returns the image, and this tool writes it to disk. Needs a Meta AI login (command “Kairo: Set Meta AI cookies”); without one it fails and says so. Cannot overwrite an existing file. Aspect ratio is set in words inside the prompt (\"portrait, 9:16\", \"landscape, 16:9\", \"square, 1:1\") because there is no size parameter. The file's extension follows the format Meta returns, so a .png path may become .webp.",
+    "Create a NEW picture from a text description and save it as an image file in the workspace. The picture is drawn by Meta AI's image model, not by you: you write the description, Meta returns the image, and this tool writes it to disk. Needs a Meta AI login (Kairo: “Open Chrome & connect Meta AI”, or the command “Kairo: Set Meta AI cookies”); without one it fails and says so. Cannot overwrite an existing file. Aspect ratio is set in words inside the prompt (\"portrait, 9:16\", \"landscape, 16:9\", \"square, 1:1\") because there is no size parameter. The file's extension follows the format Meta returns, so a .png path may become .webp.",
     {
       prompt: { type: "string", description: "What the picture should show, in words. Include style and aspect ratio here." },
       path: { type: "string", description: "New workspace-relative image path, e.g. public/hero.png or assets/logo.webp." },

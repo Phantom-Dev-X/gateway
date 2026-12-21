@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Kairo Meta AI Login Bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Hands this Chrome profile's meta.ai login to Kairo automatically when Kairo is waiting, so Connect is one tap.",
   "permissions": [
     "cookies",
@@ -18,7 +18,10 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Kairo Meta AI Login Bridge"
+    "default_title": "Kairo Meta AI Login Bridge",
+    "default_icon": {
+      "128": "icon.png"
+    }
   },
   "content_scripts": [
     {
@@ -31,5 +34,8 @@
       ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "icons": {
+    "128": "icon.png"
+  }
 }

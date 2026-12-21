@@ -133,15 +133,18 @@ export function activate(context: vscode.ExtensionContext) {
   const META_PROFILE_KEY = "kairo.metaProfile.v1";
   const runMetaConnect = async (forcePick: boolean): Promise<void> => {
     const remembered = context.globalState.get<{ name: string; dir: string }>(META_PROFILE_KEY);
+    // A remembered profile can be deleted or renamed in Chrome; fall back to picking instead of
+    // opening a path that no longer exists and confusing the user with a blank window.
+    const rememberedUsable = !!remembered?.dir && fs.existsSync(remembered.dir);
     let chosen: { name: string; dir: string } | null = null;
-    if (remembered && remembered.dir && !forcePick) {
-      chosen = remembered;
+    if (rememberedUsable && !forcePick) {
+      chosen = remembered!;
     } else {
       const profiles = listChromeProfiles(chromeUserDataDir());
       if (profiles.length) {
         const items = profiles.map((pr) => ({
           label: pr.name,
-          description: remembered && remembered.dir === pr.dir ? `${pr.dir} · last used` : pr.dir,
+          description: rememberedUsable && remembered!.dir === pr.dir ? `${pr.dir} · last used` : pr.dir,
           dir: pr.dir,
         }));
         const picked = await vscode.window.showQuickPick(items, {

@@ -317,3 +317,20 @@ test("without a login the client says what to do instead of opening a socket", (
   const client = new mod.AuthMetaChat("instant");
   assert.throws(() => client.instance(), /Open Chrome & connect Meta AI|paste the cookie header/i);
 });
+
+test("two Chrome windows cannot fight over the account: the first verified login wins", async () => {
+  let calls = 0;
+  await withServer(async () => { calls++; return { ok: true }; }, async ({ port, events }) => {
+    const first = await post(port, { cookies: SIGNED_IN });
+    assert.equal(first.status, 200);
+    const wait = () => (events.some((e) => e.type === "connected") ? null : new Promise((r) => setTimeout(r, 10)).then(wait));
+    await wait();
+    // A second profile answers too (another window already open on meta.ai).
+    const second = await post(port, { cookies: [{ name: "datr", value: "OTHER" }, { name: "ecto_1_sess", value: "OTHER" }] });
+    const body = await second.json();
+    assert.equal(body.ignored, true, "the second login is acknowledged but not used");
+    assert.equal(calls, 1, "and meta.ai was not even asked about it");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(events.filter((e) => e.type === "connected").length, 1, "one connection, one account");
+  });
+});

@@ -382,3 +382,87 @@ test("an upload that fails once is retried with a fresh proof-of-work, then succ
   assert.equal(fetchFn.calls.upload, 2, "the stale proof-of-work was replaced, not given up on");
   assert.deepEqual(fetchFn.calls.bodies[0].ref_file_ids, ["file-after-retry"]);
 });
+
+test("a rebuilt conversation gets the picture again instead of answering blind", async () => {
+  // Turn 1 works and holds the image. Turn 2 carries the same image plus a new question; the
+  // reply is unusable twice, so the provider rebuilds the conversation — and the rebuilt one has
+  // seen nothing, so the picture must travel with it.
+  const seen = [];
+  const replies = [
+    "{\"status\":\"complete\",\"answer\":\"It is red.\"}",
+    "garbage one",
+    "garbage two",
+    "{\"status\":\"complete\",\"answer\":\"Still red.\"}",
+  ];
+  let conv = null;
+  const provider = new meta.MetaAnonProvider(() => ({
+    async ask(prompt, opts = {}) {
+      seen.push(opts);
+      if (opts.conversationId) conv = opts.conversationId;
+      const text = replies.shift() || "{\"status\":\"complete\",\"answer\":\"ok\"}";
+      return { text, repaired: 0, conversationId: conv || "conv-rebuild" };
+    },
+    close() {},
+  }));
+  const first = [{ role: "user", content: "what colour is it?" }];
+  await provider.chat({
+    model: "META_ANON", stream: true, gateway_meta_chat_id: "rebuild-1",
+    messages: first, tools: [], gateway_images: [{ name: "red.png", mime: "image/png", bytes: RED }],
+  }, { onDelta() {}, onReasoning() {}, onRoute() {} });
+  assert.equal(seen[0].files.length, 1, "turn 1 carries it");
+
+  await provider.chat({
+    model: "META_ANON", stream: true, gateway_meta_chat_id: "rebuild-1",
+    messages: [...first, { role: "assistant", content: "It is red." }, { role: "user", content: "and again?" }],
+    tools: [], gateway_images: [{ name: "red.png", mime: "image/png", bytes: RED }],
+  }, { onDelta() {}, onReasoning() {}, onRoute() {} });
+  assert.equal("files" in seen[1], false, "the same conversation is not re-sent the picture");
+  const rebuild = seen[seen.length - 1];
+  assert.ok(rebuild.files && rebuild.files.length === 1, "the rebuilt conversation was given the image again");
+  assert.ok(rebuild.files[0].bytes.equals(RED));
+});
+
+test("after the history is trimmed the picture travels into the new conversation", async () => {
+  const seen = [];
+  const provider = new meta.MetaAnonProvider(() => ({
+    async ask(prompt, opts = {}) {
+      seen.push(opts);
+      return { text: "{\"status\":\"complete\",\"answer\":\"red\"}", repaired: 0, conversationId: "conv-t" };
+    },
+    close() {},
+  }));
+  const long = [
+    { role: "user", content: "one" }, { role: "assistant", content: "two" },
+    { role: "user", content: "three" }, { role: "assistant", content: "four" },
+  ];
+  await provider.chat({ model: "META_ANON", stream: true, gateway_meta_chat_id: "trim-1", messages: long, tools: [],
+    gateway_images: [{ name: "red.png", mime: "image/png", bytes: RED }] },
+    { onDelta() {}, onReasoning() {}, onRoute() {} });
+  assert.equal(seen[0].files.length, 1);
+  // Trimmed history (fewer messages than Meta has seen) = a brand new conversation.
+  await provider.chat({ model: "META_ANON", stream: true, gateway_meta_chat_id: "trim-1",
+    messages: [{ role: "user", content: "three" }, { role: "user", content: "what colour?" }], tools: [],
+    gateway_images: [{ name: "red.png", mime: "image/png", bytes: RED }] },
+    { onDelta() {}, onReasoning() {}, onRoute() {} });
+  assert.equal(seen[1].files.length, 1, "the new conversation is given the image, not just the text");
+});
+
+test("a first turn that needed a correction still does not post the image twice", async () => {
+  const seen = [];
+  const replies = ["garbage reply", "{\"status\":\"complete\",\"answer\":\"red\"}"];
+  const provider = new meta.MetaAnonProvider(() => ({
+    async ask(prompt, opts = {}) {
+      seen.push(opts);
+      const text = replies.shift() || "{\"status\":\"complete\",\"answer\":\"ok\"}";
+      return { text, repaired: 0, conversationId: opts.conversationId || "conv-same" };
+    },
+    close() {},
+  }));
+  await provider.chat({
+    model: "META_ANON", stream: true, gateway_meta_chat_id: "corr-1",
+    messages: [{ role: "user", content: "what colour?" }], tools: [],
+    gateway_images: [{ name: "red.png", mime: "image/png", bytes: RED }],
+  }, { onDelta() {}, onReasoning() {}, onRoute() {} });
+  assert.equal(seen[0].files.length, 1, "the first turn carries it");
+  assert.equal("files" in seen[1], false, "the correction in the SAME conversation does not re-post it");
+});

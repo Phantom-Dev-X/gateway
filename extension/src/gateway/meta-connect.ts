@@ -45,6 +45,8 @@ export class MetaConnect {
   private cb: ((e: MetaConnectEvent) => void) | null = null;
   private waiting = false;
   private idleTimer: any = null;
+  /** A login has already been accepted in this connect session (first one wins). */
+  private confirmed = false;
 
   /**
    * `verify` is injectable so tests never touch the network, and `ports` (0 = any free port) so
@@ -62,6 +64,7 @@ export class MetaConnect {
   startConnect(onStatus: (e: MetaConnectEvent) => void): void {
     this.cb = onStatus;
     this.waiting = true;
+    this.confirmed = false;
     this.ensureServer();
     // A listener nobody answers must not sit open for the whole session: five minutes is plenty
     // to sign in and press the bridge, and closing it quietly leaves no port behind.
@@ -139,6 +142,14 @@ export class MetaConnect {
         res.end(JSON.stringify({ ok: false, error: problem }));
         return;
       }
+      // Two Chrome windows can both answer (Kairo opens one profile, another may already be
+      // open on meta.ai). The first verified login wins: a second one never silently replaces
+      // the account that is already connected.
+      if (this.confirmed) {
+        res.writeHead(200, cors);
+        res.end(JSON.stringify({ ok: true, ignored: true }));
+        return;
+      }
       // Answered first (the bridge has a short timeout), adopted only if meta.ai agrees.
       res.writeHead(200, cors);
       res.end(JSON.stringify({ ok: true, checking: true }));
@@ -148,6 +159,7 @@ export class MetaConnect {
 
   /** Check the cookies with meta.ai, then tell the caller what really happened. */
   private async confirm(cookies: string): Promise<void> {
+    if (this.confirmed) return;
     let result: { ok: boolean; error?: string };
     try {
       result = await this.verify(cookies);
@@ -155,6 +167,8 @@ export class MetaConnect {
       result = { ok: false, error: String(e?.message || e) };
     }
     if (result.ok) {
+      if (this.confirmed) return;
+      this.confirmed = true;
       // Verified: this is now the login in use, and the host persists it.
       adoptMetaLoginCookies(cookies);
       this.waiting = false;

@@ -1071,7 +1071,7 @@ export async function executeTool(
         const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
         if (!prompt) return { ok: false, output: "generate_image needs a prompt describing the picture." };
         if (!imageGenerator) {
-          return { ok: false, output: "Generating images is not available right now. It needs the Meta AI login: run “Kairo: Set Meta AI cookies”, then ask again." };
+          return { ok: false, output: "Generating images is not available right now. It needs a Meta AI login: press “Open Chrome & connect Meta AI” in Kairo (one tap) or run “Kairo: Set Meta AI cookies”, then ask again." };
         }
         if (prompt.length > 4000) return { ok: false, output: "That prompt is too long for the image model; keep it under 4000 characters." };
         let out: { bytes: Buffer; mime: string };
