@@ -47,7 +47,7 @@ export function cookieProblem(value: string | null): string | null {
   return null;
 }
 
-function loadAuth(): { AuthChat: new (opts: any) => any } {
+function loadAuth(): { AuthChat: new (opts: any) => any; AuthImageGen: new (opts: any) => any } {
   const g = globalThis as any;
   if (typeof g.WebSocket !== "function") {
     // node18 (VS Code's host) has no global WebSocket; static requires so esbuild inlines both.
@@ -57,7 +57,8 @@ function loadAuth(): { AuthChat: new (opts: any) => any } {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const lib = require("../vendor/metaai-reversed/index.js");
   if (!lib || typeof lib.AuthChat !== "function") throw new Error("The vendored metaai-reversed client is missing AuthChat.");
-  return lib as { AuthChat: new (opts: any) => any };
+  if (typeof lib.AuthImageGen !== "function") throw new Error("The vendored metaai-reversed client is missing AuthImageGen.");
+  return lib as { AuthChat: new (opts: any) => any; AuthImageGen: new (opts: any) => any };
 }
 
 /** Turn the client's error strings into something a person can act on. */
@@ -149,5 +150,48 @@ export async function verifyMetaLoginCookies(value: string = cookies || ""): Pro
     return { ok: true };
   } catch (err: any) {
     return { ok: false, error: explainAuthError(err) };
+  }
+}
+
+/**
+ * Draw a picture with Meta's image model (Muse Image, through the site's `imagine` tool).
+ *
+ * There is no image endpoint and no size parameter: you ask the chat for a picture and the bytes
+ * come back. Aspect ratio is therefore part of the prompt ("portrait, 9:16"). The client deletes
+ * the conversation afterwards by default, which is why a generated picture does not linger in the
+ * account's history.
+ *
+ * Logged out, meta.ai will confidently describe a picture it never made; this therefore refuses
+ * to run without cookies rather than returning prose.
+ */
+export async function generateMetaImage(
+  prompt: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<{ bytes: Buffer; mime: string; width?: number; height?: number }> {
+  const text = String(prompt || "").trim();
+  if (!text) throw new Error("generate_image needs a prompt describing the picture.");
+  const problem = cookieProblem(cookies);
+  if (problem) throw new Error(`Generating images needs a Meta AI login (${problem}) Run “Kairo: Set Meta AI cookies”, then try again.`);
+  if (opts.signal?.aborted) {
+    const e: any = new Error("The request was stopped.");
+    e.name = "AbortError";
+    throw e;
+  }
+  const gen = new (loadAuth().AuthImageGen)({ cookies: cookies!, mode: "instant" });
+  try {
+    const result = await gen.generate(text, { download: true });
+    const image = (result && result.images && result.images[0]) || null;
+    if (!image || !image.bytes) {
+      throw new Error("Meta AI answered without a picture. Try rephrasing (or say “generate an image of …”).");
+    }
+    return { bytes: Buffer.from(image.bytes), mime: image.mimeType || "image/webp", width: image.width, height: image.height };
+  } catch (err: any) {
+    if (err?.name === "AbortError") throw err;
+    if (/ImageGenRefusal/i.test(String(err?.name || "")) || /refus/i.test(String(err?.message || ""))) {
+      throw new Error(`Meta AI refused to draw that: ${String(err.message || "").slice(0, 300)}`);
+    }
+    throw new Error(`Meta AI could not draw that: ${explainAuthError(err)}`);
+  } finally {
+    try { gen.close?.(); } catch { /* already gone */ }
   }
 }

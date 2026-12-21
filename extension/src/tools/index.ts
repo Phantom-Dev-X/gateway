@@ -62,7 +62,7 @@ export const TOOLS = TOOL_DEFS;
 export { canonicalToolName } from "./definitions";
 
 /** Tools that mutate files or run commands (Plan mode allows run_command only for commands that change nothing). */
-export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "save_editor_file", "run_command", "save_image"]);
+export const MUTATING_TOOLS = new Set(["edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "save_editor_file", "run_command", "save_image", "generate_image"]);
 
 export function isMutating(name: string): boolean {
   return MUTATING_TOOLS.has(name) || name === "undo_changes";
@@ -84,6 +84,14 @@ export interface FileWriteObserver {
 /** Tools implemented by the host (change history, archive recall). */
 export type ExtraToolHandler = (args: any) => Promise<ToolResult>;
 const extraTools = new Map<string, ExtraToolHandler>();
+
+/**
+ * Image generation is a network call owned by the host (it needs the Meta AI login), while the
+ * file write belongs here, where approvals, change recording and undo already live.
+ */
+export type ImageGenerator = (prompt: string, opts: { signal?: AbortSignal }) => Promise<{ bytes: Buffer; mime: string }>;
+let imageGenerator: ImageGenerator | null = null;
+export function setImageGenerator(fn: ImageGenerator | null): void { imageGenerator = fn; }
 export function registerExtraTool(name: string, handler: ExtraToolHandler) { extraTools.set(name, handler); }
 let writeObserver: FileWriteObserver | null = null;
 export function setFileWriteObserver(o: FileWriteObserver | null) { writeObserver = o; }
@@ -1057,6 +1065,38 @@ export async function executeTool(
           await fs.mkdir(path.dirname(abs), { recursive: true });
           await fs.writeFile(abs, bytes, { flag: "wx" });
           return { ok: true, output: `Saved original image to ${toWorkspaceRelative(abs)} (${bytes.length} bytes).` };
+        });
+      }
+      case "generate_image": {
+        const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+        if (!prompt) return { ok: false, output: "generate_image needs a prompt describing the picture." };
+        if (!imageGenerator) {
+          return { ok: false, output: "Generating images is not available right now. It needs the Meta AI login: run “Kairo: Set Meta AI cookies”, then ask again." };
+        }
+        if (prompt.length > 4000) return { ok: false, output: "That prompt is too long for the image model; keep it under 4000 characters." };
+        let out: { bytes: Buffer; mime: string };
+        try {
+          out = await imageGenerator(prompt, { signal });
+        } catch (e: any) {
+          return { ok: false, output: String(e?.message || e) };
+        }
+        if (!out || !out.bytes || !out.bytes.length) return { ok: false, output: "The image model returned no picture." };
+        if (out.bytes.length > 8 * 1024 * 1024) return { ok: false, output: "The generated image is too large to save." };
+        const byMime: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" };
+        const wanted = byMime[String(out.mime).split(";")[0]] || ".webp";
+        const asked = resolveWorkspacePath(args.path);
+        // Meta decides the format, so keep the requested name but tell the truth about the extension.
+        const abs = path.extname(asked).toLowerCase() === wanted
+          ? asked
+          : path.join(path.dirname(asked), path.basename(asked, path.extname(asked)) + wanted);
+        const renamed = abs !== asked;
+        return await observedWrite(abs, "generate_image", null, async () => {
+          await fs.mkdir(path.dirname(abs), { recursive: true });
+          await fs.writeFile(abs, out.bytes, { flag: "wx" });
+          return {
+            ok: true,
+            output: `Generated ${toWorkspaceRelative(abs)} (${out.bytes.length} bytes, ${out.mime})${renamed ? ` — Meta returned ${out.mime}, so the requested extension was corrected` : ""}.`,
+          };
         });
       }
       case "inspect_image": {

@@ -322,6 +322,15 @@ export const TOOL_DEFS: ToolDef[] = [
     ["imageId", "path"]
   ),
   fn(
+    "generate_image",
+    "Create a NEW picture from a text description and save it as an image file in the workspace. The picture is drawn by Meta AI's image model, not by you: you write the description, Meta returns the image, and this tool writes it to disk. Needs a Meta AI login (command “Kairo: Set Meta AI cookies”); without one it fails and says so. Cannot overwrite an existing file. Aspect ratio is set in words inside the prompt (\"portrait, 9:16\", \"landscape, 16:9\", \"square, 1:1\") because there is no size parameter. The file's extension follows the format Meta returns, so a .png path may become .webp.",
+    {
+      prompt: { type: "string", description: "What the picture should show, in words. Include style and aspect ratio here." },
+      path: { type: "string", description: "New workspace-relative image path, e.g. public/hero.png or assets/logo.webp." },
+    },
+    ["prompt", "path"]
+  ),
+  fn(
     "inspect_image",
     "Ask for a closer look at an attached image only when its cached description (recall_memory with the image id) lacks a detail you need. Re-sending requires user approval and may use quota.",
     {
@@ -433,6 +442,7 @@ export const LAZY_TOOLS: Record<string, string> = {
   list_changes: "recorded file changes: what you or the user changed, when, and in which request",
   undo_changes: "revert recorded changes by change id or scope (asks the user unless auto-edits is on)",
   recall_history: "read earlier requests word for word by archive id, or search past chats",
+  generate_image: "draw a picture from a description with Meta AI's image model and save it as a new workspace image (needs a Meta AI login)",
   workspace_map: "the saved project map (structure, entry points, scripts, conventions), whole or one section",
   fetch_url: "read a web page (text, styles, structure; optional screenshots need approval)",
   web_search: "search the web for current information",

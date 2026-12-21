@@ -112,7 +112,7 @@ function planCommandCheck(rawArgs: string): PlanCommandCheck {
 }
 
 const OWN_CARD_TOOLS = new Set(["offer_plan_finalization", "propose_plan", "run_command"]);
-const FILE_WRITE_TOOLS = ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image"];
+const FILE_WRITE_TOOLS = ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image", "generate_image"];
 /** Edits whose result gets the editor's error list for the file. */
 const CODE_EDIT_TOOLS = new Set(["edit_file", "write_file", "apply_file_draft"]);
 /** Edits to these files need no build / test run afterwards. */
@@ -1713,7 +1713,7 @@ export class AgentLoop {
             if (!recoverableEdit) failed = true;
           }
           if (toolOk && ["read_file", "search_files", "list_files", "find_symbol", "search_code", "get_problems", "find_references", "symbol_info", "package_exports"].includes(tc.name)) reads++;
-          if (toolOk && ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image", "undo_changes"].includes(tc.name)) fileChanges++;
+          if (toolOk && ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image", "generate_image", "undo_changes"].includes(tc.name)) fileChanges++;
           if (toolOk && ["edit_file", "write_file", "apply_file_draft", "save_editor_file", "save_image"].includes(tc.name)) {
             try { const args = JSON.parse(tc.arguments); if (typeof args.path === "string") { touched.push(args.path); if (this.planRunning) this.allTouched.add(args.path); if (tc.name !== "save_image" && !NOT_CODE.test(args.path)) { checkState = "needed"; verifyPassed.clear(); if (verify.source === "detected" && verifyRoot && saveVerify(verifyRoot, verify.commands, `Found by Kairo from this project's files on ${new Date().toISOString().slice(0, 10)}.`)) verify = { ...verify, source: "file" }; } } }
             catch { failed = true; }

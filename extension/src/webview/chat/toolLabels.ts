@@ -26,6 +26,7 @@ export function describeTool(name: string, rawArgs: string): { label: string; de
     case "draft_file_chunk": return { label: `${a.discard ? "Discarding draft for" : a.inspect ? "Reviewing draft for" : "Drafting"} ${path || "a file"}`, detail: a.chunk_index && a.total_chunks ? `Part ${a.chunk_index} of ${a.total_chunks}` : "" };
     case "apply_file_draft": return { label: `Applying complete rewrite to ${path || "a file"}`, detail: "" };
     case "save_image": return { label: `Saving image to ${path || "the workspace"}`, detail: "" };
+    case "generate_image": return { label: `Drawing ${path || "a picture"}`, detail: short(a.prompt) };
     case "run_command": return { label: "Running a command", detail: short(a.command) };
     case "web_search": return { label: `Searching the web for “${short(a.query, 40)}”`, detail: "" };
     case "fetch_url": return { label: "Reading a web page", detail: short(a.url) };

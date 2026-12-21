@@ -9,7 +9,8 @@ import { deepseekRotator } from "./gateway/deepseek-rotation";
 import { deepseekAccounts } from "./gateway/deepseek-accounts";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
 import { MetaCaptureLog } from "./host/metaCapture";
-import { missingMetaLoginMessage, setMetaLoginCookies, verifyMetaLoginCookies } from "./gateway/meta-login";
+import { generateMetaImage, missingMetaLoginMessage, setMetaLoginCookies, verifyMetaLoginCookies } from "./gateway/meta-login";
+import { setImageGenerator } from "./tools/index";
 
 let provider: KairoViewProvider | undefined;
 
@@ -25,6 +26,9 @@ export function activate(context: vscode.ExtensionContext) {
   // handed to the provider through a module-level holder on activation and after every change.
   const META_LOGIN_KEY = "kairo.metaLoginCookies";
   void context.secrets.get(META_LOGIN_KEY).then((value) => setMetaLoginCookies(value || null), () => { /* no login yet */ });
+  // generate_image is available to every model; the picture is always drawn by Meta, which is the
+  // only image generator these transports have. Without the login it fails with instructions.
+  setImageGenerator((prompt, opts) => generateMetaImage(prompt, opts));
   deepseekConnection.initialize(context.workspaceState);
 
   // DeepSeek diagnostics log: the headless window into what was sent and received.
