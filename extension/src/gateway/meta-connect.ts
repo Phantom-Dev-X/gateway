@@ -4,11 +4,12 @@
  * posts them here. No copying, no pasting, no devtools.
  *
  * Only a browser extension may talk to this port (a web page cannot forge the Origin), the body
- * must be JSON, and the cookies must actually contain `datr` + `ecto_1_sess` before anything is
- * stored. Nothing is saved until the cookies are checked against meta.ai itself.
+ * must be JSON, and the cookies must contain `datr` + `ecto_1_sess`. Crucially, the cookies in use
+ * are replaced ONLY after meta.ai has accepted the new ones — a bridge that sends a dead session
+ * from a stale profile must never knock out a login that still works.
  */
 import type { IncomingMessage, ServerResponse } from "http";
-import { cookieProblem, setMetaLoginCookies, verifyMetaLoginCookies } from "./meta-login";
+import { adoptMetaLoginCookies, cookieProblem, verifyMetaLoginCookies } from "./meta-login";
 
 /** Ports the Meta bridge tries, in order. DeepSeek owns 8787-8791; these never collide with it. */
 export const META_CONNECT_PORTS = [8792, 8793, 8794, 8795, 8796];
@@ -62,6 +63,16 @@ export class MetaConnect {
     this.cb = onStatus;
     this.waiting = true;
     this.ensureServer();
+    // A listener nobody answers must not sit open for the whole session: five minutes is plenty
+    // to sign in and press the bridge, and closing it quietly leaves no port behind.
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      if (!this.waiting) return;
+      this.waiting = false;
+      this.cb?.({ type: "error", message: "stopped waiting after five minutes" });
+      this.stopConnect();
+    }, 5 * 60_000);
+    this.idleTimer?.unref?.();
   }
 
   stopConnect(): void {
@@ -128,10 +139,9 @@ export class MetaConnect {
         res.end(JSON.stringify({ ok: false, error: problem }));
         return;
       }
-      setMetaLoginCookies(header);
+      // Answered first (the bridge has a short timeout), adopted only if meta.ai agrees.
       res.writeHead(200, cors);
-      res.end(JSON.stringify({ ok: true }));
-      // The reply is already on its way; the check against meta.ai happens after it.
+      res.end(JSON.stringify({ ok: true, checking: true }));
       void this.confirm(header);
     });
   }
@@ -145,13 +155,16 @@ export class MetaConnect {
       result = { ok: false, error: String(e?.message || e) };
     }
     if (result.ok) {
+      // Verified: this is now the login in use, and the host persists it.
+      adoptMetaLoginCookies(cookies);
       this.waiting = false;
       this.cb?.({ type: "connected", cookies });
       // Nothing else is expected; close shortly so no port is held open for the session.
       this.idleTimer = setTimeout(() => this.stopConnect(), 15000);
       this.idleTimer?.unref?.();
     } else {
-      // Keep waiting: the user may be signed out in that profile and can try again.
+      // Keep waiting: the user may be signed out in that profile and can try again. The login
+      // already in use is left exactly as it was.
       this.cb?.({ type: "error", message: result.error || "meta.ai did not accept those cookies" });
     }
   }

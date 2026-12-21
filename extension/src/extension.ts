@@ -11,7 +11,10 @@ import { chromeExecutable, chromeUserDataDir, listChromeProfiles, openChromeProf
 import { deepseekAccounts } from "./gateway/deepseek-accounts";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
 import { MetaCaptureLog } from "./host/metaCapture";
-import { generateMetaImage, missingMetaLoginMessage, setMetaLoginCookies, verifyMetaLoginCookies } from "./gateway/meta-login";
+import {
+  generateMetaImage, missingMetaLoginMessage, setMetaLoginCookies, verifyMetaLoginCookies,
+  onMetaLoginAccepted, onMetaAuthFailure,
+} from "./gateway/meta-login";
 import { setImageGenerator } from "./tools/index";
 
 let provider: KairoViewProvider | undefined;
@@ -28,6 +31,17 @@ export function activate(context: vscode.ExtensionContext) {
   // handed to the provider through a module-level holder on activation and after every change.
   const META_LOGIN_KEY = "kairo.metaLoginCookies";
   void context.secrets.get(META_LOGIN_KEY).then((value) => setMetaLoginCookies(value || null), () => { /* no login yet */ });
+
+  // A login the bridge (or the paste command) got accepted is saved, so it survives a reload.
+  onMetaLoginAccepted((value) => { void context.secrets.store(META_LOGIN_KEY, value); });
+
+  // meta.ai sessions die every so often. When that happens the user is told once, in front of a
+  // button that re-runs the grab with the same Chrome profile — no homework, no hunting.
+  onMetaAuthFailure((reason) => {
+    void vscode.window
+      .showWarningMessage(`Meta AI login needs refreshing: ${reason}`, "Reconnect Meta AI", "Later")
+      .then((pick) => { if (pick === "Reconnect Meta AI") void vscode.commands.executeCommand("kairo.connectMetaLogin"); });
+  });
   // generate_image is available to every model; the picture is always drawn by Meta, which is the
   // only image generator these transports have. Without the login it fails with instructions.
   setImageGenerator((prompt, opts) => generateMetaImage(prompt, opts));
@@ -111,6 +125,60 @@ export function activate(context: vscode.ExtensionContext) {
     }
   }));
 
+  /**
+   * Tap-to-connect: open the Chrome profile signed in to meta.ai and wait for the bridge to hand
+   * the login over. The profile is remembered, so after a session expires the fix is one tap —
+   * pass true to choose a different profile instead.
+   */
+  const META_PROFILE_KEY = "kairo.metaProfile.v1";
+  const runMetaConnect = async (forcePick: boolean): Promise<void> => {
+    const remembered = context.globalState.get<{ name: string; dir: string }>(META_PROFILE_KEY);
+    let chosen: { name: string; dir: string } | null = null;
+    if (remembered && remembered.dir && !forcePick) {
+      chosen = remembered;
+    } else {
+      const profiles = listChromeProfiles(chromeUserDataDir());
+      if (profiles.length) {
+        const items = profiles.map((pr) => ({
+          label: pr.name,
+          description: remembered && remembered.dir === pr.dir ? `${pr.dir} · last used` : pr.dir,
+          dir: pr.dir,
+        }));
+        const picked = await vscode.window.showQuickPick(items, {
+          title: "Select the Chrome profile signed in to meta.ai",
+          ignoreFocusOut: true,
+        });
+        if (!picked) return;
+        chosen = { name: picked.label, dir: (picked as any).dir };
+      }
+    }
+    if (chosen) void context.globalState.update(META_PROFILE_KEY, chosen);
+
+    // Listen first: the bridge needs Kairo up before it posts anything.
+    metaConnect.startConnect((e) => {
+      if (e.type === "listening") {
+        void vscode.window.showInformationMessage(
+          chosen
+            ? `Waiting for profile "${chosen.name}". Chrome is opening at meta.ai — the bridge sends the login by itself; if it does not, press “Send this profile's login to Kairo” in that profile's Kairo Meta AI Login bridge.`
+            : `Kairo is waiting on 127.0.0.1:${e.port}. Sign in to meta.ai in the browser, then press “Send this profile's login to Kairo” in the Kairo Meta AI Login bridge.`,
+        );
+      } else if (e.type === "connected") {
+        void vscode.window.showInformationMessage("Meta AI connected ✓ The login was checked with meta.ai and saved. You can close Chrome now.");
+      } else {
+        void vscode.window.showWarningMessage(`Meta AI connect: ${e.message} Kairo is still waiting — sign in to meta.ai in that Chrome profile and press the bridge again.`);
+      }
+    });
+
+    const chrome = chromeExecutable();
+    if (chosen && chrome) {
+      try { openChromeProfile(chosen.dir, "https://meta.ai/", chrome); }
+      catch (e: any) { void vscode.window.showWarningMessage(`Could not open that Chrome profile (${String(e?.message || e)}). Open meta.ai yourself and press the bridge.`); }
+    } else {
+      if (!chrome) void vscode.window.showWarningMessage("Chrome was not found, so open meta.ai in the browser you use and press the bridge there.");
+      try { await vscode.env.openExternal(vscode.Uri.parse("https://meta.ai/")); } catch { /* the user has a browser */ }
+    }
+  };
+
   provider = new KairoViewProvider(context.extensionUri, context.globalState, context.workspaceState, context.storageUri, context.secrets, metaDiagnostics);
   context.subscriptions.push(
     watchEditorBuffers(),
@@ -166,47 +234,8 @@ export function activate(context: vscode.ExtensionContext) {
       const value = await vscode.window.showInputBox({ title: "Kairo: Meta AI bridge token", prompt: "Enter the same token used in KAIRO_BRIDGE_TOKEN. It is stored in VS Code Secret Storage.", password: true, ignoreFocusOut: true, validateInput: (v) => /^[A-Za-z0-9_-]{43,128}$/.test(v) ? undefined : "Use 43–128 base64url characters (A–Z, a–z, 0–9, _ or -)." });
       if (value !== undefined) { await context.secrets.store("kairo.metaBridgeToken", value); void vscode.window.showInformationMessage("Kairo Meta AI bridge token saved."); }
     }),
-    vscode.commands.registerCommand("kairo.connectMetaLogin", async () => {
-      const go = await vscode.window.showWarningMessage(
-        "Connect a Chrome profile to Kairo for Meta AI? That profile's meta.ai cookies are copied into VS Code secret storage on this machine (never to a server), and your requests and images go to Meta AI under that account. Use a throwaway Meta account, not your main one.",
-        { modal: true }, "Choose profile",
-      );
-      if (go !== "Choose profile") return;
-
-      // The profile you pick is the one Kairo opens, so the bridge reads the login you already use.
-      const profiles = listChromeProfiles(chromeUserDataDir());
-      let chosen: { name: string; dir: string } | null = null;
-      if (profiles.length) {
-        const picked = await vscode.window.showQuickPick(
-          profiles.map((pr) => ({ label: pr.name, description: pr.dir, dir: pr.dir })),
-          { title: "Select the Chrome profile signed in to meta.ai", ignoreFocusOut: true },
-        );
-        if (!picked) return;
-        chosen = { name: picked.label, dir: (picked as any).dir };
-      }
-
-      // Listen first: the bridge needs Kairo up before it posts anything.
-      metaConnect.startConnect((e) => {
-        if (e.type === "listening") {
-          void vscode.window.showInformationMessage(
-            `Kairo is waiting on 127.0.0.1:${e.port}. In the Chrome window${chosen ? ` (profile "${chosen.name}")` : ""} that just opened, sign in to meta.ai if needed, then open the Kairo Meta AI Login bridge and press “Send this profile's login to Kairo”.`,
-          );
-        } else if (e.type === "connected") {
-          void vscode.window.showInformationMessage("Meta AI connected ✓ Cookies verified with meta.ai. You can close Chrome now — Kairo talks to Meta directly.");
-        } else {
-          void vscode.window.showWarningMessage(`Meta AI connect: ${e.message} The bridge can be pressed again while Kairo is waiting.`);
-        }
-      });
-
-      const chrome = chromeExecutable();
-      if (chosen && chrome) {
-        try { openChromeProfile(chosen.dir, "https://meta.ai/", chrome); }
-        catch (e: any) { void vscode.window.showWarningMessage(`Could not open that Chrome profile (${String(e?.message || e)}). Open meta.ai yourself and press the bridge.`); }
-      } else {
-        if (!chrome) void vscode.window.showWarningMessage("Chrome was not found, so open meta.ai in the browser you use and press the bridge there.");
-        try { await vscode.env.openExternal(vscode.Uri.parse("https://meta.ai/")); } catch { /* the user has a browser */ }
-      }
-    }),
+    vscode.commands.registerCommand("kairo.connectMetaLogin", async () => runMetaConnect(false)),
+    vscode.commands.registerCommand("kairo.connectMetaLoginPick", async () => runMetaConnect(true)),
     vscode.commands.registerCommand("kairo.setMetaLogin", async () => {
       const value = await vscode.window.showInputBox({
         title: "Kairo: Set Meta AI cookies",

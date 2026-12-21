@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.17.4",
+  "version": "0.17.5",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -132,6 +132,10 @@
       {
         "command": "kairo.connectMetaLogin",
         "title": "Kairo: Connect Meta AI from Chrome (one tap)"
+      },
+      {
+        "command": "kairo.connectMetaLoginPick",
+        "title": "Kairo: Connect Meta AI from Chrome (choose a different profile)"
       },
       {
         "command": "kairo.setMetaLogin",

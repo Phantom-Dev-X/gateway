@@ -26,20 +26,71 @@ export function hasMetaLoginCookies(): boolean {
   return !!cookies;
 }
 
+/** The cookies in use. Never logged, never sent anywhere but meta.ai. */
+export function getMetaLoginCookies(): string | null {
+  return cookies;
+}
+
+let persister: ((value: string) => void) | null = null;
+/**
+ * The host saves an accepted login (VS Code Secret Storage). Called only for cookies meta.ai has
+ * already accepted, so a bridge that sends a dead session can never replace a working one.
+ */
+export function onMetaLoginAccepted(fn: ((value: string) => void) | null): void {
+  persister = fn;
+}
+
+/** Keep a login that has been verified, and let the host persist it. */
+export function adoptMetaLoginCookies(value: string): void {
+  setMetaLoginCookies(value);
+  try { persister?.(String(value).trim()); } catch { /* a memory-only login still works */ }
+}
+
+let authFailure: ((reason: string) => void) | null = null;
+let lastFailureAt = 0;
+/** Called when meta.ai rejects the session, at most once a minute, so the user can reconnect. */
+export function onMetaAuthFailure(fn: ((reason: string) => void) | null): void {
+  authFailure = fn;
+}
+
+/**
+ * Is this error "your login is gone" rather than "that request failed"? Rate limiting is NOT a
+ * login problem (reconnecting would not help), so it is deliberately excluded.
+ */
+export function isMetaAuthError(err: any): boolean {
+  const text = String(err?.message || err || "");
+  if (/rate limit|GLOBAL_RATE_LIMITED|too many/i.test(text)) return false;
+  return /served no access token|cookies? (are )?(expired|invalid)|not a logged-in session|signed out|BOT_CHECK|__rd_verify_|unauthor|\b4003\b|sign in/i.test(text);
+}
+
+/** Tell the host, once, that the session must be refreshed. */
+function reportAuthFailure(err: any): void {
+  const now = Date.now();
+  if (now - lastFailureAt < 60_000) return;
+  lastFailureAt = now;
+  try { authFailure?.(explainAuthError(err)); } catch { /* the UI is optional */ }
+}
+
+/** Exposed for tests: forget when the last report happened. */
+export function resetMetaAuthFailureClock(): void {
+  lastFailureAt = 0;
+}
+
 /** What to tell the user when the model is picked before a login is pasted. */
 export function missingMetaLoginMessage(): string {
   return (
-    "Meta AI Thinking needs your meta.ai login. Run “Kairo: Set Meta AI cookies” from the command " +
-    "palette, paste the cookie header from a browser where meta.ai is signed in (it needs at least " +
-    "`datr` and `ecto_1_sess`), then try again. Use a throwaway Meta account: everything you send " +
-    "here is stored in that account's chat history."
+    "Meta AI needs your meta.ai login. Fastest: pick Meta AI, then press “Open Chrome & connect Meta AI” " +
+    "(or run “Kairo: Connect Meta AI from Chrome”); the bridge in that Chrome profile hands the login " +
+    "over in one tap. By hand: run “Kairo: Set Meta AI cookies” and paste the cookie header from a " +
+    "browser signed in to meta.ai (it needs at least `datr` and `ecto_1_sess`). Use a throwaway Meta " +
+    "account: everything you send here is stored in that account's chat history."
   );
 }
 
 /** Reject input that clearly cannot work, before a network round trip. */
 export function cookieProblem(value: string | null): string | null {
   const text = (value || "").trim();
-  if (!text) return "Paste the cookies from a browser signed in to meta.ai.";
+  if (!text) return "No Meta AI login yet. Press “Open Chrome & connect Meta AI” (one tap), or paste the cookie header from a browser signed in to meta.ai.";
   if (text.length > 20000) return "That is far longer than a meta.ai cookie header. Paste only the cookie header.";
   const has = (name: string) => new RegExp(`(^|[;\\s"'{])${name}\\s*=`, "i").test(text);
   if (!has("datr")) return "These cookies have no `datr`. Copy the whole cookie header from a signed-in meta.ai tab.";
@@ -83,16 +134,28 @@ export function explainAuthError(err: any): string {
  */
 export class AuthMetaChat implements MetaAnonClient {
   private chat: any = null;
+  /** Which cookies the cached connection was opened with. */
+  private builtWith: string | null = null;
   /** The last reply exactly as Meta sent it, for diagnostics (never sent anywhere). */
   lastRaw = "";
 
   constructor(private readonly mode: MetaMode = "thinking") {}
 
+  /**
+   * The connection is reused across turns, but a login that changed must not be: cookies are read
+   * once, when the socket is opened. After a reconnect (bridge or paste) the old connection would
+   * keep presenting the dead session, so it is dropped and rebuilt with the new cookies.
+   */
   private instance(): any {
+    const problem = cookieProblem(cookies);
+    if (problem) throw new Error(problem);
+    if (this.chat && this.builtWith !== cookies) {
+      try { this.chat.close?.(); } catch { /* already gone */ }
+      this.chat = null;
+    }
     if (!this.chat) {
-      const problem = cookieProblem(cookies);
-      if (problem) throw new Error(problem);
       this.chat = new (loadAuth().AuthChat)({ cookies: cookies!, mode: this.mode });
+      this.builtWith = cookies;
     }
     return this.chat;
   }
@@ -114,7 +177,14 @@ export class AuthMetaChat implements MetaAnonClient {
       // The client reports the growing thinking text as deltas; pass them straight through.
       options.onThinking = ({ text }: { text: string }) => { try { opts.onReasoning!(text); } catch { /* UI */ } };
     }
-    const raw = await chat.complete(prompt, options);
+    let raw: any;
+    try {
+      raw = await chat.complete(prompt, options);
+    } catch (err: any) {
+      // A dead session is not a normal failure: it needs the user, so say so once and clearly.
+      if (isMetaAuthError(err)) reportAuthFailure(err);
+      throw err;
+    }
     const text = typeof raw === "string" ? raw : JSON.stringify(raw);
     this.lastRaw = text;
     const fixed = repairJsonText(text);
@@ -172,7 +242,7 @@ export async function generateMetaImage(
   const text = String(prompt || "").trim();
   if (!text) throw new Error("generate_image needs a prompt describing the picture.");
   const problem = cookieProblem(cookies);
-  if (problem) throw new Error(`Generating images needs a Meta AI login (${problem}) Run “Kairo: Set Meta AI cookies”, then try again.`);
+  if (problem) throw new Error(`Generating images needs a Meta AI login (${problem}) Run “Kairo: Connect Meta AI from Chrome” (one tap) or “Kairo: Set Meta AI cookies”, then try again.`);
   if (opts.signal?.aborted) {
     const e: any = new Error("The request was stopped.");
     e.name = "AbortError";
@@ -191,6 +261,7 @@ export async function generateMetaImage(
     if (/ImageGenRefusal/i.test(String(err?.name || "")) || /refus/i.test(String(err?.message || ""))) {
       throw new Error(`Meta AI refused to draw that: ${String(err.message || "").slice(0, 300)}`);
     }
+    if (isMetaAuthError(err)) reportAuthFailure(err);
     throw new Error(`Meta AI could not draw that: ${explainAuthError(err)}`);
   } finally {
     try { gen.close?.(); } catch { /* already gone */ }

@@ -147,6 +147,9 @@ test("the logged-in Meta client does the same, and sends no files key at all whe
     _lastResponse: { conversationId: "conv-auth" },
     async complete(prompt, options) { calls.push({ prompt, options }); return "{\"status\":\"complete\",\"answer\":\"ok\"}"; },
   };
+  // Mark it as the connection for these cookies: the client drops any connection built with a
+  // different (older) login, which is exactly what a real reconnect must do.
+  client.builtWith = "datr=abc123; ecto_1_sess=def456";
   await client.ask("what is this?", { files: [{ bytes: BLUE, name: "blue.png", mime: "image/png" }] });
   assert.equal(calls[0].options.files.length, 1);
   await client.ask("just text");

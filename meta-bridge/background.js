@@ -29,14 +29,26 @@ function getAllCookies() {
   });
 }
 
+/** Is a Kairo actually waiting for a login on this port? Nothing is sent unless it is. */
+async function kairoWaiting(port) {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1500);
+    const res = await fetch(`http://127.0.0.1:${port}/kairo-meta-ping`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return false;
+    const json = await res.json().catch(() => ({}));
+    return !!(json && json.ok && json.waiting);
+  } catch { return false; }
+}
+
 async function postToKairo(payload) {
   for (const port of KAIRO_PORTS) {
-    for (const path of ["/kairo-meta-login", "/kairo-meta-ping"]) {
-      if (path === "/kairo-meta-ping") continue; // ping is only used for the "is Kairo up" hint
+    {
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 4000);
-        const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+        const res = await fetch(`http://127.0.0.1:${port}/kairo-meta-login`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(payload),
@@ -57,6 +69,28 @@ async function postToKairo(payload) {
   return { ok: false, error: "Kairo is not listening. Press Connect in Kairo first (the Meta AI section), then try again." };
 }
 
+/**
+ * The automatic path: meta.ai opened in the profile Kairo asked for. Only posts when that Kairo
+ * says it is waiting, so no login ever leaves the browser uninvited.
+ */
+async function autoConnect() {
+  for (const port of KAIRO_PORTS) {
+    if (!(await kairoWaiting(port))) continue;
+    const result = await connect();
+    // Report plainly, because this happens without the user pressing anything.
+    if (result && result.ok) {
+      chrome.notifications?.create?.({
+        type: "basic",
+        iconUrl: "icon.png",
+        title: "Kairo Meta AI",
+        message: "Login handed over. You can close Chrome.",
+      });
+    }
+    return result;
+  }
+  return { ok: false, skipped: true, error: "Kairo is not waiting for a Meta AI login." };
+}
+
 async function connect() {
   const got = await getAllCookies();
   if (got.error) return { ok: false, error: got.error };
@@ -71,6 +105,7 @@ async function connect() {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "meta-connect") { connect().then(sendResponse); return true; }
+  if (msg && msg.type === "meta-auto") { autoConnect().then(sendResponse); return true; }
   if (msg && msg.type === "meta-status") {
     chrome.storage.local.get(["kairoMetaPairedAt", "kairoMetaPort"], (s) => sendResponse({ ok: true, state: s || {} }));
     return true;

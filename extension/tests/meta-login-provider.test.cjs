@@ -120,7 +120,7 @@ test("the login model carries the same tool-call, session and chunking behaviour
 });
 
 test("cookie validation names what is missing before any request", () => {
-  assert.match(cookieProblem(""), /Paste the cookies/);
+  assert.match(cookieProblem(""), /connect Meta AI|paste the cookie header/i);
   assert.match(cookieProblem("ecto_1_sess=x"), /no `datr`/);
   assert.match(cookieProblem("datr=x"), /no `ecto_1_sess`/);
   assert.equal(cookieProblem(GOOD_COOKIES), null);

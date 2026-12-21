@@ -24,7 +24,10 @@ function bundle(contents, name) {
 }
 
 const mod = bundle(
-  `export { MetaConnect, cookieHeaderFrom, META_CONNECT_PORTS } from "./src/gateway/meta-connect";`,
+  `export { MetaConnect, cookieHeaderFrom, META_CONNECT_PORTS } from "./src/gateway/meta-connect";
+   export { getMetaLoginCookies, onMetaLoginAccepted, isMetaAuthError, onMetaAuthFailure,
+            resetMetaAuthFailureClock, adoptMetaLoginCookies, AuthMetaChat, setMetaLoginCookies }
+     from "./src/gateway/meta-login";`,
   "meta-connect-bundle",
 );
 
@@ -140,9 +143,10 @@ test("a ping tells the bridge which Kairo is up", async () => {
 
 /* ---------------- the bridge's own script ---------------- */
 
-function loadBridge({ cookies = SIGNED_IN, cookieError = null, postStatus = 200, postBody = { ok: true } } = {}) {
+function loadBridge({ cookies = SIGNED_IN, cookieError = null, postStatus = 200, postBody = { ok: true }, waiting = true } = {}) {
   const source = fs.readFileSync(path.resolve("../meta-bridge/background.js"), "utf8");
   const posts = [];
+  const pings = [];
   const listener = { fn: null };
   const chrome = {
     cookies: {
@@ -154,13 +158,17 @@ function loadBridge({ cookies = SIGNED_IN, cookieError = null, postStatus = 200,
     runtime: { lastError: null, onMessage: { addListener: (fn) => { listener.fn = fn; } } },
     storage: { local: { set: () => {} } },
   };
-  const fetchImpl = async (url, opts) => {
+  const fetchImpl = async (url, opts = {}) => {
+    if (String(url).endsWith("/kairo-meta-ping")) {
+      pings.push({ url });
+      return { ok: true, status: 200, json: async () => ({ ok: true, app: "kairo-meta", waiting }) };
+    }
     posts.push({ url, body: JSON.parse(opts.body) });
     return { ok: postStatus === 200, status: postStatus, json: async () => postBody };
   };
   const ctx = vm.createContext({ chrome, fetch: fetchImpl, console, setTimeout, clearTimeout, AbortController, Date, JSON, Array, Buffer });
   vm.runInContext(source, ctx);
-  return { listener: listener.fn, posts };
+  return { listener: listener.fn, posts, pings };
 }
 
 const ask = (listener, msg) => new Promise((resolve) => listener(msg, {}, resolve));
@@ -195,4 +203,117 @@ test("when Kairo refuses the cookies the bridge repeats Kairo's reason word for 
   const r = await ask(listener, { type: "meta-connect" });
   assert.equal(r.ok, false);
   assert.match(r.error, /ecto_1_sess/);
+});
+
+/* ---------------- the audit's findings, locked in ---------------- */
+
+test("a login the bridge got is SAVED, not just held in memory (it must survive a reload)", async () => {
+  const saved = [];
+  mod.onMetaLoginAccepted((value) => saved.push(value));
+  try {
+    await withServer(async () => ({ ok: true }), async ({ port, events }) => {
+      await post(port, { cookies: SIGNED_IN });
+      const wait = () => (events.some((e) => e.type === "connected") ? null : new Promise((r) => setTimeout(r, 10)).then(wait));
+      await wait();
+      assert.deepEqual(saved, ["datr=ABC-123; ecto_1_sess=sess-value; abra_sess=extra"], "the host was given the login to persist");
+    });
+  } finally {
+    mod.onMetaLoginAccepted(null);
+  }
+});
+
+test("a DEAD session from a stale profile never replaces a login that still works", async () => {
+  mod.setMetaLoginCookies("datr=GOOD; ecto_1_sess=GOODSESSION");
+  try {
+    await withServer(async () => ({ ok: false, error: "your meta.ai cookies are expired" }), async ({ port, events }) => {
+      await post(port, { cookies: SIGNED_IN });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.ok(events.some((e) => e.type === "error"));
+      assert.equal(mod.getMetaLoginCookies(), "datr=GOOD; ecto_1_sess=GOODSESSION", "the working login was left exactly as it was");
+    });
+  } finally {
+    mod.setMetaLoginCookies(null);
+  }
+});
+
+test("an accepted login replaces the old one and is saved once", async () => {
+  const saved = [];
+  mod.setMetaLoginCookies("datr=OLD; ecto_1_sess=OLD");
+  mod.onMetaLoginAccepted((v) => saved.push(v));
+  try {
+    await withServer(async () => ({ ok: true }), async ({ port, events }) => {
+      await post(port, { cookies: SIGNED_IN });
+      const wait = () => (events.some((e) => e.type === "connected") ? null : new Promise((r) => setTimeout(r, 10)).then(wait));
+      await wait();
+      assert.match(mod.getMetaLoginCookies(), /sess-value/);
+      assert.equal(saved.length, 1);
+    });
+  } finally {
+    mod.onMetaLoginAccepted(null);
+    mod.setMetaLoginCookies(null);
+  }
+});
+
+test("an expired Meta session is recognised as 'needs you', and rate limiting is not", () => {
+  assert.equal(mod.isMetaAuthError(new Error("meta.ai served no access token")), true);
+  assert.equal(mod.isMetaAuthError(new Error("your meta.ai cookies are expired or not a logged-in session")), true);
+  assert.equal(mod.isMetaAuthError(new Error("meta.ai refused the turn: 4003 — bad token")), true);
+  assert.equal(mod.isMetaAuthError(new Error("meta.ai is rate limiting this account")), false,
+    "a reconnect would not fix rate limiting, so it must not be offered as the fix");
+});
+
+test("when the logged-in client hits a dead session the user is told once, so they can reconnect", async () => {
+  const reasons = [];
+  mod.resetMetaAuthFailureClock();
+  mod.onMetaAuthFailure((r) => reasons.push(r));
+  mod.setMetaLoginCookies("datr=X; ecto_1_sess=Y");
+  try {
+    const client = new mod.AuthMetaChat("instant");
+    client.chat = {
+      _lastResponse: {},
+      async complete() { throw new Error("meta.ai served no access token"); },
+    };
+    await assert.rejects(() => client.ask("hello"), /access token/);
+    assert.equal(reasons.length, 1, "the host was asked to offer a reconnect");
+    // A second failure in the same minute stays quiet: one warning, not a wall of them.
+    await assert.rejects(() => client.ask("hello"), /access token/);
+    assert.equal(reasons.length, 1);
+  } finally {
+    mod.onMetaAuthFailure(null);
+    mod.setMetaLoginCookies(null);
+  }
+});
+
+test("the bridge posts on its own when Kairo is waiting, and stays silent when it is not", async () => {
+  const waiting = loadBridge({ waiting: true });
+  const r1 = await ask(waiting.listener, { type: "meta-auto" });
+  assert.equal(r1.ok, true);
+  assert.equal(waiting.posts.length, 1, "with Kairo waiting, the login is handed over without a tap");
+
+  const idle = loadBridge({ waiting: false });
+  const r2 = await ask(idle.listener, { type: "meta-auto" });
+  assert.equal(r2.ok, false);
+  assert.equal(idle.posts.length, 0, "nothing leaves the browser when no Kairo is asking for it");
+  assert.equal(idle.pings.length, 5, "it checked every port before deciding");
+});
+
+test("after a reconnect the client rebuilds: a refreshed login is actually used, not the dead one", () => {
+  mod.setMetaLoginCookies("datr=OLD; ecto_1_sess=OLD");
+  try {
+    const client = new mod.AuthMetaChat("instant");
+    const first = client.instance();
+    assert.equal(client.instance(), first, "an unchanged login reuses the open connection (no extra sockets)");
+    mod.setMetaLoginCookies("datr=NEW; ecto_1_sess=NEW");
+    const second = client.instance();
+    assert.notEqual(second, first, "new cookies = new connection, or the old session would keep failing");
+    assert.equal(client.instance(), second, "and the new one is reused from then on");
+  } finally {
+    mod.setMetaLoginCookies(null);
+  }
+});
+
+test("without a login the client says what to do instead of opening a socket", () => {
+  mod.setMetaLoginCookies(null);
+  const client = new mod.AuthMetaChat("instant");
+  assert.throws(() => client.instance(), /Open Chrome & connect Meta AI|paste the cookie header/i);
 });
