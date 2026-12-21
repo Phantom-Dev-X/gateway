@@ -2,7 +2,7 @@ import { $, $$, el, esc } from "../core/dom";
 import { ICON } from "../core/icons";
 import { record } from "../core/state";
 import { send } from "../core/vscode";
-import { activeStepNote, append, bumpThinking } from "../chat/conversation";
+import { activeStepNote, append, bumpThinking, mountRequest, settleRequest } from "../chat/conversation";
 import { renderInline, renderMarkdown } from "../core/markdown";
 import { splitQuestion } from "../chat/questionText";
 import { attachStepNote } from "../chat/stepNotes";
@@ -69,6 +69,7 @@ export function addQuestionCard(callId: string, question: string, options?: stri
     appliers.delete(callId);
     showAnswer(card, answer);
     record({ kind: "question", question, options: opts, answer, ...(note ? { note: note.slice(0, 6000) } : {}) });
+    settleRequest(card);
     if (silent) return;
     send({ type: "answer", callId, answer });
     bumpThinking("Continuing");
@@ -83,7 +84,7 @@ export function addQuestionCard(callId: string, question: string, options?: stri
   $("[data-submit]", choices).addEventListener("click", submit);
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
   open.set(callId, card);
-  append(card, true);
+  mountRequest(card);
   if (!opts.length) setTimeout(() => input.focus(), 30);
 }
 
@@ -118,6 +119,7 @@ export function closeOpenQuestions() {
   appliers.clear();
   for (const card of open.values()) {
     markUnanswered(card);
+    settleRequest(card);
     record({ kind: "question", question: card.dataset.question || "" });
   }
   open.clear();

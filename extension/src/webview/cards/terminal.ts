@@ -184,12 +184,14 @@ export function terminalEnd(callId: string, exitCode: number | null, ok: boolean
     closeReview(callId);
     endCountdown(callId);
     record({ kind: "terminal", command: entry.command, output: "", exitCode: null, status: "rejected", reason: entry.reason, ...(entry.feedback ? { feedback: entry.feedback.slice(0, 2000) } : {}), ...(entry.note ? { note: entry.note.slice(0, 6000) } : {}) });
+    settleRequest(entry.card);   // never leave a dead request above the composer
     return;
   }
   exit.textContent = exitCode === null ? "STOPPED" : `EXIT ${exitCode}`;
   exit.style.color = ok ? "var(--green)" : "var(--red)";
   if (!entry.output) ($("[data-out]", entry.card) as HTMLElement).textContent = "(no output)";
   record({ kind: "terminal", command: entry.command, output: entry.output.slice(-MAX_KEEP), exitCode, status: ok ? "done" : "failed", reason: entry.reason, ...(entry.note ? { note: entry.note.slice(0, 6000) } : {}) });
+  settleRequest(entry.card);
 }
 
 /** Saved terminal card from history. */
