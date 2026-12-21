@@ -861,6 +861,75 @@ export class DeepSeekConnection {
     return s.id;
   }
 
+  /** Uploaded images, so a retried turn reuses the id instead of uploading the same bytes again. */
+  private uploadedImages = new Map<string, string>();
+  /** Per Kairo chat: hashes of images already delivered into that DeepSeek chat. */
+  private imagesSent = new Map<string, Set<string>>();
+
+  private imagesSentTo(chatId: string): Set<string> {
+    let set = this.imagesSent.get(chatId);
+    if (!set) { set = new Set(); this.imagesSent.set(chatId, set); }
+    return set;
+  }
+
+  /**
+   * Upload one image to chat.deepseek.com and return the file id that `ref_file_ids` takes.
+   *
+   * DeepSeek's web upload is the same shape as its other writes: a proof-of-work header for
+   * `/api/v0/file/upload_file`, then one multipart POST. The id in the reply is what makes the
+   * picture part of the message — there is no separate "vision" call.
+   */
+  private async uploadImage(file: { bytes: Buffer; name: string; mime: string }, signal?: AbortSignal): Promise<string> {
+    const { createHash, randomUUID } = require("crypto") as typeof import("crypto");
+    const key = createHash("sha1").update(file.bytes).update(file.mime).digest("hex");
+    const cached = this.uploadedImages.get(key);
+    if (cached) return cached;
+    const safeName = String(file.name || "image").replace(/["\\\r\n]/g, "_").slice(0, 120) || "image";
+    const boundary = "----kairo" + randomUUID().replace(/-/g, "");
+    const body = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
+          `Content-Type: ${file.mime}\r\n\r\n`,
+      ),
+      file.bytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    let reason = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const pow = (await this.powHeader("/api/v0/file/upload_file", signal, attempt > 0)).header;
+      const res = await this.fetchImpl("https://chat.deepseek.com/api/v0/file/upload_file", {
+        method: "POST",
+        headers: this.headers({ "content-type": `multipart/form-data; boundary=${boundary}`, "x-ds-pow-response": pow }),
+        body: body as any,
+        signal,
+      });
+      const text = await res.text().catch(() => "");
+      if (res.ok) {
+        let id = "";
+        try {
+          const js = JSON.parse(text);
+          id = String(js?.data?.biz_data?.id || js?.data?.biz_data?.file_id || "");
+        } catch { /* not JSON: reported below */ }
+        if (id) {
+          this.uploadedImages.set(key, id);
+          this.log({ ev: "image.uploaded", name: safeName, mime: file.mime, bytes: file.bytes.length, id });
+          return id;
+        }
+        reason = text.replace(/\s+/g, " ").slice(0, 300) || "the reply had no file id";
+        break;
+      }
+      reason = `HTTP ${res.status}: ${text.replace(/\s+/g, " ").slice(0, 300)}`;
+      if (res.status === 403 && /40301|INVALID_POW/.test(text) && attempt === 0) continue;
+      break;
+    }
+    this.log({ ev: "image.uploadFailed", name: safeName, mime: file.mime, error: reason });
+    throw new DeepSeekError(
+      `DeepSeek would not take the image "${safeName}", so nothing was sent (no description was substituted). ${reason} · ` +
+        "The DeepSeek log has the full reply (command palette → “Kairo: Open DeepSeek log”). Try a smaller image or a PNG/JPG, or switch to Meta AI, which also takes images.",
+      "IMAGE_UPLOAD",
+    );
+  }
+
   /** DeepSeek sends expiry in seconds; tolerate ms too. Returns an absolute ms deadline. */
   private powDeadline(expireAt: unknown): number {
     const n = Number(expireAt);
@@ -900,6 +969,8 @@ export class DeepSeekConnection {
     chatId: string;
     messages?: any[];
     tools?: any[];
+    /** Images for this turn: uploaded first, then referenced by id on the message itself. */
+    files?: { bytes: Buffer; name: string; mime: string }[];
     /** Prebuilt prompt (corrections); skips prompt building and does not advance sentUpTo. */
     prompt?: string;
     thinking?: boolean;
@@ -943,6 +1014,17 @@ export class DeepSeekConnection {
     }
     const toolNames = (opts.tools || []).map((t: any) => t?.function?.name).filter(Boolean).join(",");
 
+    // ---- images attached to this turn, uploaded before anything else ----
+    // Only images this DeepSeek chat has not already been given: a tool round or a retry must not
+    // post the same picture again (it would be read again and bill context). A different profile
+    // keeps its own chat, so it gets its own copy of the image.
+    const { createHash } = require("crypto") as typeof import("crypto");
+    const imageKey = (f: { bytes: Buffer; mime: string }) => createHash("sha1").update(f.bytes).update(f.mime).digest("hex");
+    const sentImages = this.imagesSentTo(opts.chatId);
+    const filesToSend = (opts.files || []).filter((f) => !sentImages.has(imageKey(f))).slice(0, 4);
+    const refFileIds: string[] = [];
+    for (const file of filesToSend) refFileIds.push(await this.uploadImage(file, opts.signal));
+
     // ---- session ----
     if (!st.sessionId || st.wrapPending) {
       st.sessionId = await this.createSession(opts.signal);
@@ -969,7 +1051,7 @@ export class DeepSeekConnection {
           parent_message_id: st.parentMessageId,
           model_type: "default",
           prompt,
-          ref_file_ids: [],
+          ref_file_ids: refFileIds,
           thinking_enabled: opts.thinking !== false && st.thinking !== false,
           search_enabled: false,
           action: null,
@@ -1084,6 +1166,8 @@ export class DeepSeekConnection {
       // 60% of the context on THIS profile's chat: the next turn opens a fresh chat and
       // overwrites the stored session id, so a dead chat is never reopened.
       if (contextPercent != null && contextPercent >= 60) st.wrapPending = true;
+      // The message landed: these images are now in this chat and never need sending again.
+      for (const file of filesToSend) sentImages.add(imageKey(file));
       this.persist();
       this.log({ ev: "turn.end", chatId: opts.chatId, sessionId: st.sessionId, responseMessageId: respId, wrapPending: st.wrapPending, thinking, answer, usage, contextPercent });
       return { thinking, answer, usage, contextPercent, sessionId: st.sessionId, responseMessageId: respId };

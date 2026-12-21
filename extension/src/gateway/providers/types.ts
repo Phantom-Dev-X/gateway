@@ -8,6 +8,13 @@ import type { ModelBackend } from "../../shared/models";
  * gateway_* options. Providers read only what they need; the gateway provider
  * forwards the whole body to the local gateway server.
  */
+/** An image the user attached, for models that can look at it themselves. */
+export interface GatewayImage {
+  name: string;
+  mime: string;
+  bytes: Buffer;
+}
+
 export interface ChatRequestBody {
   model: string;
   messages: unknown[];
@@ -29,6 +36,12 @@ export interface ChatRequestBody {
   gateway_meta_chat_id?: string;
   /** Internal bounded correction, never sent to the free gateway. */
   gateway_meta_correction?: boolean;
+  /**
+   * Images attached to this request, as raw bytes. Only providers with a real image path read
+   * this (Meta AI logged in or anonymous, DeepSeek); every other model gets the gateway's
+   * text description instead (see the loop).
+   */
+  gateway_images?: GatewayImage[];
 }
 
 /** Stream callbacks a provider invokes while a reply arrives. */

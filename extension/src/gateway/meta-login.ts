@@ -13,7 +13,7 @@
  *    history. Use a throwaway Meta account, not the one tied to your email and photos.
  */
 import { createRequire } from "module";
-import { repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaMode } from "./meta-anon";
+import { repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaMode, type MetaFileInput } from "./meta-anon";
 
 const requireCjs = createRequire(__filename);
 
@@ -99,7 +99,7 @@ export class AuthMetaChat implements MetaAnonClient {
 
   async ask(
     prompt: string,
-    opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void; mode?: MetaMode } = {},
+    opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void; mode?: MetaMode; files?: MetaFileInput[] } = {},
   ): Promise<MetaAnonReply> {
     if (opts.signal?.aborted) {
       const e: any = new Error("The request was stopped.");
@@ -108,6 +108,7 @@ export class AuthMetaChat implements MetaAnonClient {
     }
     const chat = this.instance();
     const options: any = { mode: opts.mode || this.mode };
+    if (opts.files && opts.files.length) options.files = opts.files;
     if (opts.conversationId) options.conversationId = opts.conversationId;
     if (opts.onReasoning) {
       // The client reports the growing thinking text as deltas; pass them straight through.

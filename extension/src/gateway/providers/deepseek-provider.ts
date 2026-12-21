@@ -41,6 +41,11 @@ export class DeepSeekProvider implements ModelProvider {
     const tools = Array.isArray(body.tools) ? body.tools : [];
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const thinking = deepseekConnection.thinkingFor(chatId);
+    // Images the loop attached to this request, for this turn only (the connection drops any
+    // this DeepSeek chat already holds).
+    const images = Array.isArray(body.gateway_images)
+      ? body.gateway_images.filter((i) => i?.bytes?.length && i.mime).map((i) => ({ bytes: Buffer.from(i.bytes), name: String(i.name || "image"), mime: i.mime }))
+      : [];
     const parseReply = (raw: string) => parseDeepSeekActionReply(raw, tools);
     const reasonFor = (error: any) => String(error?.message || "invalid JSON or action").replace(/Meta AI/g, "DeepSeek").replace(/[\r\n\t]/g, " ").slice(0, 450);
 
@@ -73,6 +78,7 @@ export class DeepSeekProvider implements ModelProvider {
         try {
           const result = await target.conn.turn({
             chatId, messages, tools, thinking, signal,
+            ...(images.length ? { files: images } : {}),
             onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
             onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
           });
@@ -101,6 +107,7 @@ export class DeepSeekProvider implements ModelProvider {
       try {
         first = await deepseekConnection.turn({
           chatId, messages, tools, thinking, signal,
+          ...(images.length ? { files: images } : {}),
           onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
           onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
         });

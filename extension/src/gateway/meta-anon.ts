@@ -118,6 +118,13 @@ export interface MetaAnonReply {
   conversationId: string | null;
 }
 
+/** An image the user attached, on its way to a model that can look at it. */
+export interface MetaFileInput {
+  bytes: Buffer;
+  name: string;
+  mime: string;
+}
+
 export interface MetaAnonClient {
   ask(prompt: string, opts?: {
     signal?: AbortSignal;
@@ -126,6 +133,8 @@ export interface MetaAnonClient {
     onReasoning?: (text: string) => void;
     /** Instant or Thinking for this turn. */
     mode?: MetaMode;
+    /** Images for THIS turn, uploaded with it (Meta looks at them, nothing is described first). */
+    files?: MetaFileInput[];
   }): Promise<MetaAnonReply>;
   reset(): void;
   close(): void;
@@ -169,7 +178,7 @@ export class AnonMetaChat implements MetaAnonClient {
     return this.chat;
   }
 
-  async ask(prompt: string, opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void; mode?: MetaMode } = {}): Promise<MetaAnonReply> {
+  async ask(prompt: string, opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void; mode?: MetaMode; files?: MetaFileInput[] } = {}): Promise<MetaAnonReply> {
     if (opts.signal?.aborted) {
       const e: any = new Error("The request was stopped.");
       e.name = "AbortError";
@@ -179,6 +188,7 @@ export class AnonMetaChat implements MetaAnonClient {
     const options: any = {};
     if (opts.conversationId) options.conversationId = opts.conversationId;
     if (opts.mode) options.mode = opts.mode;
+    if (opts.files && opts.files.length) options.files = opts.files;
     if (opts.onReasoning) {
       // Anonymous Thinking mode does return its reasoning; pass it through when the UI wants it.
       options.onThinking = ({ text }: { text: string }) => { try { opts.onReasoning!(text); } catch { /* UI */ } };

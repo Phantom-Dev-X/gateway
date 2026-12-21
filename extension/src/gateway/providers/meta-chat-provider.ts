@@ -1,6 +1,7 @@
 import { buildDeltaPrompt, toolNameMap } from "../deepseek";
 import { parseDeepSeekActionReply } from "../deepseek-reply";
-import { closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply } from "../meta-anon";
+import { createHash } from "crypto";
+import { closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
 import type { ModelBackend } from "../../shared/models";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
 
@@ -53,6 +54,16 @@ interface ChatState {
   conversationId: string | null;
   /** How many of Kairo's messages Meta has already seen in that conversation. */
   sentUpTo: number;
+  /**
+   * Hashes of images this conversation already holds. An image is uploaded and sent once; a
+   * retried or continued turn re-sends only text, so the picture is never duplicated in the chat.
+   */
+  sentImages: Set<string>;
+}
+
+/** A stable id for image bytes, so the same picture is recognised across turns. */
+export function imageHash(bytes: Buffer | Uint8Array, mime?: string): string {
+  return createHash("sha1").update(bytes).update(String(mime || "")).digest("hex");
 }
 
 /**
@@ -92,7 +103,7 @@ export class MetaChatProvider implements ModelProvider {
 
   private stateFor(chatId: string): ChatState {
     let st = this.chats.get(chatId);
-    if (!st) { st = { client: this.makeClient(), conversationId: null, sentUpTo: 0 }; this.chats.set(chatId, st); }
+    if (!st) { st = { client: this.makeClient(), conversationId: null, sentUpTo: 0, sentImages: new Set() }; this.chats.set(chatId, st); }
     return st;
   }
 
@@ -149,10 +160,18 @@ export class MetaChatProvider implements ModelProvider {
     const onReasoning = callbacks.onReasoning
       ? (text: string) => { if (text) { sawReasoning = true; try { callbacks.onReasoning!(text); } catch { /* UI */ } } }
       : undefined;
+    // Images attached to this request: uploaded with the turn they belong to. Only ones this
+    // conversation has not already received, so a retry cannot post the same picture twice.
+    const filesForTurn: MetaFileInput[] = [];
+    for (const img of Array.isArray(body.gateway_images) ? body.gateway_images : []) {
+      if (!img?.bytes?.length || !img.mime || st.sentImages.has(imageHash(img.bytes, img.mime))) continue;
+      if (filesForTurn.length >= 4) break;
+      filesForTurn.push({ bytes: Buffer.from(img.bytes), name: String(img.name || "image"), mime: img.mime });
+    }
     // Instant or Thinking for this chat, read every turn so the toggle takes effect immediately.
     const mode = metaModeFor(chatId);
-    const ask = async (prompt: string, conversationId: string | null): Promise<string> => {
-      const reply: MetaAnonReply = await st.client.ask(prompt, { signal, conversationId, onReasoning, mode });
+    const ask = async (prompt: string, conversationId: string | null, files?: MetaFileInput[]): Promise<string> => {
+      const reply: MetaAnonReply = await st.client.ask(prompt, { signal, conversationId, onReasoning, mode, ...(files && files.length ? { files } : {}) });
       repairedTotal += reply.repaired;
       const again = repairJsonText(reply.text);
       repairedTotal += again.repaired;
@@ -172,7 +191,9 @@ export class MetaChatProvider implements ModelProvider {
         nextSentUpTo = messages.length;
       }
 
-      let reply = await ask(prompt, fresh ? null : st.conversationId);
+      let reply = await ask(prompt, fresh ? null : st.conversationId, filesForTurn);
+      // Meta accepted the turn, so these images are now in the conversation: never send them again.
+      for (const file of filesForTurn) st.sentImages.add(imageHash(file.bytes, file.mime));
       let parsed = attempt(reply);
 
       // ---- a reply that stopped mid-file: finish it in pieces rather than lose the turn ----
