@@ -201,6 +201,7 @@ function onHost(msg: ToWebview) {
       state.hasWorkspace = msg.hasWorkspace;
       $("#rootName").textContent = msg.rootName || "no folder open";
       { const dt = document.getElementById("deepthinkToggle") as HTMLInputElement | null; if (dt && msg.deepthink === false) dt.checked = false; }
+      { const mt = document.getElementById("metaThinkToggle") as HTMLInputElement | null; if (mt && typeof (msg as any).metaThink === "boolean") mt.checked = (msg as any).metaThink; }
       break;
     case "branch": { const b = $("#branchName"); b.hidden = !msg.branch; b.textContent = msg.branch || ""; break; }
     case "health": renderHealth(msg.ok); break;

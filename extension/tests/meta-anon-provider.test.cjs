@@ -10,7 +10,8 @@ function load(contents) {
   const code = esbuild.buildSync({
     stdin: {
       contents: contents || `export { MetaAnonProvider, joinCut, joinCandidates } from "./src/gateway/providers/meta-anon-provider";
-                 export { repairJsonText, closeTruncatedJson, isCutOffJson } from "./src/gateway/meta-anon";`,
+                 export { repairJsonText, closeTruncatedJson, isCutOffJson, setMetaThinking, setMetaMode,
+                          metaModeFor, metaThinkingFor, AnonMetaChat } from "./src/gateway/meta-anon";`,
       resolveDir: process.cwd(), loader: "ts",
     },
     bundle: true, write: false, platform: "node", format: "cjs",
@@ -22,7 +23,8 @@ function load(contents) {
   m._compile(code, m.filename);
   return m.exports;
 }
-const { MetaAnonProvider, repairJsonText, closeTruncatedJson, joinCut, joinCandidates, isCutOffJson } = load();
+const { MetaAnonProvider, repairJsonText, closeTruncatedJson, joinCut, joinCandidates, isCutOffJson,
+        setMetaThinking, setMetaMode, metaModeFor, metaThinkingFor, AnonMetaChat } = load();
 
 const TOOLS = [{
   type: "function",
@@ -55,11 +57,13 @@ class FakeClient {
     this.script = [...script];
     this.prompts = [];
     this.conversations = [];
+    this.seen = [];
     this.closed = false;
     this.madeConversations = 0;
   }
   async ask(prompt, opts = {}) {
     this.prompts.push(prompt);
+    this.seen.push(opts);
     if (opts.signal?.aborted) { const e = new Error("aborted"); e.name = "AbortError"; throw e; }
     const conv = opts.conversationId || `conv-${++this.madeConversations}`;
     this.conversations.push(opts.conversationId || null);
@@ -348,4 +352,66 @@ test("the agent loop tells META_ANON which chat it is, so chats cannot share a c
   const line = loop.split("\n").find(l => l.includes("gateway_meta_chat_id"));
   assert.ok(line, "the loop passes a chat id");
   assert.match(line, /META_ANON/, "META_ANON is included in that list");
+});
+
+// --- Instant / Thinking toggle -------------------------------------------------------------
+
+test("Thinking is the default for every Meta chat", () => {
+  assert.equal(metaModeFor("a-chat-nobody-touched"), "thinking");
+  assert.equal(metaThinkingFor("a-chat-nobody-touched"), true);
+});
+
+test("the toggle reaches the transport on the next turn, per chat", async () => {
+  const ok = '{"status":"complete","answer":"a"}';
+  const p = providerWith([[ok, ok], [ok]]);
+  await call(p, { gateway_meta_chat_id: "chat-1" }).done;
+  assert.equal(made[0].seen[0].mode, "thinking", "default turn asks for Thinking");
+
+  setMetaThinking("chat-1", false);
+  await call(p, { gateway_meta_chat_id: "chat-1" }).done;
+  assert.equal(made[0].seen[1].mode, "instant", "toggle off switches the same chat to Instant");
+
+  // A different chat keeps its own setting.
+  await call(p, { gateway_meta_chat_id: "chat-2" }).done;
+  assert.equal(made[1].seen[0].mode, "thinking");
+  setMetaThinking("chat-1", true);
+});
+
+test("setMetaMode accepts only the two modes", () => {
+  setMetaMode("m1", "instant");
+  assert.equal(metaModeFor("m1"), "instant");
+  setMetaMode("m1", "thinking");
+  assert.equal(metaModeFor("m1"), "thinking");
+  setMetaMode("m1", "nonsense");
+  assert.equal(metaModeFor("m1"), "thinking", "anything unknown falls back to Thinking");
+});
+
+test("the anonymous client puts the mode on the wire", async () => {
+  const seen = [];
+  class FakeAnon {
+    async complete(prompt, options) {
+      seen.push(options);
+      this._lastResponse = { conversationId: "c1", text: "x" };
+      return '{"status":"complete","answer":"x"}';
+    }
+  }
+  const client = new AnonMetaChat(() => ({ AnonChat: FakeAnon }));
+  await client.ask("hello", { mode: "thinking" });
+  await client.ask("hello", { mode: "instant" });
+  assert.equal(seen[0].mode, "thinking");
+  assert.equal(seen[1].mode, "instant");
+});
+
+test("Thinking reasoning is forwarded to the reasoning pane for anonymous too", async () => {
+  const seen = [];
+  class FakeAnon {
+    async complete(prompt, options) {
+      options.onThinking && options.onThinking({ text: "thinking hard…" });
+      this._lastResponse = { conversationId: "c1" };
+      return '{"status":"complete","answer":"ok"}';
+    }
+  }
+  const client = new AnonMetaChat(() => ({ AnonChat: FakeAnon }));
+  await client.ask("hi", { mode: "thinking", onReasoning: (t) => seen.push(t) });
+  assert.deepEqual(seen, ["thinking hard…"]);
 });

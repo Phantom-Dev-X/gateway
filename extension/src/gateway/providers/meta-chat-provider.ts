@@ -1,6 +1,6 @@
 import { buildDeltaPrompt, toolNameMap } from "../deepseek";
 import { parseDeepSeekActionReply } from "../deepseek-reply";
-import { closeTruncatedJson, isCutOffJson, repairJsonText, type MetaAnonClient, type MetaAnonReply } from "../meta-anon";
+import { closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply } from "../meta-anon";
 import type { ModelBackend } from "../../shared/models";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
 
@@ -149,8 +149,10 @@ export class MetaChatProvider implements ModelProvider {
     const onReasoning = callbacks.onReasoning
       ? (text: string) => { if (text) { sawReasoning = true; try { callbacks.onReasoning!(text); } catch { /* UI */ } } }
       : undefined;
+    // Instant or Thinking for this chat, read every turn so the toggle takes effect immediately.
+    const mode = metaModeFor(chatId);
     const ask = async (prompt: string, conversationId: string | null): Promise<string> => {
-      const reply: MetaAnonReply = await st.client.ask(prompt, { signal, conversationId, onReasoning });
+      const reply: MetaAnonReply = await st.client.ask(prompt, { signal, conversationId, onReasoning, mode });
       repairedTotal += reply.repaired;
       const again = repairJsonText(reply.text);
       repairedTotal += again.repaired;

@@ -1,4 +1,5 @@
-import { AuthMetaChat, hasMetaLoginCookies, missingMetaLoginMessage, type MetaMode } from "../meta-login";
+import { AuthMetaChat, hasMetaLoginCookies, missingMetaLoginMessage } from "../meta-login";
+import type { MetaMode } from "../meta-anon";
 import type { MetaAnonClient } from "../meta-anon";
 import { MetaChatProvider } from "./meta-chat-provider";
 

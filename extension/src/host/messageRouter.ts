@@ -6,6 +6,7 @@ import { isFinalizeCommand } from "../agent/plan";
 import { chatGPTConnection } from "../gateway/chatgpt";
 import { deepseekConnection } from "../gateway/deepseek";
 import { deepseekAccounts } from "../gateway/deepseek-accounts";
+import { setMetaThinking } from "../gateway/meta-anon";
 import { LinkSession } from "./chromeProfiles";
 import * as config from "./config";
 import type { KairoViewProvider } from "./KairoViewProvider";
@@ -191,6 +192,12 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
       const s = self.cur;
       deepseekConnection.setThinking(s.chatId, !!msg.enabled);
       self.post({ type: "notice", caption: `DeepThink ${msg.enabled ? "on" : "off"}`, text: `DeepSeek DeepThink is ${msg.enabled ? "on for this chat" : "off for this chat"}. It applies to your next requests in this chat.` });
+      break;
+    }
+    case "metaThink": {
+      const s = self.cur;
+      setMetaThinking(s.chatId, !!msg.enabled);
+      self.post({ type: "notice", caption: `Meta AI ${msg.enabled ? "Thinking" : "Instant"}`, text: `Meta AI is in ${msg.enabled ? "Thinking mode for this chat: it reasons before answering, which usually adds 3-4 seconds. Meta does not return that reasoning when it answers in Kairo's JSON contract, so the reasoning pane may stay empty - the answer is the evidence." : "Instant mode for this chat: faster, no reasoning step"}. It applies to your next requests.` });
       break;
     }
     case "dsAccountSolved": {

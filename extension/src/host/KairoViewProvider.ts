@@ -19,6 +19,7 @@ import { chatGPTConnection } from "../gateway/chatgpt";
 import { deepseekConnection, DeepSeekConnection } from "../gateway/deepseek";
 import { deepseekAccounts } from "../gateway/deepseek-accounts";
 import { deepseekRotator } from "../gateway/deepseek-rotation";
+import { metaThinkingFor } from "../gateway/meta-anon";
 import type { DeepSeekAccountView, DeepSeekQueueView } from "../shared/protocol";
 import { chromeUserDataDir, listChromeProfiles, chromeExecutable, openChromeProfile, LinkSession } from "./chromeProfiles";
 import { isFinalizeCommand } from "../agent/plan";
@@ -582,6 +583,7 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       permissions: config.permissions(),
       textSizes: config.textSizes(),
       deepthink: deepseekConnection.thinkingFor(this.chats.current()?.id ?? ""),
+      metaThink: metaThinkingFor(this.chats.current()?.id ?? ""),
       deepseekAccounts: this.dsAccountList(),
       deepseekQueue: this.dsQueueView(),
     });

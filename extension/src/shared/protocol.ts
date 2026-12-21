@@ -311,7 +311,9 @@ export interface DeepSeekQueueView { waiting: number; until: number }
 export interface DeepSeekProfileView { dir: string; name: string }
 
 export type ToWebview =
-  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes; deepthink?: boolean; deepseekAccounts?: DeepSeekAccountView[]; deepseekQueue?: DeepSeekQueueView | null }
+  | { type: "init"; mode: GatewayMode; model: GatewayModel; gatewayUrl: string; hasWorkspace: boolean; rootName: string; branch?: string; permissions: Permissions; textSizes: TextSizes; deepthink?: boolean;
+  /** Meta AI Thinking toggle state for the open chat. */
+  metaThink?: boolean; deepseekAccounts?: DeepSeekAccountView[]; deepseekQueue?: DeepSeekQueueView | null }
   | { type: "health"; ok: boolean }
   | { type: "state"; mode: GatewayMode }
   | { type: "chatgptState"; profileConfigured: boolean; connected: boolean; connecting: boolean }
@@ -423,6 +425,7 @@ export type FromWebview =
   | { type: "chatgptStop" }
   | { type: "setModel"; model: GatewayModel }
   | { type: "deepseekThink"; enabled: boolean }
+  | { type: "metaThink"; enabled: boolean }
   | { type: "deepseekConnect" }
   /** The user solved the captcha in that Chrome profile. */
   | { type: "dsAccountSolved"; accountId: string }

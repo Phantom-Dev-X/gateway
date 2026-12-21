@@ -25,6 +25,30 @@ import { createRequire } from "module";
 
 const requireCjs = createRequire(__filename);
 
+/**
+ * Instant or Thinking, per chat — the composer's mode picker on meta.ai, as a toggle.
+ *
+ * Thinking is the default: it is the same model either way, but it reasons first and returns its
+ * working, which is what Kairo shows in the reasoning pane. Instant stays available for chat that
+ * does not need it, and it is roughly 3-4x faster on small turns.
+ */
+export type MetaMode = "instant" | "thinking";
+const metaModes = new Map<string, MetaMode>();
+
+export function setMetaMode(chatId: string, mode: MetaMode): void {
+  metaModes.set(chatId || "default", mode === "instant" ? "instant" : "thinking");
+}
+export function metaModeFor(chatId: string): MetaMode {
+  return metaModes.get(chatId || "default") || "thinking";
+}
+/** The UI's "Thinking" toggle is a boolean; keep one translation in one place. */
+export function setMetaThinking(chatId: string, on: boolean): void {
+  setMetaMode(chatId, on ? "thinking" : "instant");
+}
+export function metaThinkingFor(chatId: string): boolean {
+  return metaModeFor(chatId) === "thinking";
+}
+
 /** Meta AI's own reply cap is not a size limit but a correctness one: fix escapes, not length. */
 const VALID_ESCAPE = /^(?:["\\/bfnrt]|u[0-9a-fA-F]{4})$/;
 
@@ -100,6 +124,8 @@ export interface MetaAnonClient {
     conversationId?: string | null;
     /** Live reasoning text, when the transport has a thinking stream (logged-in Thinking mode). */
     onReasoning?: (text: string) => void;
+    /** Instant or Thinking for this turn. */
+    mode?: MetaMode;
   }): Promise<MetaAnonReply>;
   reset(): void;
   close(): void;
@@ -143,14 +169,20 @@ export class AnonMetaChat implements MetaAnonClient {
     return this.chat;
   }
 
-  async ask(prompt: string, opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void } = {}): Promise<MetaAnonReply> {
+  async ask(prompt: string, opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void; mode?: MetaMode } = {}): Promise<MetaAnonReply> {
     if (opts.signal?.aborted) {
       const e: any = new Error("The request was stopped.");
       e.name = "AbortError";
       throw e;
     }
     const chat = this.instance();
-    const options = opts.conversationId ? { conversationId: opts.conversationId } : undefined;
+    const options: any = {};
+    if (opts.conversationId) options.conversationId = opts.conversationId;
+    if (opts.mode) options.mode = opts.mode;
+    if (opts.onReasoning) {
+      // Anonymous Thinking mode does return its reasoning; pass it through when the UI wants it.
+      options.onThinking = ({ text }: { text: string }) => { try { opts.onReasoning!(text); } catch { /* UI */ } };
+    }
     const raw = await chat.complete(prompt, options);
     const text = typeof raw === "string" ? raw : JSON.stringify(raw);
     this.lastRaw = text;

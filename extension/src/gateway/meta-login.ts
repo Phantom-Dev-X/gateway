@@ -13,7 +13,7 @@
  *    history. Use a throwaway Meta account, not the one tied to your email and photos.
  */
 import { createRequire } from "module";
-import { repairJsonText, type MetaAnonClient, type MetaAnonReply } from "./meta-anon";
+import { repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaMode } from "./meta-anon";
 
 const requireCjs = createRequire(__filename);
 
@@ -60,8 +60,6 @@ function loadAuth(): { AuthChat: new (opts: any) => any } {
   return lib as { AuthChat: new (opts: any) => any };
 }
 
-export type MetaMode = "instant" | "thinking";
-
 /** Turn the client's error strings into something a person can act on. */
 export function explainAuthError(err: any): string {
   const text = String((err && err.message) || err || "").trim();
@@ -100,7 +98,7 @@ export class AuthMetaChat implements MetaAnonClient {
 
   async ask(
     prompt: string,
-    opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void } = {},
+    opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void; mode?: MetaMode } = {},
   ): Promise<MetaAnonReply> {
     if (opts.signal?.aborted) {
       const e: any = new Error("The request was stopped.");
@@ -108,7 +106,7 @@ export class AuthMetaChat implements MetaAnonClient {
       throw e;
     }
     const chat = this.instance();
-    const options: any = { mode: this.mode };
+    const options: any = { mode: opts.mode || this.mode };
     if (opts.conversationId) options.conversationId = opts.conversationId;
     if (opts.onReasoning) {
       // The client reports the growing thinking text as deltas; pass them straight through.
