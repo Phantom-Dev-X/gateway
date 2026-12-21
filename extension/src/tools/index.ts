@@ -1074,6 +1074,14 @@ export async function executeTool(
           return { ok: false, output: "Generating images is not available right now. It needs a Meta AI login: press “Open Chrome & connect Meta AI” in Kairo (one tap) or run “Kairo: Set Meta AI cookies”, then ask again." };
         }
         if (prompt.length > 4000) return { ok: false, output: "That prompt is too long for the image model; keep it under 4000 characters." };
+        // Check the destination BEFORE drawing: a picture takes a minute to make, and a missing or
+        // escaping path must not cost that.
+        let asked: string;
+        try {
+          asked = resolveWorkspacePath(typeof args.path === "string" ? args.path.trim() : "");
+        } catch (e: any) {
+          return { ok: false, output: `generate_image needs a path inside the workspace for the new picture (${String(e?.message || e)}). For example: shots/hero.png` };
+        }
         let out: { bytes: Buffer; mime: string };
         try {
           out = await imageGenerator(prompt, { signal });
@@ -1084,7 +1092,6 @@ export async function executeTool(
         if (out.bytes.length > 8 * 1024 * 1024) return { ok: false, output: "The generated image is too large to save." };
         const byMime: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" };
         const wanted = byMime[String(out.mime).split(";")[0]] || ".webp";
-        const asked = resolveWorkspacePath(args.path);
         // Meta decides the format, so keep the requested name but tell the truth about the extension.
         const abs = path.extname(asked).toLowerCase() === wanted
           ? asked

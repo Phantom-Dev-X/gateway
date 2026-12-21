@@ -36,7 +36,7 @@ export class StageCheckpoint {
       this.markUnsafe("Recorded changes were reverted during the stage; they are tracked in the change history instead.");
       return invoke();
     }
-    if (name === "run_command" || name === "save_image") {
+    if (name === "run_command" || name === "save_image" || name === "generate_image") {
       this.markUnsafe(name === "run_command" ? "A shell command ran and may have changed files outside the tracked edits." : "An image asset operation cannot be safely reversed automatically.");
       return invoke();
     }

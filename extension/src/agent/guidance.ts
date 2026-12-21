@@ -32,7 +32,7 @@ export function withThinkReminder(messages: ChatMessage[], state: ThinkState | b
 }
 
 /** Tools a stage executor gets: apply edits, run the plan's checks, read its own files as a fallback. */
-export const STAGE_TOOLS = new Set(["edit_file", "write_file", "find_edit_match", "run_command", "read_file", "recall_memory", "save_image", "read_output", "get_problems", "find_references", "symbol_info", "package_exports"]);
+export const STAGE_TOOLS = new Set(["edit_file", "write_file", "find_edit_match", "run_command", "read_file", "recall_memory", "save_image", "generate_image", "read_output", "get_problems", "find_references", "symbol_info", "package_exports"]);
 export const STAGE_REMINDER = "Apply the next operation now with a tool call: no long reasoning, the plan already did the thinking. When all operations are done, finish with the RECEIPT line (or BLOCKED: reason).";
 /** Prompt guidance only: never force a plan or prevent a legitimate answer or clarification. */
 export const PLAN_DRAFT_REMINDER = "Plan mode: for a requested fix, once you have enough verified evidence, call offer_plan_finalization for the complete draft in this turn; a long explanation or 'shall I write a plan?' is not the plan card. If a material decision or evidence is missing, ask or explain the blocker. Ordinary questions get an answer. Inspect connected Supabase with read-only tools as needed; database changes use normal Build mode and configured approvals, not staged Supabase tools.";

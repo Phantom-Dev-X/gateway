@@ -589,7 +589,7 @@ export function normalizeToolArgs(name: string, args: any): { args: any; notes: 
   const notes: string[] = [];
   if (!args || typeof args !== "object" || Array.isArray(args)) return { args: args ?? {}, notes };
   const out: any = { ...args };
-  const usesPath = ["read_file", "edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "find_edit_match", "save_image"].includes(name);
+  const usesPath = ["read_file", "edit_file", "write_file", "draft_file_chunk", "apply_file_draft", "find_edit_match", "save_image", "generate_image"].includes(name);
   const maps = [...(usesPath ? [ALIASES._path] : []), ALIASES[name] || {}];
   for (const map of maps) {
     for (const [canonical, aliases] of Object.entries(map)) {

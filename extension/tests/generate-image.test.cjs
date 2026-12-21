@@ -77,6 +77,17 @@ test("it draws the picture and writes it where asked", async () => {
   assert.match(r.output, /assets\/hero\.png/);
 });
 
+test("a bad destination is refused before Meta is asked to draw (a draw costs a minute)", async () => {
+  let calls = 0;
+  tools.setImageGenerator(async () => { calls++; return { bytes: PNG, mime: "image/png" }; });
+  for (const bad of [{ prompt: "a fox" }, { prompt: "a fox", path: "" }, { prompt: "a fox", path: "../escape.png" }]) {
+    const r = await genImage(bad);
+    assert.equal(r.ok, false, `refused: ${JSON.stringify(bad)}`);
+    assert.match(r.output, /shots\/hero\.png|path/i, "says what to pass");
+  }
+  assert.equal(calls, 0, "nothing was generated");
+});
+
 test("the extension follows the format Meta returns, and says so", async () => {
   tools.setImageGenerator(async () => ({ bytes: PNG, mime: "image/webp" }));
   const r = await genImage({ prompt: "a lighthouse", path: "assets/hero.png" });
