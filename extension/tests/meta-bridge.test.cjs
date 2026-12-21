@@ -682,3 +682,24 @@ test('after an approved successful write, two invalid replies report the earlier
     assert.match(prompts[3],/A file edit already succeeded/);assert.match(prompts[3],/Do not repeat it/);assert.ok(prompts.slice(0,3).some(p=>/Wrote index.html/.test(p)));assert.doesNotMatch(prompts[3],/Wrote index.html/);
   }finally{agent?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r))}Module._load=old;fs.rmSync(root,{recursive:true,force:true})}
 });
+
+test('a question mark in the middle of progress prose does not kill the batch', () => {
+  const { TOOL_DEFS } = load('src/tools/definitions.ts', 'meta-message-defs-2');
+  const write = { action: 'write_file', arguments: { path: 'index.html', content: 'hello' } };
+  const make = (message, actions) => JSON.stringify({ status: 'needs_results', message, actions });
+  // Narration with a rhetorical question, then the action it announces: the actions must run.
+  const narrated = parseMetaActionResponse(make('Should I also check the tests? Doing that first, then writing the page.', [write]), TOOL_DEFS);
+  assert.equal(narrated.toolCalls[0].name, 'write_file');
+  // A question that ENDS the message is still a question for the user: nothing may run.
+  assert.throws(() => parseMetaActionResponse(make('I will prepare the page. Which style do you want?', [write]), TOOL_DEFS), /question.*actions/i);
+  assert.throws(() => parseMetaActionResponse(make('Ready to start — should I?', [write]), TOOL_DEFS), /question.*actions/i);
+});
+
+test('an unknown argument is rejected even when the schema has no properties', () => {
+  const freeform = [{ type: 'function', function: { name: 'run_command', parameters: { type: 'object', additionalProperties: false } } }];
+  const text = JSON.stringify({ status: 'needs_results', actions: [{ action: 'run_command', arguments: { command: 'ls' } }] });
+  assert.throws(() => parseMetaActionResponse(text, freeform), /not allowed/);
+  // With no properties and no explicit additionalProperties:false, extra keys are still tolerated.
+  const open = [{ type: 'function', function: { name: 'run_command', parameters: { type: 'object' } } }];
+  assert.equal(parseMetaActionResponse(text, open).toolCalls[0].name, 'run_command');
+});

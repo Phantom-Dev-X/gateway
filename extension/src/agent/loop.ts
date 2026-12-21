@@ -109,13 +109,34 @@ import { Attachment, ChatMessage, GatewayMode, GatewayModel, PageImage, PlanDraf
 /** Send actual attachment content to the gateway, which indexes it when recall is available. */
 /** Most of a text attachment sent inline; the host allows 2MB, which no model can take at once. */
 export const MAX_INLINE_ATTACHMENT_CHARS = 60_000;
+/**
+ * The same cap in UTF-8 bytes, because a character count is not a size: CJK text is 3 bytes per
+ * character and emoji 4, so 60k characters can be 240 KB. The Meta bridge refuses any request over
+ * 80 KB, so one large CJK file used to fail the whole turn before anything was sent.
+ */
+export const MAX_INLINE_ATTACHMENT_BYTES = 60_000;
 
-function buildAttachmentBlock(a: Attachment): string {
+/** Cut `text` to at most `maxBytes` of UTF-8 without splitting a character. */
+function trimToBytes(text: string, maxBytes: number): string {
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(text.slice(0, mid), "utf8") <= maxBytes) lo = mid; else hi = mid - 1;
+  }
+  // Never end on a lone high surrogate (it would become a replacement character).
+  if (lo > 0 && /[\uD800-\uDBFF]/.test(text[lo - 1])) lo--;
+  return text.slice(0, lo);
+}
+
+export function buildAttachmentBlock(a: Attachment): string {
   const label = (a.selection ? `selection from ${a.name}` : (a.path || a.name)).replace(/[\r\n]/g, " ");
   const text = String(a.content ?? "");
-  const cut = text.length > MAX_INLINE_ATTACHMENT_CHARS;
+  let kept = text;
+  if (kept.length > MAX_INLINE_ATTACHMENT_CHARS) kept = kept.slice(0, MAX_INLINE_ATTACHMENT_CHARS);
+  if (Buffer.byteLength(kept, "utf8") > MAX_INLINE_ATTACHMENT_BYTES) kept = trimToBytes(kept, MAX_INLINE_ATTACHMENT_BYTES);
+  const cut = kept.length < text.length;
   const body = cut
-    ? `${text.slice(0, MAX_INLINE_ATTACHMENT_CHARS)}\n… truncated: this attachment is ${text.length} characters and only the first ${MAX_INLINE_ATTACHMENT_CHARS} are included.`
+    ? `${kept}\n… truncated: this attachment is ${text.length} characters (${Buffer.byteLength(text, "utf8")} bytes) and only the first ${kept.length} characters fit.`
       + (a.path ? ` Read the rest with read_file on "${a.path}" (start_line/end_line, or query to search it).` : " Ask the user for the part you need.")
     : text;
   const runs = body.match(/`+/g) || [];

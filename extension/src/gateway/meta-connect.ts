@@ -30,14 +30,24 @@ export function cookieHeaderFrom(body: any): string {
   const direct = typeof body?.cookie === "string" ? body.cookie : typeof body?.cookies === "string" ? body.cookies : "";
   if (direct.trim()) return direct.trim();
   const list = Array.isArray(body?.cookies) ? body.cookies : Array.isArray(body?.list) ? body.list : [];
-  const parts: string[] = [];
+  // One value per name. `chrome.cookies.getAll` returns the same name several times (datr exists for
+  // .meta.ai and www.meta.ai, and for each path); a header with two `datr=` entries makes the server
+  // pick whichever it sees first, so a session could look half signed-in. The most specific cookie
+  // (longest domain, then longest path) is the one the browser would send to www.meta.ai.
+  const picked = new Map<string, { value: string; domain: string; path: string }>();
   for (const c of list) {
     if (!c || typeof c.name !== "string" || typeof c.value !== "string") continue;
     // A cookie name is a token; anything else would corrupt the header we build.
     if (!/^[A-Za-z0-9_.\-]+$/.test(c.name)) continue;
-    parts.push(`${c.name}=${c.value}`);
+    // A value carrying a separator or a newline would break (or split) the header.
+    if (/[;\r\n\0]/.test(c.value)) continue;
+    const domain = typeof c.domain === "string" ? c.domain : "";
+    const path = typeof c.path === "string" ? c.path : "";
+    const prev = picked.get(c.name);
+    if (!prev) { picked.set(c.name, { value: c.value, domain, path }); continue; }
+    if (domain.length + path.length > prev.domain.length + prev.path.length) picked.set(c.name, { value: c.value, domain, path });
   }
-  return parts.join("; ");
+  return [...picked].map(([name, v]) => `${name}=${v.value}`).join("; ");
 }
 
 export class MetaConnect {

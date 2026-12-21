@@ -179,7 +179,7 @@ function checkSchema(value: unknown, schema: any, path = "arguments"): string | 
       if (schema.properties?.[key]) {
         const issue = checkSchema(part, schema.properties[key], `${path}.${key}`);
         if (issue) return issue;
-      } else if (schema.properties && schema.additionalProperties !== true) return `${path}.${key} is not allowed`;
+      } else if (schema.additionalProperties !== true && (schema.properties || schema.additionalProperties === false)) return `${path}.${key} is not allowed`;
     }
   } else if (schema.type === "array") {
     if (!Array.isArray(value)) return `${path} must be an array`;
@@ -364,9 +364,12 @@ export function parseMetaActionResponse(text: string, tools: unknown[], rawBlock
   }
   const requestedNames = response.actions.map((a: any) => a?.action);
   const asksUser = requestedNames.includes("ask_question");
-  // No action should run in a batch that needs a user answer. This also rejects
-  // an obvious question in visible prose coupled with a different tool call.
-  if ((asksUser && requestedNames.length !== 1) || (!asksUser && /[?？]/.test(response.message || ""))) {
+  // No action should run in a batch that needs a user answer. A question in the visible prose that
+  // ENDS the message is that case; a question mark in the middle is narration ("Should I also check
+  // the tests? Doing that now.") and used to kill the whole batch for no reason.
+  const messageProse = String(response.message || "").trim();
+  const endsWithQuestion = /[?？]["'”’)\]]?$/.test(messageProse);
+  if ((asksUser && requestedNames.length !== 1) || (!asksUser && endsWithQuestion)) {
     throw new Error("Meta AI mixed a question for the user with other actions. Ask the question alone and wait; no actions were run.");
   }
   const definitions = new Map<string, ToolDef>();

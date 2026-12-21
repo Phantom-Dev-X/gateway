@@ -24,7 +24,8 @@ const turns = load('src/host/turns.ts', 'tiers-turns-bundle');
 const { ArchiveStore, transcriptText } = load('src/store/archiveStore.ts', 'tiers-archive-bundle');
 const { BlobStore } = load('src/store/blobStore.ts', 'tiers-blob-bundle');
 const { RequestSummaries } = load('src/host/summaries.ts', 'tiers-summaries-bundle');
-const { AgentLoop, loadedToolNames } = load('src/agent/loop.ts', 'tiers-loop-bundle');
+const loop = load('src/agent/loop.ts', 'tiers-loop-bundle');
+const { AgentLoop, loadedToolNames } = loop;
 const P = (o = {}) => ({ autoReads: true, autoEdits: true, autoTerminal: false, confirmDestructive: true, ...o });
 
 /* ---------- command output ---------- */
@@ -295,4 +296,27 @@ test('compaction: a reused tool-call id from an earlier request still reads back
   assert.equal(comp.findHiddenText(msgs, named), old, 'and it reads back the OLD result, not the newer one sharing the id');
   // The request in progress is untouched and keeps the plain id.
   assert.equal(room.messages[6].content, fresh);
+});
+
+test('a text attachment is capped by bytes as well as characters, so a CJK file cannot break a turn', () => {
+  // 60k characters of CJK is ~180 KB of UTF-8, which the Meta bridge (80 KB body) refuses outright.
+  const cjk = '日'.repeat(60_000);
+  const block = loop.buildAttachmentBlock({ name: 'notes.txt', path: 'notes.txt', content: cjk });
+  assert.ok(Buffer.byteLength(block, 'utf8') <= 61_000, `block is ${Buffer.byteLength(block, 'utf8')} bytes`);
+  assert.match(block, /truncated: this attachment is 60000 characters \(\d+ bytes\)/);
+  assert.match(block, /read_file on "notes\.txt"/, 'still says how to get the rest');
+  // ASCII is unchanged: 60k characters are 60k bytes.
+  const ascii = 'a'.repeat(60_000);
+  assert.match(loop.buildAttachmentBlock({ name: 'a.log', content: ascii }), /a{60000}/);
+  // A small file is sent whole.
+  const small = 'hello';
+  assert.match(loop.buildAttachmentBlock({ name: 'x.txt', content: small }), /hello/);
+});
+
+test('a cut attachment never ends on half a character', () => {
+  // Emoji are 4 bytes: the cut must land on a boundary, not inside a surrogate pair.
+  const emoji = '🙂'.repeat(40_000);
+  const block = loop.buildAttachmentBlock({ name: 'e.txt', content: emoji });
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(block), 'no lone high surrogate in the block');
+  assert.ok(Buffer.byteLength(block, 'utf8') <= 61_000);
 });

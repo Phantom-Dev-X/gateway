@@ -410,3 +410,20 @@ test("a finished connect's timer cannot end a later one with 'stopped waiting'",
   assert.equal(events.some((e) => e.type === "error"), false, "and nothing claimed it timed out");
   conn.stopConnect();
 });
+
+test('one value per cookie name: the most specific cookie wins, separators are refused', () => {
+  // chrome.cookies.getAll returns the same name for several domains/paths. A header with two
+  // `datr=` entries makes the server pick whichever comes first.
+  const header = mod.cookieHeaderFrom({ cookies: [
+    { name: 'datr', value: 'for-dot-meta', domain: '.meta.ai', path: '/' },
+    { name: 'datr', value: 'for-www-meta', domain: 'www.meta.ai', path: '/' },
+    { name: 'datr', value: 'for-www-path', domain: 'www.meta.ai', path: '/chat' },
+    { name: 'ecto_1_sess', value: 'session', domain: '.meta.ai', path: '/' },
+    { name: 'ecto_1_sess', value: 'stale', domain: '.meta.ai', path: '/' },
+    { name: 'evil', value: 'x; injected=1', domain: '.meta.ai', path: '/' },
+    { name: 'nl', value: 'x\r\ny', domain: '.meta.ai', path: '/' },
+  ] });
+  assert.equal(header, 'datr=for-www-path; ecto_1_sess=session', header);
+  assert.equal(header.split('; ').filter((p) => p.startsWith('datr=')).length, 1);
+  assert.ok(!/evil|nl=/.test(header), 'a value with a separator or newline is not sent');
+});
