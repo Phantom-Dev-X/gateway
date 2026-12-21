@@ -1,0 +1,359 @@
+/* ─────────────────────────────────────────────────────────────────────────────────────────────
+   Kairo · VS Code-native skin
+   Loaded after main.css. It does not change behaviour or class names: it remaps the palette to
+   the host theme, drops the fixed phone frame, and sets IDE-appropriate type and surfaces.
+   ───────────────────────────────────────────────────────────────────────────────────────────── */
+
+/* 1. Palette → the host theme. Every component in main.css reads these tokens, so they all follow
+      Dark / Light / High Contrast without touching another rule. */
+:root {
+  color-scheme: light dark;
+  --bg: var(--vscode-editor-background, #1f1f1f);
+  --panel: var(--vscode-sideBar-background, #181818);
+  --panel2: var(--vscode-editorWidget-background, #202020);
+  --panel3: var(--vscode-input-background, #313131);
+  --line: var(--vscode-panel-border, #2b2b2b);
+  --line2: var(--vscode-widget-border, #313131);
+  --text: var(--vscode-foreground, #cccccc);
+  --muted: var(--vscode-descriptionForeground, #9d9d9d);
+  --dim: var(--vscode-disabledForeground, #6b6b6b);
+  --purple: var(--vscode-textLink-foreground, #4daafc);
+  --purple2: var(--vscode-focusBorder, #0078d4);
+  --cyan: var(--vscode-textLink-foreground, #4daafc);
+  --green: var(--vscode-testing-iconPassed, #73c991);
+  --amber: var(--vscode-charts-yellow, #cca700);
+  --red: var(--vscode-errorForeground, #f85149);
+  --shadow: none;
+}
+
+/* 2. The panel is the window. No centred phone mock, no haze, no glow. */
+body.kairo {
+  display: block;
+  padding: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--vscode-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  line-height: 1.5;
+}
+body.kairo:before { display: none; }               /* the grid haze */
+.kairo .stage { display: block; height: 100vh; padding: 0; gap: 0; }
+.kairo .window {
+  width: 100%; height: 100vh;
+  max-width: none; max-height: none; min-height: 0;
+  border: 0; border-radius: 0;
+  background: var(--bg);
+  box-shadow: none;
+}
+.kairo .window:before { display: none; }           /* the top light line */
+
+/* 3. Chrome: a 32px view toolbar and a 24px context strip. */
+.kairo .titlebar {
+  height: 32px; flex: none; padding: 0 6px 0 11px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.kairo .brand { gap: 7px; }
+.kairo .brandmark {
+  width: 14px; height: 14px; border-radius: 0; background: none; box-shadow: none;
+  color: var(--purple);
+}
+.kairo .brandmark svg { width: 14px; height: 14px; }
+.kairo .brandname { font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
+.kairo .brandmeta { display: none; }
+.kairo .titleactions { gap: 1px; }
+.kairo .iconbtn {
+  width: 22px; height: 22px; border: 0; border-radius: 4px;
+  color: var(--vscode-icon-foreground, var(--text)); opacity: .9;
+}
+.kairo .iconbtn svg { width: 14px; height: 14px; }
+.kairo .iconbtn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); opacity: 1; }
+.kairo .health-dot { width: 6px; height: 6px; margin-right: 4px; box-shadow: none; }
+
+.kairo .workspacebar {
+  height: 24px; padding: 0 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px; color: var(--muted);
+}
+.kairo .crumbs { gap: 4px; font-size: 11px; overflow: hidden; }
+.kairo .crumbs svg { width: 12px; height: 12px; opacity: .7; }
+.kairo .crumb-main { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kairo .branch {
+  font-size: 10px; padding: 0 5px; border-radius: 3px;
+  border: 1px solid var(--line2); color: var(--muted);
+}
+.kairo .filetrigger {
+  border: 0; background: none; padding: 1px 5px; border-radius: 3px;
+  font-size: 11px; color: var(--purple); gap: 4px;
+}
+.kairo .filetrigger svg { width: 12px; height: 12px; }
+.kairo .filetrigger:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); }
+
+/* other views (files, history, settings, plan) keep the same chrome */
+.kairo .viewhead { height: 30px; padding: 0 8px 0 6px; border-bottom: 1px solid var(--line); font-size: 11.5px; }
+.kairo .viewtitle { font-size: 11.5px; font-weight: 600; letter-spacing: .01em; }
+.kairo .viewmeta { font-size: 10px; color: var(--muted); }
+.kairo .backbtn { width: 22px; height: 22px; border-radius: 4px; }
+.kairo .backbtn svg { width: 14px; height: 14px; }
+.kairo .backbtn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); }
+
+/* 4. Transcript: you on the right, Kairo plain on the left. */
+.kairo .content { background: var(--bg); }
+.kairo .conversation { padding: 14px 14px 6px; }
+@media (min-width: 900px) { .kairo .conversation { padding: 16px 20px 6px; } }
+.kairo .msg { gap: 0; margin: 0 0 14px; }
+.kairo .msg .avatar { display: none; }             /* the name line does the identifying */
+.kairo .msgmain { min-width: 0; max-width: 100%; }
+.kairo .msg.user { justify-content: flex-end; }
+.kairo .msg.user .msgmain { align-items: flex-end; display: flex; flex-direction: column; max-width: 86%; }
+.kairo .msghead { margin: 0 0 5px; gap: 6px; }
+.kairo .sender { font-size: 11.5px; font-weight: 600; color: var(--text); }
+.kairo .modechip {
+  font-size: 9.5px; letter-spacing: .06em; padding: 0 4px; border-radius: 3px;
+  border: 1px solid var(--line2); color: var(--muted); background: none;
+}
+.kairo .userbubble {
+  padding: 7px 11px; border-radius: 10px 10px 3px 10px; text-align: left;
+  font-size: var(--vscode-font-size, 13px); line-height: 1.5; color: var(--text);
+  background: var(--vscode-list-inactiveSelectionBackground, #37373d);
+  border: 1px solid var(--vscode-input-border, transparent);
+  white-space: pre-wrap;
+}
+.kairo .bubble { font-size: var(--vscode-font-size, 13px); line-height: 1.55; color: var(--text); }
+.kairo .bubble :is(p, ul, ol) { margin: 0 0 8px; }
+.kairo .bubble :is(p, ul, ol):last-child { margin-bottom: 0; }
+.kairo .bubble a { color: var(--purple); text-decoration: none; }
+.kairo .bubble a:hover { text-decoration: underline; }
+.kairo .msg-attachments { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; justify-content: flex-end; }
+.kairo .msg-attachments span {
+  font-size: 11px; padding: 2px 7px; border-radius: 5px;
+  border: 1px solid rgba(127, 127, 127, .34); background: rgba(127, 127, 127, .14); color: var(--text);
+}
+.kairo .msgfoot { margin: 4px 0 0; gap: 8px; font-size: 10.5px; color: var(--muted); opacity: 0; transition: opacity .12s; }
+.kairo .msg:hover .msgfoot, .kairo .msgfoot:focus-within { opacity: 1; }
+.kairo .msg.user .msgfoot { justify-content: flex-end; }
+.kairo .msgmodel { font-size: 10.5px; color: var(--muted); }
+.kairo .date-divider {
+  display: flex; align-items: center; gap: 8px; margin: 4px 0 12px;
+  font-size: 10px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted);
+}
+.kairo .date-divider:before, .kairo .date-divider:after { content: ""; height: 1px; flex: 1; background: var(--line); }
+
+/* 5. Thinking and the work log become quiet one-line rows you can open. */
+.kairo .thinking-row { margin: 0 0 4px; }
+.kairo .thinking-bubble {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; border-radius: 0;
+  background: none; color: var(--muted); font-size: 11.5px;
+}
+.kairo .thinking-mark i { background: var(--purple); }
+.kairo .worklog {
+  margin: 0 0 8px; max-width: none; border: 0; border-radius: 0; background: none;
+}
+.kairo .worklog-head {
+  padding: 1px 6px 1px 0; border: 0; background: none; border-radius: 4px;
+  font-size: 11.5px; color: var(--text); gap: 6px; width: fit-content;
+}
+.kairo .worklog-head:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .25)); }
+.kairo .worktitle { font-size: 11.5px; font-weight: 400; color: var(--text); }
+.kairo .workstate { font-size: 10.5px; color: var(--muted); }
+.kairo .workchev, .kairo .worklog-head svg { width: 10px; height: 10px; color: var(--muted); }
+.kairo .workpulse { width: 5px; height: 5px; background: var(--purple); box-shadow: none; }
+.kairo .workbody { padding: 3px 0 2px 10px; margin-left: 4px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; }
+.kairo .workrow { padding: 0; border: 0; background: none; font-size: 11.5px; gap: 6px; }
+.kairo .workrow:hover { background: none; }
+.kairo .rowstate { width: auto; font-size: 10px; color: var(--green); }
+.kairo .rowlabel { font-size: 11.5px; color: var(--text); }
+.kairo .rowdetail { font-size: 10.5px; color: var(--muted); }
+
+.kairo .note-row {
+  margin: 6px 0; padding: 5px 9px; border-radius: 5px; font-size: 11.5px;
+  border: 1px solid var(--line2); background: var(--panel2); color: var(--muted);
+  border-left: 2px solid var(--amber);
+}
+.kairo .error-row {
+  margin: 6px 0; padding: 6px 9px; border-radius: 5px; font-size: 11.5px;
+  border: 1px solid var(--line2); border-left: 2px solid var(--red);
+  background: var(--panel2); color: var(--text);
+}
+.kairo .resume-row { margin: 6px 0; }
+.kairo .error-actions { gap: 6px; margin-top: 6px; }
+
+/* 6. Code blocks: host code colour, hairline, copy on the right. */
+.kairo .code-block {
+  margin: 8px 0; border: 1px solid var(--line2); border-radius: 5px; overflow: hidden;
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, .08));
+}
+.kairo .code-head {
+  min-height: 24px; padding: 2px 4px 2px 9px; font-size: 10.5px; color: var(--muted);
+  border-bottom: 1px solid var(--line2); background: none; text-transform: none; letter-spacing: 0;
+}
+.kairo .code-block pre, .kairo .code-block code {
+  font-family: var(--vscode-editor-font-family, ui-monospace, Menlo, Consolas, monospace);
+  font-size: var(--vscode-editor-font-size, 12px); line-height: 1.55;
+}
+.kairo .code-block pre { margin: 0; padding: 8px 9px; overflow-x: auto; }
+.kairo .mini-copy { font-size: 11px; color: var(--muted); border: 0; background: none; padding: 0 4px; height: 20px; border-radius: 3px; }
+.kairo .mini-copy:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); color: var(--text); }
+.kairo .fileref { color: var(--purple); border-bottom: 1px dotted currentColor; }
+
+/* 7. Cards: bordered widgets, badge in the header, actions bottom-right. */
+.kairo .interaction-card {
+  margin: 0 0 12px; max-width: none; border: 1px solid var(--line2); border-radius: 5px;
+  background: var(--panel2); overflow: hidden;
+}
+.kairo .interaction-head {
+  min-height: 28px; padding: 0 9px; font-size: 12px; font-weight: 600;
+  border-bottom: 1px solid var(--line2);
+}
+.kairo .interaction-head svg { width: 13px; height: 13px; color: var(--muted); }
+.kairo .approval-state {
+  margin-left: auto; font-size: 9.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
+  padding: 1px 5px; border-radius: 3px; border: 1px solid currentColor; background: none;
+}
+.kairo .interaction-body { padding: 9px 10px; gap: 8px; }
+.kairo .interaction-desc { font-size: 11.5px; color: var(--muted); margin: 0; }
+.kairo .copy-wrap { border: 1px solid var(--line2); border-radius: 4px; background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, .08)); }
+.kairo .args-preview {
+  font-family: var(--vscode-editor-font-family, ui-monospace, Menlo, Consolas, monospace);
+  font-size: 11.5px; line-height: 1.55; max-height: 132px; overflow: auto; padding: 6px 8px; margin: 0;
+}
+.kairo .terminal-command { font-size: 11.5px; padding: 5px 7px; }
+.kairo .terminal-command .prompt { color: var(--green); }
+.kairo .terminal-meta { font-size: 10.5px; color: var(--muted); gap: 10px; }
+.kairo .risk-banner { font-size: 11px; color: var(--amber); border-color: var(--line2); background: none; padding: 5px 7px; }
+.kairo .approval-actions { gap: 6px; justify-content: flex-end; margin-top: 0; }
+.kairo .terminal-output { border: 1px solid var(--line2); border-radius: 4px; background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, .08)); }
+.kairo .terminal-output-head { font-size: 10px; letter-spacing: .06em; color: var(--muted); padding: 2px 6px; border-color: var(--line2); background: none; }
+.kairo .terminal-output pre { font-family: var(--vscode-editor-font-family, ui-monospace, Menlo, Consolas, monospace); font-size: 11.5px; line-height: 1.5; padding: 6px 8px; margin: 0; max-height: 120px; overflow: auto; }
+
+/* 8. Buttons: VS Code primary / secondary, 2px radius, 24px tall. */
+.kairo .btn {
+  height: 24px; padding: 0 11px; border-radius: 2px; font-size: 12px;
+  border: 1px solid transparent; display: inline-flex; align-items: center; gap: 5px;
+  background: var(--vscode-button-secondaryBackground, #313131);
+  color: var(--vscode-button-secondaryForeground, #cccccc);
+}
+.kairo .btn:hover { background: var(--vscode-button-secondaryHoverBackground, #3c3c3c); }
+.kairo .btn.primary { background: var(--vscode-button-background, #0078d4); color: var(--vscode-button-foreground, #fff); }
+.kairo .btn.primary:hover { background: var(--vscode-button-hoverBackground, #026ec1); }
+.kairo .btn.danger { background: var(--vscode-button-secondaryBackground, #313131); color: var(--vscode-errorForeground, #f85149); }
+.kairo .btn.danger:hover { background: var(--vscode-button-secondaryHoverBackground, #3c3c3c); }
+.kairo .btn.small { height: 24px; padding: 0 11px; font-size: 12px; }
+
+/* 9. Composer: pinned, bordered input surface, send bottom-right. */
+.kairo .composer-wrap { padding: 0 12px 8px; background: var(--bg); }
+.kairo .composer {
+  padding: 4px; border-radius: 6px; background: var(--vscode-input-background, #313131);
+  border: 1px solid var(--vscode-input-border, #3c3c3c); box-shadow: none;
+  transition: border-color .1s, box-shadow .1s;
+}
+.kairo .composer:focus-within {
+  border-color: var(--vscode-focusBorder, #0078d4);
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder, #0078d4);
+}
+.kairo .composer textarea {
+  min-height: 30px; max-height: 160px; padding: 5px 6px 2px; resize: none;
+  font-size: var(--vscode-font-size, 13px); line-height: 1.45;
+  color: var(--vscode-input-foreground, #cccccc);
+}
+.kairo .composer textarea::placeholder { color: var(--vscode-input-placeholderForeground, #989898); }
+.kairo .composerbottom { padding: 2px 2px 1px 0; }
+.kairo .composercontrols { gap: 2px; }
+.kairo .composerend { gap: 2px; }
+.kairo .modes { gap: 0; border: 0; background: none; padding: 0; }
+.kairo .modebtn {
+  height: 22px; padding: 0 7px; border-radius: 4px; border: 0; background: none;
+  font-size: 11.5px; color: var(--muted); gap: 4px;
+}
+.kairo .modebtn svg { width: 11px; height: 11px; }
+.kairo .modebtn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); color: var(--text); }
+.kairo .modebtn.active { background: none; color: var(--text); font-weight: 600; box-shadow: none; }
+.kairo .modelbtn {
+  height: 22px; padding: 0 6px; border-radius: 4px; border: 0; background: none;
+  font-size: 11.5px; color: var(--muted); gap: 4px;
+}
+.kairo .modelbtn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); color: var(--text); }
+.kairo .modelbtn svg { width: 10px; height: 10px; }
+.kairo .modeldot { width: 5px; height: 5px; background: var(--green); box-shadow: none; }
+.kairo .sendbtn {
+  width: 26px; height: 26px; border-radius: 4px; display: grid; place-items: center;
+  background: var(--vscode-button-background, #0078d4); color: var(--vscode-button-foreground, #fff);
+  box-shadow: none;
+}
+.kairo .sendbtn svg { width: 13px; height: 13px; }
+.kairo .sendbtn:hover { background: var(--vscode-button-hoverBackground, #026ec1); }
+.kairo .sendbtn:disabled { opacity: .45; }
+.kairo .sendbtn.stoponlybtn { background: var(--vscode-inputValidation-errorBackground, #5a1d1d); color: var(--red); border: 1px solid var(--red); }
+.kairo .micbtn { width: 26px; height: 26px; border-radius: 4px; color: var(--muted); }
+.kairo .micbtn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); color: var(--text); }
+
+/* 10. Banners and overlays inherit the palette. */
+.kairo .others-banner, .kairo .queue-box, .kairo .attach-row {
+  border: 1px solid var(--line2); border-radius: 5px; background: var(--panel2);
+  font-size: 11.5px; color: var(--muted); margin-bottom: 6px;
+}
+.kairo .attach-row .chip, .kairo .queue-box .qitem { font-size: 11px; border-radius: 4px; }
+.kairo .drop-overlay {
+  border: 1px dashed var(--vscode-focusBorder, #0078d4); border-radius: 6px;
+  background: color-mix(in srgb, var(--vscode-focusBorder, #0078d4) 12%, transparent);
+  font-size: 12px; color: var(--text);
+}
+.kairo .dropdown {
+  border: 1px solid var(--line2); border-radius: 4px; background: var(--panel2);
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, .36));
+  padding: 4px; font-size: 12px;
+}
+.kairo .menuitem { height: 22px; padding: 0 8px; border-radius: 3px; font-size: 12px; color: var(--text); }
+.kairo .menuitem:hover { background: var(--vscode-list-hoverBackground, rgba(90, 93, 94, .31)); }
+.kairo .drop-label { font-size: 10px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); padding: 2px 8px 4px; }
+.kairo .lightbox { background: rgba(0, 0, 0, .78); }
+.kairo .page-shots img { border: 1px solid var(--line2); border-radius: 4px; }
+
+/* 11. Scrollbars follow the host. */
+.kairo ::-webkit-scrollbar { width: 10px; height: 10px; }
+.kairo ::-webkit-scrollbar-thumb { background: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, .4)); }
+.kairo ::-webkit-scrollbar-thumb:hover { background: var(--vscode-scrollbarSlider-hoverBackground, rgba(100, 100, 100, .7)); }
+.kairo ::-webkit-scrollbar-track { background: transparent; }
+
+/* 12. Work rows: the old markup puts the label and its detail on separate lines; one line each. */
+.kairo .workbody { padding: 3px 0 2px 10px; }
+.kairo .workrow {
+  display: flex; align-items: baseline; gap: 6px;
+  padding: 1px 0; font-size: 11.5px; line-height: 1.5; color: var(--text);
+}
+.kairo .workrow .rowstate { flex: none; width: 12px; text-align: center; font-size: 10px; }
+.kairo .workrow .rowlabel {
+  font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.kairo .workrow .rowdetail { margin-left: auto; flex: none; font-size: 10.5px; color: var(--muted); }
+
+/* 13. Narrow panels: one mode chip, no hint line, tighter padding — same as the approved preview. */
+@media (max-width: 430px) {
+  .kairo .conversation { padding: 12px 10px 4px; }
+  .kairo .composer-wrap { padding: 0 8px 6px; }
+  .kairo .brandname { display: none; }
+  .kairo .modebtn:not(.active) { display: none; }
+  .kairo .msg.user .msgmain { max-width: 92%; }
+  .kairo .interaction-card, .kairo .worklog { margin-left: 0; }
+}
+
+/* 14. Requests wait above the composer. They take their place in the transcript once answered. */
+.kairo .dock-requests {
+  display: flex; flex-direction: column; gap: 6px;
+  margin: 0 0 6px; max-height: 46vh; overflow-y: auto;
+}
+.kairo .dock-requests:empty { display: none; }
+.kairo .dock-requests .interaction-card {
+  margin: 0; border-left: 2px solid var(--amber); box-shadow: none;
+}
+.kairo .dock-requests .interaction-card.auto { border-left-color: var(--purple); }
+.kairo .dock-requests .interaction-desc { font-size: 11.5px; }
+
+/* 15. A resolved request read back from the transcript keeps the calmer surface. */
+.kairo .conversation .interaction-card { border-left: 1px solid var(--line2); }
+
+/* 16. Dock buttons read right-to-left in importance: the primary action sits on the right. */
+.kairo .dock-requests .approval-actions { flex-direction: row-reverse; justify-content: flex-start; }
+.kairo .dock-requests .feedback-row { flex-direction: row-reverse; }

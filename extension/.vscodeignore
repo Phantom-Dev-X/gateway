@@ -15,3 +15,5 @@ tests/**
 pnpm-lock.yaml
 pnpm-workspace.yaml
 .kairo/**
+preview/**
+preview

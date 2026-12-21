@@ -3,7 +3,7 @@ import { ICON } from "../core/icons";
 import { record } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
-import { append, bumpThinking, scrollDown, takeStepNote } from "../chat/conversation";
+import { append, bumpThinking, mountRequest, scrollDown, settleRequest, takeStepNote } from "../chat/conversation";
 import { attachStepNote } from "../chat/stepNotes";
 import { addReview, closeReview, restoreReviewButton } from "./review";
 import { closeAllCountdowns, discardCountdowns, endCountdown, registerCountdown } from "./countdown";
@@ -96,7 +96,9 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
       registerCountdown(callId, card, () => decide(callId, true, "once"), "runs");
     }
   }
-  append(card, true);
+  // A command that runs by itself is not waiting for anything: it belongs in the transcript at once.
+  if (status === "auto") append(card, true);
+  else mountRequest(card);
 }
 
 /** The auto-approve countdown ran out: the command runs (the host already approved it). */
@@ -153,6 +155,7 @@ function decide(callId: string, approved: boolean, scope: "once" | "session" = "
     entry.status = "rejected";
     if (!silent) toast("Command rejected");
   }
+  settleRequest(card);   // answered: the card takes its place in the transcript
   if (silent) return;
   send({ type: "approve", callId, approved, scope, ...(feedback ? { feedback } : {}) });
   bumpThinking(approved ? "Running" : feedback ? "Adjusting" : "Continuing");

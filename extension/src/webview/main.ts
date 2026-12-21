@@ -137,6 +137,7 @@ function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[],
     discardQuestions();
     discardTerminals();
     discardApprovals();
+    chat.clearDock();
     discardPlans();
     resetPlanViews();
     toolArgs.clear();

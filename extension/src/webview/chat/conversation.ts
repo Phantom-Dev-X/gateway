@@ -39,6 +39,28 @@ export function append(node: HTMLElement, force = false) {
   return node;
 }
 
+/**
+ * A request that is waiting for an answer floats above the composer instead of sitting inline, so
+ * you never scroll to find it and the transcript stays a record of what happened.
+ */
+export function mountRequest(node: HTMLElement) {
+  const dock = document.getElementById("dockRequests");
+  if (!dock) { append(node, true); return; }
+  dock.appendChild(node);
+}
+
+/** Drop whatever is waiting in the dock: those cards belong to the chat being left. */
+export function clearDock() {
+  const dock = document.getElementById("dockRequests");
+  if (dock) dock.innerHTML = "";
+}
+
+/** Its answer arrived (or the run ended): the card takes its place in the transcript. */
+export function settleRequest(node: HTMLElement) {
+  const dock = document.getElementById("dockRequests");
+  if (dock && dock.contains(node)) append(node, true);
+}
+
 export function dateDivider(text: string) {
   return append(el("div", "date-divider", esc(text)));
 }

@@ -1,7 +1,7 @@
 import { $, el, esc } from "../core/dom";
 import { ICON } from "../core/icons";
 import { send } from "../core/vscode";
-import { append, bumpThinking, noteForCall } from "../chat/conversation";
+import { append, bumpThinking, mountRequest, noteForCall, settleRequest } from "../chat/conversation";
 import { describeTool } from "../chat/toolLabels";
 import { attachStepNote } from "../chat/stepNotes";
 import { addReview, closeAllReviews, closeReview, discardReviews } from "./review";
@@ -45,6 +45,7 @@ function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts
     st.style.color = approved ? "var(--green)" : feedback ? "var(--amber)" : "var(--red)";
     actions.innerHTML = `<span class="answer-sent"${approved ? "" : feedback ? ' style="color:var(--amber)"' : ' style="color:#f3b3ba"'}>${approved ? "Approved." : feedback ? "Not run. Kairo got the reviewer's findings and will check them before proposing again." : "Denied — Kairo will continue without it."}</span>`;
     if (approved) ran.set(callId, c);
+    settleRequest(c);
     if (silent) return;
     send({ type: "approve", callId, approved, ...(scope ? { scope } : {}), ...(feedback ? { feedback } : {}) });
     bumpThinking(feedback ? "Fixing" : "Continuing");
@@ -64,7 +65,7 @@ function wire(callId: string, c: HTMLElement, allowLabel: string, opts: WireOpts
   registerCountdown(callId, c, () => finish(true), opts.verb);
   attachStepNote($(".interaction-head", c) as HTMLElement, noteForCall(callId), (panel) => $(".interaction-body", c).prepend(panel));
   open.set(callId, c);
-  append(c, true);
+  mountRequest(c);
 }
 
 /** After an approved card ran: "Done" or what went wrong (e.g. the SQL failed, so nothing was saved). */
@@ -184,6 +185,7 @@ export function closeOpenApprovals() {
     const st = $(".approval-state", c) as HTMLElement;
     st.textContent = "STOPPED";
     $(".approval-actions", c).innerHTML = "";
+    settleRequest(c);
   }
   open.clear();
 }
