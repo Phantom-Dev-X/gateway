@@ -1,0 +1,155 @@
+/**
+ * Meta AI (logged in) transport — the same DGW socket as anonymous, but authenticated with the
+ * user's meta.ai cookies, and with Thinking mode on.
+ *
+ * Everything hard about this is already solved inside the vendored client: `ecto_1_sess` is a
+ * cookie, but the socket wants a short-lived `ecto1:` token, and `AuthBase._getIdentity()` mints
+ * a fresh one from the site's server-rendered HTML on every connection. So the user only ever
+ * pastes cookies, never a token, and a token that goes stale is retried automatically.
+ *
+ * Two consequences the user must be told about, and which the command text repeats:
+ *  - cookies expire (hours to days), so the login has to be refreshed now and then;
+ *  - meta.ai has no temporary chat, so conversations created here appear in the account's
+ *    history. Use a throwaway Meta account, not the one tied to your email and photos.
+ */
+import { createRequire } from "module";
+import { repairJsonText, type MetaAnonClient, type MetaAnonReply } from "./meta-anon";
+
+const requireCjs = createRequire(__filename);
+
+/** Cookies are held here because the provider registry has no access to VS Code's secrets API. */
+let cookies: string | null = null;
+export function setMetaLoginCookies(value: string | null): void {
+  cookies = (value || "").trim() || null;
+}
+export function hasMetaLoginCookies(): boolean {
+  return !!cookies;
+}
+
+/** What to tell the user when the model is picked before a login is pasted. */
+export function missingMetaLoginMessage(): string {
+  return (
+    "Meta AI Thinking needs your meta.ai login. Run “Kairo: Set Meta AI cookies” from the command " +
+    "palette, paste the cookie header from a browser where meta.ai is signed in (it needs at least " +
+    "`datr` and `ecto_1_sess`), then try again. Use a throwaway Meta account: everything you send " +
+    "here is stored in that account's chat history."
+  );
+}
+
+/** Reject input that clearly cannot work, before a network round trip. */
+export function cookieProblem(value: string | null): string | null {
+  const text = (value || "").trim();
+  if (!text) return "Paste the cookies from a browser signed in to meta.ai.";
+  if (text.length > 20000) return "That is far longer than a meta.ai cookie header. Paste only the cookie header.";
+  const has = (name: string) => new RegExp(`(^|[;\\s"'{])${name}\\s*=`, "i").test(text);
+  if (!has("datr")) return "These cookies have no `datr`. Copy the whole cookie header from a signed-in meta.ai tab.";
+  if (!has("ecto_1_sess")) return "These cookies have no `ecto_1_sess`. That is the session cookie — sign in on meta.ai and copy again.";
+  return null;
+}
+
+function loadAuth(): { AuthChat: new (opts: any) => any } {
+  const g = globalThis as any;
+  if (typeof g.WebSocket !== "function") {
+    // node18 (VS Code's host) has no global WebSocket; static requires so esbuild inlines both.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    g.WebSocket = require("ws");
+  }
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const lib = require("../vendor/metaai-reversed/index.js");
+  if (!lib || typeof lib.AuthChat !== "function") throw new Error("The vendored metaai-reversed client is missing AuthChat.");
+  return lib as { AuthChat: new (opts: any) => any };
+}
+
+export type MetaMode = "instant" | "thinking";
+
+/** Turn the client's error strings into something a person can act on. */
+export function explainAuthError(err: any): string {
+  const text = String((err && err.message) || err || "").trim();
+  if (/no access token|NOT_LOGGED_IN/i.test(text)) {
+    return "your meta.ai cookies are expired or not a logged-in session. Open meta.ai, sign in, copy the cookies again, and run “Kairo: Set Meta AI cookies”.";
+  }
+  if (/BOT_CHECK_REPEATED|__rd_verify_/i.test(text)) {
+    return "meta.ai's bot check refused this connection. It is tied to your IP — try again shortly, from a normal home connection.";
+  }
+  if (/4003|rejected the access token/i.test(text)) {
+    return "meta.ai rejected the connection token. This clears itself on the next turn; if it keeps happening, paste fresh cookies.";
+  }
+  if (/GLOBAL_RATE_LIMITED/i.test(text)) return "meta.ai is rate limiting this account. Wait a little and try again.";
+  return text.slice(0, 400);
+}
+
+/**
+ * Logged-in chat with the same shape as the anonymous client, plus Thinking mode and its
+ * reasoning stream.
+ */
+export class AuthMetaChat implements MetaAnonClient {
+  private chat: any = null;
+  /** The last reply exactly as Meta sent it, for diagnostics (never sent anywhere). */
+  lastRaw = "";
+
+  constructor(private readonly mode: MetaMode = "thinking") {}
+
+  private instance(): any {
+    if (!this.chat) {
+      const problem = cookieProblem(cookies);
+      if (problem) throw new Error(problem);
+      this.chat = new (loadAuth().AuthChat)({ cookies: cookies!, mode: this.mode });
+    }
+    return this.chat;
+  }
+
+  async ask(
+    prompt: string,
+    opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void } = {},
+  ): Promise<MetaAnonReply> {
+    if (opts.signal?.aborted) {
+      const e: any = new Error("The request was stopped.");
+      e.name = "AbortError";
+      throw e;
+    }
+    const chat = this.instance();
+    const options: any = { mode: this.mode };
+    if (opts.conversationId) options.conversationId = opts.conversationId;
+    if (opts.onReasoning) {
+      // The client reports the growing thinking text as deltas; pass them straight through.
+      options.onThinking = ({ text }: { text: string }) => { try { opts.onReasoning!(text); } catch { /* UI */ } };
+    }
+    const raw = await chat.complete(prompt, options);
+    const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+    this.lastRaw = text;
+    const fixed = repairJsonText(text);
+    return { text: fixed.text, repaired: fixed.repaired, conversationId: chat._lastResponse?.conversationId || null };
+  }
+
+  /** The thinking text of the last turn (for the reasoning pane, when it was not streamed). */
+  get thinking(): string {
+    const blocks = this.chat?._lastResponse?.thinking;
+    return Array.isArray(blocks) ? blocks.map((b: any) => b?.body || "").join("\n\n") : "";
+  }
+
+  reset(): void {
+    try { this.chat?.resetSession?.(); } catch { /* already gone */ }
+  }
+
+  close(): void {
+    try { this.chat?.close?.(); } catch { /* already gone */ }
+    this.chat = null;
+  }
+}
+
+/**
+ * Check cookies without spending a chat turn: this is the same identity load every connection
+ * does, so it answers the only question that matters — is this session still good?
+ */
+export async function verifyMetaLoginCookies(value: string = cookies || ""): Promise<{ ok: boolean; error?: string }> {
+  const problem = cookieProblem(value);
+  if (problem) return { ok: false, error: problem };
+  try {
+    const chat = new (loadAuth().AuthChat)({ cookies: value.trim(), mode: "instant" });
+    const identity = await chat._getIdentity();
+    if (!identity || !identity.accessToken) return { ok: false, error: "meta.ai did not return a session token. Sign in again and copy fresh cookies." };
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: explainAuthError(err) };
+  }
+}

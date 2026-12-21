@@ -23,6 +23,7 @@ export class GatewayClient {
     // Anonymous Meta chats are per Kairo chat and hold an open socket each: drop them with the
     // rest of Meta's continuity state so closing a chat cannot leave a socket behind.
     this.providers.meta_anon.resetMetaContext();
+    this.providers.meta_login.resetMetaContext();
   }
   logMetaToolError(rejected: boolean, name: string, output: string) { this.providers.meta.logMetaToolError(rejected, name, output); }
 

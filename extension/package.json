@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.99",
+  "version": "0.17.0",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -128,6 +128,18 @@
       {
         "command": "kairo.metaCaptureStatus",
         "title": "Kairo: Meta AI capture status"
+      },
+      {
+        "command": "kairo.setMetaLogin",
+        "title": "Kairo: Set Meta AI cookies (Thinking mode)"
+      },
+      {
+        "command": "kairo.checkMetaLogin",
+        "title": "Kairo: Check Meta AI login"
+      },
+      {
+        "command": "kairo.clearMetaLogin",
+        "title": "Kairo: Remove Meta AI login"
       }
     ],
     "keybindings": [

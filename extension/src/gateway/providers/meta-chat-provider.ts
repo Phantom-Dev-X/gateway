@@ -1,0 +1,298 @@
+import { buildDeltaPrompt, toolNameMap } from "../deepseek";
+import { parseDeepSeekActionReply } from "../deepseek-reply";
+import { closeTruncatedJson, isCutOffJson, repairJsonText, type MetaAnonClient, type MetaAnonReply } from "../meta-anon";
+import type { ModelBackend } from "../../shared/models";
+import type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
+
+const { buildChatGPTPrompt: buildPrompt } = require("../chatgpt-prompt.cjs") as {
+  buildChatGPTPrompt: (messages: unknown[], tools: unknown[]) => string;
+};
+
+/**
+ * Long files are the one thing Meta gets wrong at size. It does not have a reply cap (a 57 KB
+ * reply arrived intact), but its long replies are the ones that come back with invalid escapes
+ * or stop one framing step early — measured on 6-7 KB file bodies, not on chat.
+ *
+ * So the model is told, once per conversation, to use Kairo's existing draft tools: numbered
+ * chunks of at most ~120 lines, written one action at a time, assembled by draft_file_chunk and
+ * landed with one apply_file_draft. Each reply stays small, and a cut-off chunk costs one
+ * chunk rather than the whole file.
+ */
+const FILE_NOTE = [
+  "",
+  "## Files longer than about 150 lines",
+  "Do not put a whole long file in a single reply: keep every reply small (well under 4000 characters).",
+  'If draft_file_chunk is not already in your tool list, call load_tools with ["draft_file_chunk","apply_file_draft"] once.',
+  "Then send the file as numbered chunks (chunk_index 1, 2, 3 … with a fixed total_chunks), one chunk per action,",
+  "each at most ~120 lines. Chunks concatenate exactly, so include every line break.",
+  "Chunk 1 opens the file. The LAST chunk must finish it — every tag and brace closed, nothing left dangling.",
+  "When the last chunk is in, call apply_file_draft.",
+  "Never pad a file with filler lines or empty comments to reach a line count; write real content, and if a size is",
+  "asked for, reach it with real markup and real code.",
+  "Chunks must agree with each other: define shared classes and variables in chunk 1 and reuse them exactly.",
+  "If you are unsure what you already wrote, call draft_file_chunk with inspect:true to read the draft back",
+  "(up to 12,000 characters per call) instead of guessing or starting over.",
+  "",
+].join("\n");
+
+/**
+ * Deltas carry only the turns that are new, so the long note above is sent once per conversation.
+ * Long-file work still needs the rule present on the turn that starts a file, so a one-line
+ * reminder rides along — small enough that it never dominates a delta.
+ */
+const DELTA_NOTE =
+  "\n## Reminder\nFor a file over ~150 lines: draft_file_chunk in order (chunk_index 1..total, ≤120 lines each), " +
+  "then apply_file_draft. inspect:true reads the draft back if you are unsure what you already wrote.\n";
+
+/** How many times one reply may be completed before the turn is declared broken. */
+const MAX_CONTINUATIONS = 3;
+
+interface ChatState {
+  client: MetaAnonClient;
+  /** Meta's conversation for this Kairo chat; null until the first successful turn. */
+  conversationId: string | null;
+  /** How many of Kairo's messages Meta has already seen in that conversation. */
+  sentUpTo: number;
+}
+
+/**
+ * Meta AI, anonymously — no Chrome, no account, no cookie, nothing to get rate limited by
+ * account.
+ *
+ * Sessions: a meta.ai tab remembers its conversation until you refresh it, and this behaves the
+ * same way. One conversation per Kairo chat, one client per conversation, and only the turns
+ * added since the last send travel on the wire. When the conversation is gone (new chat, a
+ * dropped socket, a reply that poisoned it, or Kairo trimming history) the next turn sends the
+ * full prompt into a fresh conversation, so nothing is ever lost — it just costs one full send.
+ */
+export interface MetaChatConfig {
+  /** Which model id family this serves. */
+  backend: ModelBackend;
+  /** Short label shown in the chat ("Meta AI · anonymous"). */
+  label: string;
+  /** Name reported as the answering model. */
+  modelName: string;
+  /** Written in front of error text, so a failure says which transport failed. */
+  where: string;
+  /** Creates one client per Kairo chat. Injected by tests. */
+  makeClient: () => MetaAnonClient;
+  /** Returns a message when the transport cannot run at all (e.g. no cookies yet), else null. */
+  unavailable?: () => string | null;
+}
+
+export class MetaChatProvider implements ModelProvider {
+  readonly backend: ModelBackend;
+  private readonly chats = new Map<string, ChatState>();
+
+  constructor(private readonly config: MetaChatConfig) {
+    this.backend = config.backend;
+  }
+
+  private get makeClient(): () => MetaAnonClient { return this.config.makeClient; }
+
+  private stateFor(chatId: string): ChatState {
+    let st = this.chats.get(chatId);
+    if (!st) { st = { client: this.makeClient(), conversationId: null, sentUpTo: 0 }; this.chats.set(chatId, st); }
+    return st;
+  }
+
+  private dropChat(chatId: string): void {
+    try { this.chats.get(chatId)?.client.close(); } catch { /* already gone */ }
+    this.chats.delete(chatId);
+  }
+
+  /** Forget every Meta conversation (used when a chat is deleted or the provider is reset). */
+  resetMetaContext(): void {
+    for (const id of [...this.chats.keys()]) this.dropChat(id);
+  }
+
+  async chat(body: ChatRequestBody, callbacks: ChatCallbacks, signal?: AbortSignal): Promise<ChatResult> {
+    const chatId = body.gateway_meta_chat_id || "default";
+    const tools = Array.isArray(body.tools) ? body.tools : [];
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    if (!messages.length) throw new Error("Nothing to send: the conversation is empty.");
+    const unavailable = this.config.unavailable?.();
+    if (unavailable) throw new Error(unavailable);
+
+    const st = this.stateFor(chatId);
+    // History went backwards (Kairo trimmed or compacted it): the delta would be wrong, so
+    // start a new conversation with the full prompt instead.
+    const trimmed = messages.length < st.sentUpTo;
+    const fresh = !st.conversationId || trimmed;
+
+    let repairedTotal = 0;
+    let tailRestored = "";
+    let continuations = 0;
+
+    const parse = (raw: string) => parseDeepSeekActionReply(raw, tools);
+    const reasonFor = (err: any) =>
+      String((err && err.message) || err || "invalid reply").replace(/\s+/g, " ").slice(0, 400);
+
+    /** Parse, restoring a missing envelope tail before giving up on the reply. */
+    const attempt = (text: string): ReturnType<typeof parse> | Error => {
+      try {
+        return parse(text);
+      } catch (first: any) {
+        const tail = closeTruncatedJson(text);
+        if (tail) {
+          try {
+            const ok = parse(tail.text);
+            tailRestored = tail.added;
+            return ok;
+          } catch { /* fall through to the original reason */ }
+        }
+        return first;
+      }
+    };
+
+    let sawReasoning = false;
+    const onReasoning = callbacks.onReasoning
+      ? (text: string) => { if (text) { sawReasoning = true; try { callbacks.onReasoning!(text); } catch { /* UI */ } } }
+      : undefined;
+    const ask = async (prompt: string, conversationId: string | null): Promise<string> => {
+      const reply: MetaAnonReply = await st.client.ask(prompt, { signal, conversationId, onReasoning });
+      repairedTotal += reply.repaired;
+      const again = repairJsonText(reply.text);
+      repairedTotal += again.repaired;
+      st.conversationId = reply.conversationId || st.conversationId;
+      return again.text;
+    };
+
+    try {
+      // ---- the turn itself: full prompt for a new conversation, delta when it continues ----
+      let prompt: string;
+      let nextSentUpTo: number;
+      if (fresh) {
+        prompt = buildPrompt(messages, tools) + FILE_NOTE;
+        nextSentUpTo = messages.length;
+      } else {
+        prompt = withDeltaNote(messages.slice(st.sentUpTo), tools);
+        nextSentUpTo = messages.length;
+      }
+
+      let reply = await ask(prompt, fresh ? null : st.conversationId);
+      let parsed = attempt(reply);
+
+      // ---- a reply that stopped mid-file: finish it in pieces rather than lose the turn ----
+      // The reply is the judge of how the pieces join: a continuation may repeat the tail it
+      // already sent, so every plausible overlap is tried and the first one that parses wins.
+      while (parsed instanceof Error && continuations < MAX_CONTINUATIONS && isCutOffJson(reply)) {
+        continuations++;
+        const more = await ask(
+          "Your last reply stopped in the middle. Continue from EXACTLY where it ended — output only " +
+          "the remaining characters, no repetition, no commentary, no fences.",
+          st.conversationId,
+        );
+        let stitched = false;
+        for (const candidate of joinCandidates(reply, more)) {
+          const tryParsed = attempt(candidate);
+          if (!(tryParsed instanceof Error)) {
+            reply = candidate;
+            parsed = tryParsed;
+            stitched = true;
+            break;
+          }
+        }
+        if (!stitched) reply = reply + more;
+      }
+
+      // ---- one correction round: Meta's failures here are formatting, not comprehension ----
+      if (parsed instanceof Error) {
+        callbacks.onChatGPTCorrection?.(reasonFor(parsed));
+        const correction = [
+          "Your last reply could not be used: " + reasonFor(parsed),
+          "Send the SAME content again as exactly one bare JSON object. Keep every string intact but",
+          'escape backslashes properly: inside a JSON string a backslash may only appear before " \\ / b f n r t or u.',
+          "No Markdown fences, no commentary.",
+        ].join(" ");
+        reply = await ask(correction, st.conversationId);
+        parsed = attempt(reply);
+      }
+
+      // ---- last resort: that conversation is poisoned or unrecognised; rebuild it in full ----
+      if (parsed instanceof Error && !fresh) {
+        callbacks.onChatGPTCorrection?.(reasonFor(parsed));
+        st.conversationId = null;
+        st.sentUpTo = 0;
+        reply = await ask(buildPrompt(messages, tools) + FILE_NOTE, null);
+        nextSentUpTo = messages.length;
+        parsed = attempt(reply);
+      }
+
+      if (parsed instanceof Error) {
+        const snippet = reply.replace(/\s+/g, " ").slice(0, 160);
+        throw new Unusable(reply, `${this.config.where} returned an unusable reply. Nothing ran. ${reasonFor(parsed)} ` +
+          "Meta's answers are unofficial and occasionally malformed; press Continue to retry, or switch model. " +
+          `It said: "${snippet}${reply.length > 160 ? "…" : ""}"`);
+      }
+
+      // The conversation now holds these messages; the next turn sends only what is newer.
+      st.sentUpTo = nextSentUpTo;
+
+      if (repairedTotal > 0) console.warn(`[kairo] ${this.config.where}: repaired ${repairedTotal} invalid JSON escape(s)`);
+      if (tailRestored) console.warn(`[kairo] ${this.config.where}: reply stopped early; restored "${tailRestored}" so the action could run`);
+      if (continuations) console.warn(`[kairo] ${this.config.where}: reply was cut off and finished in ${continuations + 1} pieces`);
+
+      const route = { group: this.config.backend.toUpperCase(), label: this.config.label } as any;
+      callbacks.onRoute?.(route);
+      // No token streaming upstream: hand the whole answer over in one delta so the chat fills in.
+      if (parsed.content) callbacks.onDelta(parsed.content);
+
+      return {
+        content: parsed.content,
+        reasoning: "",
+        nativeReasoning: sawReasoning,
+        tool_calls: parsed.toolCalls,
+        finish_reason: parsed.finishReason,
+        route,
+        modelName: this.config.modelName,
+      };
+    } catch (err: any) {
+      if (err?.name === "AbortError") throw err;
+      // A dead socket or a poisoned conversation must not poison the next turn.
+      this.dropChat(chatId);
+      if (err instanceof Unusable) throw new Error(err.message);
+      throw new Error(`${this.config.where} could not answer: ${reasonFor(err)}`);
+    }
+  }
+
+  /** Background jobs (summaries, titles) use the same transport without tools. */
+  async complete(_model: string, messages: unknown[], opts: { signal?: AbortSignal } = {}): Promise<CompleteResult> {
+    const prompt = buildPrompt(messages as any[], []);
+    const st = this.stateFor("__complete__");
+    const r = await st.client.ask(prompt, { signal: opts.signal });
+    return { text: r.text.trim(), model: "meta-anon" };
+  }
+}
+
+class Unusable extends Error {
+  constructor(readonly reply: string, message: string) { super(message); }
+}
+
+/** The delta prompt, plus the one-line reminder that keeps chunky replies chunky. */
+function withDeltaNote(delta: unknown[], tools: unknown[]): string {
+  return buildDeltaPrompt(delta as any[], tools as any[], toolNameMap(delta as any[])) + DELTA_NOTE;
+}
+
+/**
+ * Every way two pieces could join, longest overlap first, ending with a plain append. The caller
+ * picks the one that parses, so a wrong guess costs nothing.
+ */
+export function joinCandidates(text: string, more: string): string[] {
+  const next = String(more || "").replace(/^\s*```[a-z]*\s*/i, "");
+  const tail = text.slice(-4000);
+  const out: string[] = [];
+  for (let n = Math.min(tail.length, next.length); n >= MIN_OVERLAP; n--) {
+    if (tail.slice(-n) === next.slice(0, n)) out.push(text + next.slice(n));
+  }
+  out.push(text + next);
+  return out;
+}
+
+/** Shortest repeated run treated as a real overlap rather than a coincidence. */
+const MIN_OVERLAP = 8;
+
+/** One clear join, for callers that only need a single string (tests, logging). */
+export function joinCut(text: string, more: string): string {
+  return joinCandidates(text, more)[0];
+}

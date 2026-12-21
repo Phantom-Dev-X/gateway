@@ -9,6 +9,7 @@ import { deepseekRotator } from "./gateway/deepseek-rotation";
 import { deepseekAccounts } from "./gateway/deepseek-accounts";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
 import { MetaCaptureLog } from "./host/metaCapture";
+import { missingMetaLoginMessage, setMetaLoginCookies, verifyMetaLoginCookies } from "./gateway/meta-login";
 
 let provider: KairoViewProvider | undefined;
 
@@ -20,6 +21,10 @@ export function activate(context: vscode.ExtensionContext) {
   void metaCapture.start();
   context.subscriptions.push({ dispose: () => metaCapture.stop() });
   chatGPTConnection.initialize(context.globalState, context.workspaceState, context.secrets);
+  // Meta AI Thinking needs the user's meta.ai cookies. They live in VS Code Secret Storage and are
+  // handed to the provider through a module-level holder on activation and after every change.
+  const META_LOGIN_KEY = "kairo.metaLoginCookies";
+  void context.secrets.get(META_LOGIN_KEY).then((value) => setMetaLoginCookies(value || null), () => { /* no login yet */ });
   deepseekConnection.initialize(context.workspaceState);
 
   // DeepSeek diagnostics log: the headless window into what was sent and received.
@@ -154,6 +159,49 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("kairo.setMetaBridgeToken", async () => {
       const value = await vscode.window.showInputBox({ title: "Kairo: Meta AI bridge token", prompt: "Enter the same token used in KAIRO_BRIDGE_TOKEN. It is stored in VS Code Secret Storage.", password: true, ignoreFocusOut: true, validateInput: (v) => /^[A-Za-z0-9_-]{43,128}$/.test(v) ? undefined : "Use 43–128 base64url characters (A–Z, a–z, 0–9, _ or -)." });
       if (value !== undefined) { await context.secrets.store("kairo.metaBridgeToken", value); void vscode.window.showInformationMessage("Kairo Meta AI bridge token saved."); }
+    }),
+    vscode.commands.registerCommand("kairo.setMetaLogin", async () => {
+      const value = await vscode.window.showInputBox({
+        title: "Kairo: Set Meta AI cookies",
+        prompt:
+          "Sign in at meta.ai in a browser (a throwaway Meta account, not your main one), open DevTools, " +
+          "and copy the whole Cookie request header. It must contain datr and ecto_1_sess. Stored in VS Code " +
+          "Secret Storage; nothing you send from Kairo is private — it lands in that account's history.",
+        password: true, ignoreFocusOut: true,
+        validateInput: (v) => {
+          const has = (name: string) => new RegExp(`(^|[;\\s"'{])${name}\\s*=`, "i").test(v || "");
+          if (!has("datr")) return "No `datr` cookie found. Copy the full Cookie header from a signed-in meta.ai tab.";
+          if (!has("ecto_1_sess")) return "No `ecto_1_sess` cookie found. That is the session — sign in on meta.ai first.";
+          return undefined;
+        },
+      });
+      if (value === undefined) return;
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Checking the meta.ai login…" },
+        async () => {
+          const result = await verifyMetaLoginCookies(value);
+          if (!result.ok) {
+            void vscode.window.showErrorMessage(`Meta AI login not saved: ${result.error}`);
+            return;
+          }
+          await context.secrets.store(META_LOGIN_KEY, value.trim());
+          setMetaLoginCookies(value.trim());
+          void vscode.window.showInformationMessage("Meta AI login saved. Pick “Meta AI Thinking” in the model list.");
+        });
+    }),
+    vscode.commands.registerCommand("kairo.checkMetaLogin", async () => {
+      const value = await context.secrets.get(META_LOGIN_KEY);
+      if (!value) { void vscode.window.showWarningMessage(missingMetaLoginMessage()); return; }
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Checking the meta.ai login…" },
+        async () => {
+          const result = await verifyMetaLoginCookies(value);
+          if (result.ok) void vscode.window.showInformationMessage("Meta AI login is working.");
+          else void vscode.window.showErrorMessage(`Meta AI login: ${result.error}`);
+        });
+    }),
+    vscode.commands.registerCommand("kairo.clearMetaLogin", async () => {
+      await context.secrets.delete(META_LOGIN_KEY);
+      setMetaLoginCookies(null);
+      void vscode.window.showInformationMessage("Meta AI login removed from this computer.");
     }),
     vscode.commands.registerCommand("kairo.open", () => vscode.commands.executeCommand(`${KairoViewProvider.viewType}.focus`)),
     vscode.commands.registerCommand("kairo.newChat", () => provider?.newChat()),

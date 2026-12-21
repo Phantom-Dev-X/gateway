@@ -95,7 +95,12 @@ export interface MetaAnonReply {
 }
 
 export interface MetaAnonClient {
-  ask(prompt: string, opts?: { signal?: AbortSignal; conversationId?: string | null }): Promise<MetaAnonReply>;
+  ask(prompt: string, opts?: {
+    signal?: AbortSignal;
+    conversationId?: string | null;
+    /** Live reasoning text, when the transport has a thinking stream (logged-in Thinking mode). */
+    onReasoning?: (text: string) => void;
+  }): Promise<MetaAnonReply>;
   reset(): void;
   close(): void;
 }
@@ -138,7 +143,7 @@ export class AnonMetaChat implements MetaAnonClient {
     return this.chat;
   }
 
-  async ask(prompt: string, opts: { signal?: AbortSignal; conversationId?: string | null } = {}): Promise<MetaAnonReply> {
+  async ask(prompt: string, opts: { signal?: AbortSignal; conversationId?: string | null; onReasoning?: (text: string) => void } = {}): Promise<MetaAnonReply> {
     if (opts.signal?.aborted) {
       const e: any = new Error("The request was stopped.");
       e.name = "AbortError";
