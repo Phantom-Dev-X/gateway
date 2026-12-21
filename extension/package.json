@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.16.95",
+  "version": "0.16.96",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -116,6 +116,18 @@
       {
         "command": "kairo.clearDeepseekLog",
         "title": "Kairo: Clear DeepSeek log"
+      },
+      {
+        "command": "kairo.openMetaCaptureLog",
+        "title": "Kairo: Open Meta AI capture log"
+      },
+      {
+        "command": "kairo.clearMetaCaptureLog",
+        "title": "Kairo: Clear Meta AI capture log"
+      },
+      {
+        "command": "kairo.metaCaptureStatus",
+        "title": "Kairo: Meta AI capture status"
       }
     ],
     "keybindings": [
@@ -319,7 +331,7 @@
     "watch": "node esbuild.mjs --watch",
     "vscode:prepublish": "node esbuild.mjs",
     "package": "node esbuild.mjs && vsce package --no-dependencies",
-    "test": "node --test tests/*.test.cjs"
+    "test": "node --test tests/*.test.cjs && node --test ../meta-bridge/scrape.test.cjs"
   },
   "dependencies": {
     "acorn": "8.15.0",

@@ -8,11 +8,17 @@ import { deepseekConnection, createFileLogger, deepSeekAccountId, restoreDeepSee
 import { deepseekRotator } from "./gateway/deepseek-rotation";
 import { deepseekAccounts } from "./gateway/deepseek-accounts";
 import { MetaDiagnosticLog } from "./host/metaDiagnostics";
+import { MetaCaptureLog } from "./host/metaCapture";
 
 let provider: KairoViewProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
   const metaDiagnostics = new MetaDiagnosticLog(context.globalStorageUri.fsPath);
+  // Meta AI capture log: the bridge POSTs the raw request/DOM records here, the same way the
+  // DeepSeek log records its sends. Meta AI is only understood through captures so far.
+  const metaCapture = new MetaCaptureLog(context.globalStorageUri.fsPath);
+  void metaCapture.start();
+  context.subscriptions.push({ dispose: () => metaCapture.stop() });
   chatGPTConnection.initialize(context.globalState, context.workspaceState, context.secrets);
   deepseekConnection.initialize(context.workspaceState);
 
@@ -46,6 +52,27 @@ export function activate(context: vscode.ExtensionContext) {
       if (!fs.existsSync(dsLogPath)) fs.writeFileSync(dsLogPath, "");
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(dsLogPath)));
     } catch { void vscode.window.showErrorMessage("Could not open the DeepSeek log."); }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("kairo.openMetaCaptureLog", async () => {
+    try {
+      await metaCapture.ensure();
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(metaCapture.file)));
+    } catch { void vscode.window.showErrorMessage("Could not open the Meta AI capture log."); }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("kairo.clearMetaCaptureLog", async () => {
+    try {
+      await metaCapture.ensure();
+      fs.writeFileSync(metaCapture.file, "");
+      void vscode.window.showInformationMessage("Meta AI capture log cleared.");
+    } catch { void vscode.window.showErrorMessage("Could not clear the Meta AI capture log."); }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("kairo.metaCaptureStatus", async () => {
+    const st = metaCapture.status();
+    void vscode.window.showInformationMessage(
+      st.port
+        ? `Meta AI capture listening on 127.0.0.1:${st.port} — ${st.records} record(s), ${(st.bytes / 1024).toFixed(1)} KB. Log: ${st.file}`
+        : `Meta AI capture is not listening: ${st.error || "unknown reason"}.`
+    );
   }));
   context.subscriptions.push(vscode.commands.registerCommand("kairo.clearDeepseekLog", () => {
     try { fs.writeFileSync(dsLogPath, ""); void vscode.window.showInformationMessage("DeepSeek log cleared."); }
