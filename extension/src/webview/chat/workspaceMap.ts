@@ -5,6 +5,7 @@ import { state } from "../core/state";
 import { toast } from "../core/toast";
 import { send } from "../core/vscode";
 import { append } from "./conversation";
+import { showView } from "../core/views";
 
 /**
  * The workspace map card (welcome area). States: not mapped → mapping (real phases from the host)
@@ -178,8 +179,12 @@ function showMapCardInChat() {
 
 /** More menu → Workspace map: open the saved map, or show the card to create one. */
 export function openWorkspaceMap() {
+  // It is reachable from the ... menu on any view, so come back to the chat it lives in first —
+  // otherwise the card opens behind the Chats or Settings screen and the click looks dead.
+  showView("chatView");
   if (state.map.status === "ready") { send({ type: "mapOpen" }); return; }
   const card = document.querySelector<HTMLElement>(".workspace-map") || append(createMapCard());
   card.classList.remove("closed");
-  card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  card.scrollIntoView({ block: "center", behavior: "smooth" });
+  toast(state.map.status === "mapping" ? "Mapping this workspace now…" : "No map yet — press Analyze workspace");
 }

@@ -1,7 +1,7 @@
 import { el } from "../core/dom";
 import { ICON } from "../core/icons";
 import { state } from "../core/state";
-import { append, dateDivider } from "./conversation";
+import { append } from "./conversation";
 import { createMapCard } from "./workspaceMap";
 
 /**
@@ -9,7 +9,6 @@ import { createMapCard } from "./workspaceMap";
  * presses Analyze; with a saved map the card says it is reused instead.
  */
 export function showWelcome() {
-  dateDivider(`NEW CHAT · ${(state.rootName || "WORKSPACE").toUpperCase()}`);
   const msg = el("div", "msg assistant");
   const saved = state.map.status === "ready";
   msg.innerHTML = `<div class="avatar">${ICON.sparkFull}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span><span class="time">just now</span><span class="modechip">READY</span></div><div class="bubble"><p>Hey, I’m Kairo. I’m here to help you understand, plan, and build in this workspace.</p><p>${saved

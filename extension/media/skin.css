@@ -590,3 +590,109 @@ body.kairo:before { display: none; }               /* the grid haze */
   border: 1px solid var(--line2); background: none; color: var(--muted);
 }
 .kairo .ds-mini:hover { color: var(--text); background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .3)); }
+
+/* 29. Every screen is a VS Code screen.
+   history, files, settings and the workspace map still carried the old design's navy surfaces and
+   purple switches. These rules put the host tokens back on the containers, the rows and the
+   controls, so switching panels never looks like leaving the editor. */
+.kairo .viewhead, .kairo .viewfooter { background: var(--panel); border-color: var(--line); }
+.kairo .viewfooter small, .kairo .viewmeta { color: var(--muted); }
+.kairo .settingsbody, .kairo .filesbody, .kairo .diffbody, .kairo .viewbody {
+  background: var(--vscode-editor-background, var(--bg));
+}
+.kairo .intro, .kairo .sectionlabel, .kairo .chat-group, .kairo .history-last, .kairo .empty-state {
+  color: var(--muted);
+}
+.kairo .sectionlabel { letter-spacing: .1em; }
+
+/* settings */
+.kairo .settinggroup {
+  border: 1px solid var(--line2); border-radius: 4px;
+  background: var(--vscode-editorWidget-background, var(--panel2));
+}
+.kairo .settingrow { border-bottom: 1px solid var(--line); }
+.kairo .settingicon {
+  border-radius: 4px; background: none; border: 1px solid var(--line2); color: var(--muted);
+}
+.kairo .settingcopy strong { color: var(--text); }
+.kairo .settingcopy small { color: var(--muted); }
+.kairo .toggle { background: var(--vscode-input-background, var(--panel3)); border: 1px solid var(--line2); }
+.kairo .toggle:after { background: var(--muted); }
+.kairo .toggle.on {
+  background: var(--vscode-button-background, #0078d4);
+  border-color: var(--vscode-button-background, #0078d4);
+}
+.kairo .toggle.on:after { background: var(--vscode-button-foreground, #fff); }
+.kairo .scope-note {
+  border: 1px solid var(--line2); background: var(--vscode-textBlockQuote-background, var(--panel2));
+  color: var(--muted);
+}
+
+/* history + files rows */
+.kairo .fileitem, .kairo .history-item {
+  border: 1px solid var(--line2); border-radius: 4px;
+  background: var(--vscode-editorWidget-background, var(--panel2));
+}
+.kairo .fileitem:hover, .kairo .history-item:hover { background: var(--vscode-list-hoverBackground, rgba(90, 93, 94, .25)); }
+.kairo .fileitem.active, .kairo .history-item.active {
+  border-color: var(--vscode-focusBorder, #0078d4);
+  background: var(--vscode-list-activeSelectionBackground, rgba(0, 120, 212, .25));
+}
+.kairo .fileicon, .kairo .map-result-icon {
+  border-radius: 4px; background: none; border: 1px solid var(--line2); color: var(--muted);
+}
+.kairo .fileinfo strong, .kairo .history-item strong { color: var(--text); }
+.kairo .fileinfo small, .kairo .history-item small { color: var(--muted); }
+.kairo .history-item .delete { color: var(--muted); }
+.kairo .filter-chips button, .kairo .scope-tabs button {
+  border: 1px solid var(--line2); background: none; color: var(--muted);
+}
+.kairo .filter-chips button.active, .kairo .scope-tabs button.active {
+  color: var(--vscode-button-foreground, #fff);
+  background: var(--vscode-button-background, #0078d4);
+  border-color: var(--vscode-button-background, #0078d4);
+}
+
+/* the workspace map */
+.kairo .workspace-map {
+  background: var(--vscode-editorWidget-background, var(--panel2));
+  background-image: none;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  box-shadow: none;
+}
+.kairo .workspace-map .map-head { background: none; }
+.kairo .map-badge { color: var(--muted); }
+.kairo .map-badge.ready { color: var(--green); }
+.kairo .map-badge.pending { color: var(--amber); }
+.kairo .map-intro, .kairo .map-progress-label, .kairo .map-step, .kairo .map-step small,
+.kairo .map-result small, .kairo .map-foot { color: var(--muted); }
+.kairo .map-heading strong, .kairo .map-result strong { color: var(--text); }
+.kairo .map-progress-track { background: var(--vscode-input-background, var(--panel3)); }
+.kairo .map-progress-track span { background: var(--vscode-progressBar-background, var(--purple2)); }
+.kairo .map-step i { background: var(--line2); }
+.kairo .map-step.done i { background: var(--green); }
+.kairo .map-step.active i { background: var(--purple2); }
+.kairo .map-result { border: 1px solid var(--line2); background: none; }
+.kairo .map-start-actions small, .kairo .map-update-note { color: var(--muted); }
+.kairo .map-update-note { border-color: var(--line2); background: none; }
+.kairo .map-foot button { color: var(--purple); }
+
+/* 30. The header says where you are. */
+.kairo .titleactions .iconbtn.view-active {
+  color: var(--text);
+  background: var(--vscode-toolbar-activeBackground, rgba(90, 93, 94, .4));
+  box-shadow: inset 0 -2px 0 var(--vscode-focusBorder, #0078d4);
+}
+
+/* 31. A hidden container must take no room: #attachRow kept a 10px bordered strip above the
+   composer, and it looked like an empty pill you could not explain. */
+.kairo .attach-row[hidden], .kairo .queue-box[hidden], .kairo .others-banner[hidden],
+.kairo .dock-requests:empty, .kairo #chatgptControls[hidden] { display: none; }
+
+/* 32. Leftovers from the old palette: the live chip and the transcript's top padding. */
+.kairo .chat-live.running { background: color-mix(in srgb, var(--purple) 18%, transparent); color: var(--purple); }
+.kairo .chat-live.running i { border-top-color: var(--purple); border-color: color-mix(in srgb, var(--purple) 30%, transparent); }
+.kairo .chat-live.needs { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
+.kairo .conversation { padding-top: 8px; }
+.kairo .titlebar { height: 28px; }

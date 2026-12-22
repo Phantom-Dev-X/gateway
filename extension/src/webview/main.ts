@@ -111,7 +111,12 @@ function init() {
     else if (action === "map") openWorkspaceMap();
     else if (action === "settingsJson") send({ type: "openSettingsJson" });
   });
-  onViewChange((id) => { if (id === "filesView") renderFiles(); });
+  onViewChange((id) => {
+    if (id === "filesView") renderFiles();
+    // The header says where you are: Chats and Settings light up while they are open.
+    $("#historyBtn").classList.toggle("view-active", id === "historyView");
+    $("#settingsBtn").classList.toggle("view-active", id === "settingsView");
+  });
 
   // File references and code copy buttons anywhere in the conversation.
   document.addEventListener("click", (e) => {
