@@ -232,6 +232,7 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
         busy: true,
         paired: {},
         shared: [],
+        nonce: "",
       };
       deepseekConnection.ensureListening();
       self.dsLinkAdvance();

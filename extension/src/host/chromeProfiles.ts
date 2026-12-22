@@ -42,14 +42,26 @@ export function listChromeProfiles(userDataDir: string | null): ChromeProfile[] 
     const nb = b === "Default" ? 0 : parseInt(b.replace("Profile ", ""), 10);
     return na - nb;
   });
+  // Chrome keeps the human name twice: `Local State → profile.info_cache[dir].name` is the one the
+  // profile switcher shows, and `<dir>/Preferences → profile.name` usually agrees. Ten profiles all
+  // reading "Default / Profile 1 / Profile 2" means both reads failed, so the folder name is the
+  // last resort — never the first, because folder names say nothing about which account is inside.
+  let infoCache: Record<string, { name?: string }> = {};
+  try {
+    infoCache = JSON.parse(fs.readFileSync(path.join(userDataDir, "Local State"), "utf8"))?.profile?.info_cache || {};
+  } catch { /* older Chrome, or unreadable while running */ }
   const out: ChromeProfile[] = [];
   for (const dir of dirs) {
-    let name = dir;
-    try {
-      const pref = JSON.parse(fs.readFileSync(path.join(userDataDir, dir, "Preferences"), "utf8"));
-      if (pref?.profile?.name) name = String(pref.profile.name);
-    } catch { /* keep the folder name */ }
-    out.push({ dir, name });
+    let name = "";
+    const cached = infoCache[dir]?.name;
+    if (typeof cached === "string" && cached.trim()) name = cached.trim();
+    if (!name) {
+      try {
+        const pref = JSON.parse(fs.readFileSync(path.join(userDataDir, dir, "Preferences"), "utf8"));
+        if (pref?.profile?.name) name = String(pref.profile.name).trim();
+      } catch { /* keep looking */ }
+    }
+    out.push({ dir, name: name || dir });
   }
   return out;
 }

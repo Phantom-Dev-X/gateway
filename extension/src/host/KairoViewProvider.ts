@@ -23,6 +23,7 @@ import { metaThinkingFor } from "../gateway/meta-anon";
 import type { DeepSeekAccountView, DeepSeekQueueView } from "../shared/protocol";
 import { chromeUserDataDir, listChromeProfiles, chromeExecutable, openChromeProfile, LinkSession } from "./chromeProfiles";
 import { handoverDigest, toolNameMap } from "../gateway/deepseek";
+import { acceptsLink } from "./linkNonce";
 import { isFinalizeCommand } from "../agent/plan";
 import { AgentLoop } from "../agent/loop";
 import { routeMessage } from "./messageRouter";
@@ -657,9 +658,9 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     });
     // Multi-account: refresh the account summary whenever any profile pairs.
     const prevOnLogin = deepseekConnection.onLogin;
-    deepseekConnection.onLogin = (login, id) => {
-      try { prevOnLogin?.(login, id); } catch { /* */ }
-      this.dsLinkOnLogin(id);
+    deepseekConnection.onLogin = (login, id, meta) => {
+      try { prevOnLogin?.(login, id, meta); } catch { /* */ }
+      this.dsLinkOnLogin(id, meta?.kairoLink || "");
       try {
         // The main chat keeps using the FIRST registered account until it is re-paired,
         // so a heartbeat from another Chrome profile never flips the active account.
@@ -712,6 +713,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     queue: { dir: string; name: string }[];
     i: number;
     current: { dir: string; name: string } | null;
+    /** The nonce this step's window carries; only a login echoing it may pair. */
+    nonce: string;
     session: LinkSession;
     progress: string[];
     busy: boolean;
@@ -734,6 +737,11 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       progress: link ? link.progress : [],
       current: link?.current?.name ?? null,
     });
+  }
+
+  /** Repaint the wizard without adding a progress line (a rejected heartbeat is not news). */
+  private postDsLinkStateQuiet() {
+    try { this.postDsLinkState(); } catch { /* */ }
   }
 
   private dsLinkAdvance() {
@@ -761,10 +769,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     link.current = item;
+    // Every open profile heartbeats its own login, so "any login that arrives" is not an answer:
+    // the profile opened for THIS step is the only one that can see this nonce in its URL.
+    link.nonce = randomUUID().replace(/-/g, "").slice(0, 16);
+    const linkUrl = `https://chat.deepseek.com/?kairo-link=${link.nonce}`;
     link.progress.push(`Opening "${item.name}" (${item.dir}) \u2014 waiting for its DeepSeek login\u2026`);
     deepseekConnection.autoCloseNext = true;
     try {
-      if (!openChromeProfile(item.dir, "https://chat.deepseek.com/", chromePath)) {
+      if (!openChromeProfile(item.dir, linkUrl, chromePath)) {
         link.progress.push(`Chrome did not open \u201c${item.name}\u201d. Open chat.deepseek.com in that profile yourself, then press Next once its login is there.`);
       }
     } catch (err: any) {
@@ -779,9 +791,16 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.postDsLinkState();
   }
 
-  private dsLinkOnLogin(accountId: string) {
+  private dsLinkOnLogin(accountId: string, kairoLink = "") {
     const link = this.dsLink;
     if (!link || !link.current || !accountId) return;
+    // A heartbeat from a profile that was opened for a DIFFERENT step carries another nonce (or
+    // none at all). Pairing on it would label the wrong profile and report a "shared login" that
+    // does not exist, which is exactly what made ten real accounts look like two.
+    if (!acceptsLink(link.nonce, kairoLink)) {
+      this.postDsLinkStateQuiet();
+      return;
+    }
     // Any login heartbeat while this profile's window is open counts as its pairing —
     // including an account linked in an earlier session (re-linking must not hang).
     const hit = accountId;
@@ -789,7 +808,6 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     link.current = null;
     try {
       deepseekAccounts.relabel(hit, item.name);
-      deepseekAccounts.replaceByLabel(item.name, hit);
       deepseekAccounts.setProfile(hit, item.dir);
     } catch { /* */ }
     const first = link.paired[hit];

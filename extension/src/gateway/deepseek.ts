@@ -744,7 +744,8 @@ export class DeepSeekConnection {
   /** Link wizard: when true, the login response tells the bridge to close its window after pairing. */
   autoCloseNext = false;
   /** Host hook: every login the bridge posts (any Chrome profile) lands here, with its account id. */
-  onLogin?: (login: DeepSeekLogin, accountId: string) => void;
+  /** `kairoLink` is the wizard nonce the bridge echoed back, when it sent one. */
+  onLogin?: (login: DeepSeekLogin, accountId: string, meta?: { kairoLink?: string }) => void;
   /** Host hook: which account this connection speaks for (used to stamp rescue messages). */
   resolveAccountId?: () => string | null;
   fallbackQueue: { id: string; text: string; thinking: boolean; sessionId?: string | null; accountId?: string | null } | null = null;
@@ -905,7 +906,7 @@ export class DeepSeekConnection {
           // heartbeats must never flip the active account (multi-account rule).
           if (!this.accountId && !this.login) this.accountId = accountId;
           if (!this.login || this.accountId === accountId || deepSeekAccountId(this.login) === accountId) this.setLogin(login);
-          this.onLogin?.(login, accountId);
+          this.onLogin?.(login, accountId, { kairoLink: String(parsed.kairoLink || "") });
           res.writeHead(200, cors);
           res.end(JSON.stringify({ ok: true, accountId, closeWindow: this.autoCloseNext }));
           if (this.loginWaiting) {
