@@ -42,6 +42,21 @@ export class MetaDiagnosticLog {
     if (Number.isInteger(entry.httpStatus) && (entry.httpStatus as number) >= 100 && (entry.httpStatus as number) <= 599) data.httpStatus = entry.httpStatus;
     this.append(data);
   }
+  /**
+   * A small factual record for something that is not a reply (an anonymous-transport failure, a
+   * probe result). Only known keys are kept and every value is bounded, so this can never write a
+   * prompt, a file or a credential into the log.
+   */
+  note(event: string, fields: { code?: string; stage?: string; detail?: string; httpStatus?: number; ok?: boolean } = {}): void {
+    const data: Record<string, unknown> = { time: new Date().toISOString(), version: this.version, event: String(event).slice(0, 40) };
+    if (typeof fields.ok === "boolean") data.ok = fields.ok;
+    if (typeof fields.code === "string") data.code = fields.code.slice(0, 60);
+    if (typeof fields.stage === "string") data.stage = fields.stage.slice(0, 40);
+    if (Number.isInteger(fields.httpStatus) && (fields.httpStatus as number) >= 100 && (fields.httpStatus as number) <= 599) data.httpStatus = fields.httpStatus;
+    if (typeof fields.detail === "string") data.detail = fields.detail.replace(/\s+/g, " ").slice(0, 400);
+    this.append(data);
+  }
+
   private append(data: Record<string, unknown>): void {
     const line = JSON.stringify(data) + "\n";
     this.queue = this.queue.then(async () => {

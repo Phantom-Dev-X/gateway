@@ -470,3 +470,33 @@ test('the vendored client now carries Meta\'s errorMessage through', () => {
   const src = fsx.readFileSync(pathx.resolve('src/vendor/metaai-reversed/src/clients/AnonChat.js'), 'utf8');
   assert.match(src, /errorMessage/, 'the reason travels with the error');
 });
+
+/* ---------------- telling the kinds of anonymous failure apart ---------------- */
+
+test('anonymous failures are classified so the log names the reason', () => {
+  const anon = load(`export { anonFailureKind, explainAnonError } from "./src/gateway/meta-anon";`);
+  assert.equal(anon.anonFailureKind('createTempUser failed: UNKNOWN_ERROR — 403 Forbidden This service is not available in your region. ABRAApiException'), 'region_block');
+  assert.equal(anon.anonFailureKind('createTempUser failed: UNKNOWN_ERROR — birthday is required'), 'age_gate');
+  assert.equal(anon.anonFailureKind('graphql 12830 failed: 403 — Forbidden'), 'forbidden');
+  assert.equal(anon.anonFailureKind('socket hang up'), 'network');
+  assert.equal(anon.anonFailureKind('HTTP 429 too many requests'), 'rate');
+  assert.equal(anon.anonFailureKind('something else entirely'), 'other');
+});
+
+test('the diagnostic note keeps only known fields and bounds every value', () => {
+  const os = require('node:os'), fsx = require('node:fs'), pathx = require('node:path');
+  const dir = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'kairo-metanote-'));
+  const { MetaDiagnosticLog } = load(`export { MetaDiagnosticLog } from "./src/host/metaDiagnostics";`);
+  const log = new MetaDiagnosticLog(dir, '0.18.33');
+  log.note('anon_failed', { ok: false, code: 'region_block', stage: 'ask', detail: `secret-ish ${'x'.repeat(900)}`, httpStatus: 403 });
+  return new Promise((r) => setTimeout(async () => {
+    const text = fsx.readFileSync(pathx.join(dir, 'meta-diagnostics.jsonl'), 'utf8');
+    const rec = JSON.parse(text.trim());
+    assert.equal(rec.event, 'anon_failed');
+    assert.equal(rec.ok, false);
+    assert.equal(rec.code, 'region_block');
+    assert.equal(rec.httpStatus, 403);
+    assert.ok(rec.detail.length <= 400, 'bounded');
+    r();
+  }, 120));
+});

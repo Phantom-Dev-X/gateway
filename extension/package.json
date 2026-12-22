@@ -1,8 +1,8 @@
 {
   "name": "kairo",
   "displayName": "Kairo",
-  "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.18.32",
+  "description": "Kairo \u2014 an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
+  "version": "0.18.33",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -163,6 +163,10 @@
         "command": "kairo.clearMetaDiagnostics",
         "title": "Clear Meta AI diagnostic log",
         "category": "Kairo"
+      },
+      {
+        "command": "kairo.testMetaAnon",
+        "title": "Kairo: Test anonymous Meta AI"
       }
     ],
     "keybindings": [
@@ -198,9 +202,9 @@
             "ChatGPT (experimental)"
           ],
           "enumDescriptions": [
-            "Optus — fast analysis & coordination (gateway group OPUS)",
-            "Sonnet — reasoning & implementation (gateway group SONNET)",
-            "Haiku — focused tasks & verification (gateway group HAIKU)",
+            "Optus \u2014 fast analysis & coordination (gateway group OPUS)",
+            "Sonnet \u2014 reasoning & implementation (gateway group SONNET)",
+            "Haiku \u2014 focused tasks & verification (gateway group HAIKU)",
             "Meta AI via WhatsApp and the local Studio Bot bridge; sends request context to Meta.",
             "ChatGPT through an explicitly paired Chrome tab; sends request context to ChatGPT."
           ],
@@ -246,7 +250,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Always ask before risky commands (recursive deletes, git reset --hard, force push, curl | sh, sudo, publishing…), even when terminal auto-approve is on."
+          "description": "Always ask before risky commands (recursive deletes, git reset --hard, force push, curl | sh, sudo, publishing\u2026), even when terminal auto-approve is on."
         },
         "kairo.history.recordHumanEdits": {
           "type": "boolean",
@@ -321,7 +325,7 @@
         "kairo.askTaskComplete": {
           "type": "boolean",
           "default": true,
-          "description": "After each answer, offer “Task done? Start a new chat”, which carries a summary of this task into the new chat."
+          "description": "After each answer, offer \u201cTask done? Start a new chat\u201d, which carries a summary of this task into the new chat."
         },
         "kairo.appearance.textSize": {
           "type": "number",

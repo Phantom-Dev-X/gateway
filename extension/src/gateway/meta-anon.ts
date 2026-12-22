@@ -162,6 +162,48 @@ function loadClient(): { AnonChat: ChatCtor } {
   return lib as { AnonChat: ChatCtor };
 }
 
+/** Where anonymous-transport failures are recorded (the Meta diagnostic log). */
+let anonLogger: ((event: string, fields: { ok?: boolean; stage?: string; code?: string; detail?: string; httpStatus?: number }) => void) | null = null;
+export function setAnonLogger(fn: typeof anonLogger): void { anonLogger = fn; }
+
+/** Classify a raw anonymous failure without naming anything the user cannot act on. */
+export function anonFailureKind(raw: string): string {
+  if (/not available in your region|ABRAApiException/i.test(raw)) return "region_block";
+  if (/birthday|age|birthdate/i.test(raw)) return "age_gate";
+  if (/\b403\b/.test(raw)) return "forbidden";
+  if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|socket hang up/i.test(raw)) return "network";
+  if (/429|rate/i.test(raw)) return "rate";
+  return "other";
+}
+
+/**
+ * One anonymous round-trip, on demand: the command behind "Kairo: Test anonymous Meta AI".
+ *
+ * It creates a temporary visitor and asks for one word, so the answer is about the TRANSPORT, not
+ * about a task: if this fails, nothing Kairo does with anonymous Meta AI can work, and the reason
+ * is whatever this returns.
+ */
+export async function probeAnon(timeoutMs = 60_000): Promise<{ ok: boolean; detail: string; kind: string }> {
+  const client = new AnonMetaChat();
+  const signal = (() => { const c = new AbortController(); const t = setTimeout(() => c.abort(), timeoutMs); (t as any)?.unref?.(); return { signal: c.signal, done: () => clearTimeout(t) }; })();
+  const started = Date.now();
+  try {
+    const reply = await client.ask("Reply with exactly: OK", { signal: signal.signal, mode: "instant" });
+    const detail = `round-trip in ${Date.now() - started} ms · reply ${JSON.stringify(String(reply.text || "").slice(0, 80))}`;
+    anonLogger?.("anon_probe", { ok: true, stage: "complete", detail });
+    return { ok: true, detail, kind: "ok" };
+  } catch (err: any) {
+    const raw = String(err?.message || err || "").slice(0, 400);
+    const kind = anonFailureKind(raw);
+    const detail = `${explainAnonError(err)} (after ${Date.now() - started} ms)`;
+    anonLogger?.("anon_probe", { ok: false, stage: "createTempUser/complete", code: kind, detail: raw });
+    return { ok: false, detail, kind };
+  } finally {
+    signal.done();
+    try { client.close?.(); } catch { /* */ }
+  }
+}
+
 /**
  * Turn a raw anonymous-transport failure into something the user can act on.
  *
@@ -221,6 +263,8 @@ export class AnonMetaChat implements MetaAnonClient {
       raw = await chat.complete(prompt, options);
     } catch (err: any) {
       if (opts.signal?.aborted) throw err;
+      const raw = String(err?.message || err || "").slice(0, 400);
+      anonLogger?.("anon_failed", { ok: false, stage: "ask", code: anonFailureKind(raw), detail: raw });
       throw new Error(explainAnonError(err));
     }
     const text = typeof raw === "string" ? raw : JSON.stringify(raw);

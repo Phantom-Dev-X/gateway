@@ -16,12 +16,16 @@ import {
   onMetaLoginAccepted, onMetaAuthFailure,
 } from "./gateway/meta-login";
 import { setImageGenerator } from "./tools/index";
+import { probeAnon, setAnonLogger } from "./gateway/meta-anon";
 
 let provider: KairoViewProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
   const version = String(context.extension?.packageJSON?.version || "");
   const metaDiagnostics = new MetaDiagnosticLog(context.globalStorageUri.fsPath, version);
+  // Anonymous Meta AI failures are logged the same way Meta-bridge failures are: one line, with the
+  // reason, so "it does not work" becomes "it said this".
+  setAnonLogger((event, fields) => { try { metaDiagnostics.note(event, fields); } catch { /* never break a turn for a log line */ } });
   // Meta AI capture log: the bridge POSTs the raw request/DOM records here, the same way the
   // DeepSeek log records its sends. Meta AI is only understood through captures so far.
   const metaCapture = new MetaCaptureLog(context.globalStorageUri.fsPath);
@@ -273,6 +277,28 @@ export function activate(context: vscode.ExtensionContext) {
         if (pick === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
       }
       catch { void vscode.window.showErrorMessage("Could not create the Meta AI diagnostic log; capture was not started."); }
+    }),
+    // One button that answers "is anonymous Meta AI reachable from this machine at all?" — and
+    // writes the reason to the same log, so nothing has to be guessed from a toast.
+    vscode.commands.registerCommand("kairo.testMetaAnon", async () => {
+      const pick = await vscode.window.showInformationMessage(
+        "Kairo will send ONE anonymous request to meta.ai (no account, no cookies, no workspace content — just the word OK) and record the result. Continue?",
+        { modal: true }, "Test now",
+      );
+      if (pick !== "Test now") return;
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: "Testing anonymous Meta AI…", cancellable: false },
+        () => probeAnon(),
+      );
+      const file = await metaDiagnostics.ensure().catch(() => "");
+      const actions = result.ok ? ["Copy result"] : ["Copy result", "Open log"];
+      const shown = await vscode.window.showInformationMessage(
+        result.ok ? `Anonymous Meta AI works: ${result.detail}` : `Anonymous Meta AI failed (${result.kind}): ${result.detail.slice(0, 300)}`,
+        ...actions,
+      );
+      if (shown === "Copy result") await vscode.env.clipboard.writeText(`${result.ok ? "ok" : result.kind}: ${result.detail}`);
+      if (shown === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
+      if (file) metaDiagnostics.note("anon_probe_shown", { ok: result.ok, code: result.kind, detail: result.detail });
     }),
     vscode.commands.registerCommand("kairo.stopMetaDetailedDiagnostics", () => {
       metaDiagnostics.stopDetailed();
