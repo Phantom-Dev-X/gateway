@@ -163,6 +163,29 @@ function loadClient(): { AnonChat: ChatCtor } {
 }
 
 /**
+ * Turn a raw anonymous-transport failure into something the user can act on.
+ *
+ * The one that matters most: meta.ai answers `createTempUser` with 403 "This service is not
+ * available in your region." for blocked network locations, and the vendored client reduces that
+ * to `UNKNOWN_ERROR`. Nothing Kairo can retry fixes a geo-block, so say what it is instead of
+ * failing three times with a shrug.
+ */
+export function explainAnonError(err: unknown): string {
+  const raw = String((err as any)?.message || err || "").replace(/\s+/g, " ").trim();
+  if (/not available in your region|ABRAApiException|\b403\b/i.test(raw)) {
+    return "Meta AI refused the anonymous request from this network: “This service is not available in your region.” " +
+      "That is Meta's own geo-block, not a Kairo fault. Anonymous Meta AI goes straight from VS Code to meta.ai, so a " +
+      "browser VPN extension cannot change it — only the network the computer itself uses can (a system-wide VPN, or a " +
+      "different connection). Logged-in Meta AI with your own browser cookies is not blocked this way: use Meta AI " +
+      "(logged in) instead, or switch the VPN to a region where meta.ai is available.";
+  }
+  if (/ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(raw)) {
+    return `Meta AI could not be reached from this network (${raw.slice(0, 160)}). Check the connection, or use Meta AI (logged in) through a Chrome profile.`;
+  }
+  return raw || "Meta AI (anonymous) failed without saying why.";
+}
+
+/**
  * One client per Kairo chat, created on demand. Instances are cheap and hold no credentials;
  * `close()` is best-effort because the socket may already be gone.
  */
@@ -193,7 +216,13 @@ export class AnonMetaChat implements MetaAnonClient {
       // Anonymous Thinking mode does return its reasoning; pass it through when the UI wants it.
       options.onThinking = ({ text }: { text: string }) => { try { opts.onReasoning!(text); } catch { /* UI */ } };
     }
-    const raw = await chat.complete(prompt, options);
+    let raw: any;
+    try {
+      raw = await chat.complete(prompt, options);
+    } catch (err: any) {
+      if (opts.signal?.aborted) throw err;
+      throw new Error(explainAnonError(err));
+    }
     const text = typeof raw === "string" ? raw : JSON.stringify(raw);
     this.lastRaw = text;
     const fixed = repairJsonText(text);

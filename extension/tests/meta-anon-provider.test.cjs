@@ -448,3 +448,25 @@ test("a request whose history was edited in place is sent whole, not as an empty
   const prompt = client.prompts.at(-1);
   assert.match(prompt, /a different question/, "the new text reached the model");
 });
+
+/* ---------------- a geo-block is explained, not retried ---------------- */
+
+test('the anonymous region block is reported as Meta\'s geo-block, not as UNKNOWN_ERROR', () => {
+  const anon = load(`export { explainAnonError } from "./src/gateway/meta-anon";`);
+  const raw = 'createTempUser failed: UNKNOWN_ERROR — GraphQL request failed: 403 Forbidden Response: { "error": { "message": "This service is not available in your region.", "type": "ABRAApiException" } }';
+  const msg = anon.explainAnonError(new Error(raw));
+  assert.match(msg, /not available in your region/);
+  assert.match(msg, /geo-block/);
+  assert.match(msg, /logged in/i);
+  assert.ok(!/UNKNOWN_ERROR/.test(msg), 'the shrug is gone');
+  // Anything else keeps its own words.
+  assert.equal(anon.explainAnonError(new Error('DeepSeek refused the file')), 'DeepSeek refused the file');
+  assert.match(anon.explainAnonError(new Error('socket hang up')), /could not be reached/);
+});
+
+test('the vendored client now carries Meta\'s errorMessage through', () => {
+  const fsx = require('node:fs');
+  const pathx = require('node:path');
+  const src = fsx.readFileSync(pathx.resolve('src/vendor/metaai-reversed/src/clients/AnonChat.js'), 'utf8');
+  assert.match(src, /errorMessage/, 'the reason travels with the error');
+});

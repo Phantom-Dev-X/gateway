@@ -29,9 +29,12 @@ class AnonChat extends BaseChat {
     const data = await graphql(DOC_IDS.createTempUser, {}, {dispatcher: this._dispatcher});
     const user = data && data.createTempUser;
     if (!user || !user.success || !user.accessToken || !user.abraUserId) {
-      throw new Error(
-        `createTempUser failed: ${(user && (user.errorType || user.errorMessage)) || "no access token in response"}`
-      );
+      // Local patch: Meta puts the real reason in errorMessage ("This service is not available in
+      // your region."), and errorType is just UNKNOWN_ERROR. Keeping only the type threw away the
+      // one sentence that tells the user what to do.
+      const type = (user && user.errorType) || "no access token in response";
+      const detail = user && user.errorMessage ? ` — ${String(user.errorMessage).replace(/\s+/g, " ").slice(0, 300)}` : "";
+      throw new Error(`createTempUser failed: ${type}${detail}`);
     }
     this._identity = {userId: user.abraUserId, accessToken: user.accessToken, loggedOut: true};
     return this._identity;
