@@ -37,7 +37,7 @@ import { getTokenStats } from '../utils/tokenSaver.js';
 import { getArchiveStats, recallMemory } from '../utils/memoryArchive.js';
 import { getMode, setMode } from '../utils/modeState.js';
 import { searchFileChunks } from '../utils/fileChunker.js';
-import { analyzeImage, recallImage, recallImageNote, listImageNotes, imageInspectionStatus, inspectImage, originalImage, findImages, deleteImage } from '../utils/imageArchive.js';
+import { analyzeImage, storeImage, recallImage, recallImageNote, listImageNotes, imageInspectionStatus, inspectImage, originalImage, findImages, deleteImage } from '../utils/imageArchive.js';
 import { createPlan, getPlan, nextStage, completeStage, finishPlan } from '../utils/stagePlans.js';
 import { usageSummary, getBudgets, setBudget } from '../utils/usageLedger.js';
 import sttRoutes from './stt.js';
@@ -249,6 +249,10 @@ router.post('/summarize', async (req, res) => {
 
 router.post('/images/analyze', async (req, res) => {
   try { res.json(await analyzeImage(req.body || {})); }
+  catch (err) { res.status(400).json({ error: err.message }); }
+});
+router.post('/images/store', (req, res) => {
+  try { res.json(storeImage(req.body || {})); }
   catch (err) { res.status(400).json({ error: err.message }); }
 });
 router.get('/images/search', (req, res) => {

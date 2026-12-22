@@ -131,6 +131,21 @@ export class GatewayClient {
     return { imageId: body.imageId, cached: Boolean(body.cached) };
   }
 
+  /** Keep the picture itself, without describing it: the model that received it could already see
+   *  it, but a later turn or another model must still be able to reach the file. */
+  async storeImage(dataUrl: string, filename: string, signal?: AbortSignal): Promise<{ imageId: string; cached: boolean }> {
+    const res = await fetch(`${this.baseUrl}/api/images/store`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ dataUrl, filename }),
+      signal: signal || AbortSignal.timeout(20000),
+    });
+    if (!res.ok) throw new Error(`Gateway could not keep the image (${res.status}).`);
+    const body = await res.json();
+    if (!/^image_[a-f0-9]{64}$/.test(body.imageId || "")) throw new Error("Gateway returned an invalid image ID.");
+    return { imageId: body.imageId, cached: Boolean(body.cached) };
+  }
+
   async imageInspectionStatus(imageId: string, question: string, signal?: AbortSignal): Promise<{ cached: boolean; provider: string; filename: string }> {
     if (!/^image_[a-f0-9]{64}$/.test(imageId)) throw new Error("Invalid image ID.");
     const res = await fetch(`${this.baseUrl}/api/images/${imageId}/inspection-status`, {

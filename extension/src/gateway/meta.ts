@@ -53,6 +53,29 @@ function metaToolDefinitions(tools: unknown[]): ToolDef[] {
   return [...definitions, createFile];
 }
 
+/**
+ * Exact parameter names, one line per tool. The JSON schemas are in the prompt already, but cheap
+ * models still guess ("pattern" for query, "filename" for path) and every guess used to cost a whole
+ * model round: validation threw the reply away. Listing the names makes the common case exact.
+ */
+function metaParameterIndex(tools: unknown[]): string {
+  const rows: string[] = [];
+  for (const def of metaToolDefinitions(tools)) {
+    const fn: any = (def as any)?.function;
+    if (!fn?.name) continue;
+    const props = Object.keys(fn.parameters?.properties || {});
+    const required: string[] = Array.isArray(fn.parameters?.required) ? fn.parameters.required.map(String) : [];
+    const optional = props.filter((p) => !required.includes(p));
+    rows.push(`${fn.name}: ${required.length ? required.join(", ") : "(no required parameters)"}${optional.length ? ` | optional: ${optional.join(", ")}` : ""}`);
+  }
+  if (!rows.length) return "";
+  return [
+    "EXACT PARAMETER NAMES — copy these spellings into arguments; never invent a synonym:",
+    ...rows,
+    'Wrong names are the most common failure: search_files takes "query" (not pattern/search), read_file takes "path" (not file/filename), run_command takes "command" (not cmd). If a name above does not fit what you need, the tool is the wrong choice — pick another.',
+  ].join("\n");
+}
+
 export function logMeta(config: MetaBridgeConfig | undefined, entry: MetaDiagnostic): void {
   try { config?.log?.(entry); } catch { /* logging must not change the request */ }
 }
@@ -135,8 +158,10 @@ export function buildMetaPrompt(messages: unknown[], tools?: unknown[], opts: { 
     JSON.stringify([...system, ...context]),
   ];
   if (tools?.length) {
+    const index = metaParameterIndex(tools as unknown[]);
     lines.push(
       "AVAILABLE KAIRO TOOLS (only these names and exact parameter schemas):", JSON.stringify(metaToolDefinitions(tools as unknown[])),
+      index,
         'STRICT OUTPUT CONTRACT — READ, FOLLOW, AND VERIFY BEFORE SENDING: Return one bare JavaScript-style object literal as DATA, not JSON and not executable code. First character {, last character }. No explanation, greeting, wrapper, Markdown fence, comments, or second response. Keep reasoning private. Use only plain object/array literals and primitive values; no variables, calls, expressions, spreads, methods, or statements. Use ordinary double-quoted strings for short values. For file text in content, target, or replacement, use a backtick template literal with no interpolation; quotes and real line breaks inside need no escaping. Example: {status:"needs_results",actions:[{action:"write_file",arguments:{path:"styles.css",content:`body { color: "red"; }`}}]}. Before sending, silently verify: exactly one outer object; allowed literal-only syntax; matching raw markers if used; correct status, fields, action names and exact schemas. Kairo safely parses the literal values, normalizes them through JSON.stringify/JSON.parse, then validates them. For a user question use ask_question alone. For a direct answer or greeting with tools available use {status:"complete",answer:"..."}; do not send ordinary chat prose. Never mix an answer with actions or claim unverified tool success.',
         String.raw`OBJECT-LITERAL SAFETY: Template literals are inert data and must not contain interpolation expressions. If code itself contains a backtick, template interpolation, or backslash escapes that are awkward to preserve, use the per-request raw-text fallback supplied after this contract. For short ordinary strings, use normal double-quoted string syntax. The example above is a data-shape example only; never execute code.`,
         JSON.stringify('Example says "hello".\nSecond line.')
@@ -162,7 +187,11 @@ export function buildMetaContinuation(newMessages: unknown[], changedSystem: unk
     const removed = removedTools.includes("write_file") ? [...removedTools, "create_file"] : removedTools;
     lines.push("NO LONGER AVAILABLE TOOLS:", JSON.stringify(removed));
   }
-  if (changedTools.length) lines.push("NEW OR UPDATED TOOL SCHEMAS:", JSON.stringify(metaToolDefinitions(changedTools)));
+  if (changedTools.length) {
+    lines.push("NEW OR UPDATED TOOL SCHEMAS:", JSON.stringify(metaToolDefinitions(changedTools)));
+    const index = metaParameterIndex(changedTools);
+    if (index) lines.push(index);
+  }
   lines.push('STRICT OUTPUT CONTRACT — Return one bare, data-only object literal; first character {, last character }. No wrappers, prose, Markdown, or second response. Use only literal objects/arrays/primitive values, no executable expressions. For code/file strings in content, target, or replacement prefer a no-interpolation backtick template literal so quotes/newlines need no escaping; double backslashes that are literal. Use the per-request raw fallback if the source itself contains backticks/interpolation or awkward backslash escapes. Silently verify the object shape, markers, status, and exact schemas. Tool form: {status:"needs_results",message:"optional visible update",actions:[{action:"exact_tool_name",arguments:{}}]}. Ask a question alone and wait. Final form: {status:"complete",answer:"..."}. No answer/action mixing or unverified success. Kairo normalizes with JSON.stringify/JSON.parse and validates before any action.');
   const prompt = lines.join("\n\n");
   if (Buffer.byteLength(prompt, "utf8") > 60_000) throw new Error("Meta AI request is too large for one WhatsApp message. Reduce the included context or start a focused request; nothing was sent.");

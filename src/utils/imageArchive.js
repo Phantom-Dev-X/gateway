@@ -304,6 +304,30 @@ export async function analyzeImage({ dataUrl, filename = 'image', prompt }, visi
   pending.set(id, task);
   try { return { ...(await task), cached: false }; } finally { pending.delete(id); }
 }
+/**
+ * Store the original bytes without asking any model to describe them. Used when the picture was
+ * already sent to a model that can see it (Meta, DeepSeek): nothing needs describing now, but the
+ * file must still exist later, so another model (or the same one after a reload) can inspect it.
+ * No provider call, so it costs nothing and cannot fail on quota.
+ */
+export function storeImage({ dataUrl, filename = 'image' }) {
+  const { bytes, mime } = decode(dataUrl);
+  const id = `image_${crypto.createHash('sha256').update(bytes).digest('hex')}`;
+  const existing = getMeta(id);
+  if (existing) return { ...publicMeta(existing), cached: true };
+  fs.mkdirSync(DIR, { recursive: true });
+  fs.writeFileSync(imagePaths(id).image, bytes, { mode: 0o600 });
+  const meta = {
+    imageId: id, filename: String(filename).slice(0, 200), mime, bytes: bytes.length,
+    summary: '', keywords: [], undescribed: true, provider: 'none', model: 'none',
+    describedBy: 'not described (the picture was sent to a model that can see it)',
+    createdAt: new Date().toISOString(), questions: {},
+  };
+  writeMeta(meta);
+  addToIndex(meta);
+  return { ...publicMeta(meta), cached: false };
+}
+
 export function recallImage(id) { const m = getMeta(id); return m ? publicMeta(m) : null; }
 export function originalImage(id) { const m = getMeta(id); return m ? { path: imagePaths(id).image, mime: m.mime } : null; }
 export function findImages(query) {

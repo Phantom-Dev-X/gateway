@@ -489,6 +489,17 @@ test('the pasted multi-object Meta responses are rejected, but the final plan ob
   assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/parameters are invalid for create_file: arguments\.(path|content) is required/);
 });
 
+test('the Meta prompt lists the exact parameter name of every offered tool', () => {
+  const {buildMetaPrompt}=load('src/gateway/meta.ts','meta-param-index');
+  const {TOOL_DEFS}=load('src/tools/definitions.ts','meta-param-defs');
+  const tools=TOOL_DEFS.filter(t=>['search_files','read_file','run_command'].includes(t.function.name));
+  const prompt=buildMetaPrompt([{role:'user',content:'find the beaded bracelet'}],tools);
+  assert.match(prompt,/EXACT PARAMETER NAMES/);
+  assert.match(prompt,/search_files: query/);      // never 'pattern'
+  assert.match(prompt,/run_command: command/);     // never 'cmd'
+  assert.match(prompt,/read_file: /);
+});
+
 test('Meta system instructions do not require visible thinking tags in Build, Plan, or Teach', () => {
   const old=Module._load;Module._load=function(r,p,i){return r==='vscode'?{}:old.call(this,r,p,i)};
   let buildSystemPrompt;try { ({buildSystemPrompt}=load('src/agent/prompts.ts','meta-prompt-modes')); } finally {Module._load=old;}
