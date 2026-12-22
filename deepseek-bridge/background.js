@@ -21,7 +21,7 @@ async function postReply(port, body) {
   } catch { return false; }
 }
 
-async function notifyKairo(login) {
+async function notifyKairo(login, kairoLink) {
   if (!login || !login.token) return false;
   const body = JSON.stringify({
     token: String(login.token),
@@ -29,6 +29,7 @@ async function notifyKairo(login) {
     hifLeim: String(login.hifLeim || ""),
     shumeiDeviceId: String(login.shumeiDeviceId || ""),
     timezoneOffset: typeof login.timezoneOffset === "number" ? login.timezoneOffset : undefined,
+    kairoLink: String(kairoLink || ""),
   });
   for (const port of KAIRO_PORTS) {
     try {
@@ -144,7 +145,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "ds-notify") {
     try { chrome.storage.local.set({ kairoLastLogin: msg.login }); } catch { /* */ }
-    notifyKairo(msg.login).then((r) => {
+    notifyKairo(msg.login, msg.kairoLink).then((r) => {
       sendResponse({ ok: true, paired: !!(r && r.paired) });
       // Link wizard: after this profile pairs, close the window it was opened in so
       // the next profile can take over. Only ever on an explicit wizard request.

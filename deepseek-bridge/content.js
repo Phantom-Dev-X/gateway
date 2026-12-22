@@ -91,7 +91,11 @@ function notifyKairo() {
   if (login.token === lastNotifiedToken && Date.now() - (window.__kairoLastNotify || 0) < 10000) return;
   lastNotifiedToken = login.token;
   window.__kairoLastNotify = Date.now();
-  try { chrome.runtime.sendMessage({ type: "ds-notify", login }); } catch { /* */ }
+  // The link wizard opens this profile with ?kairo-link=<nonce>; echoing it back is the only way
+  // Kairo can tell THIS profile's login from the nine other profiles heartbeating at the same time.
+  let kairoLink = "";
+  try { kairoLink = new URL(location.href).searchParams.get("kairo-link") || ""; } catch { /* */ }
+  try { chrome.runtime.sendMessage({ type: "ds-notify", login, kairoLink }); } catch { /* */ }
 }
 setInterval(notifyKairo, 4000);
 setTimeout(notifyKairo, 800);
