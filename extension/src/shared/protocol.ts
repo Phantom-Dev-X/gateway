@@ -419,6 +419,8 @@ export type FromWebview =
   | { type: "send"; text: string; attachments: Attachment[]; model: GatewayModel }
   | { type: "stop" }
   | { type: "newChat" }
+  /** Close this chat cleanly and start a new one seeded with a summary of what was done. */
+  | { type: "wrapUpChat" }
   | { type: "chatgptProfile" }
   | { type: "chatgptConnect" }
   | { type: "chatgptFresh" }

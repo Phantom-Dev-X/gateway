@@ -347,7 +347,17 @@ export function createDecoder(): { feed(text: string): DSEvent[]; flush(): DSEve
 
 /* ---------------- prompt building (full / delta / wrap) ---------------- */
 
-const { buildChatGPTPrompt } = require("./chatgpt-prompt.cjs") as { buildChatGPTPrompt: (messages: unknown[], tools: unknown[]) => string };
+const { buildChatGPTPrompt, DS_WEB_MAX_PROMPT_BYTES } = require("./chatgpt-prompt.cjs") as {
+  buildChatGPTPrompt: (messages: unknown[], tools: unknown[], opts?: { maxBytes?: number }) => string;
+  DS_WEB_MAX_PROMPT_BYTES: number;
+};
+/**
+ * NOTE: the web chat is reported to take only ~40,000 characters per send, but Kairo's own tool
+ * schemas are 37,294 bytes of that on their own — every first-contact prompt is already over it
+ * (measured: 39,351 bytes with a one-line message). So the ceiling stays at the transport's 60,000
+ * and anything above 35,000 is logged instead, because trimming the tool schemas is the real fix.
+ */
+const buildForWeb = (messages: any[], tools: any[]) => buildChatGPTPrompt(messages, tools);
 
 /**
  * Standing note on a profile's FIRST contact with a Kairo chat. Every profile keeps its own
@@ -366,6 +376,11 @@ function withBriefing(prompt: string, existingMessages: number): string {
   // Only worth saying once the task has actually got going.
   return existingMessages > 1 ? `${prompt}\n\n${TEAM_BRIEFING}` : prompt;
 }
+
+/** A stream that sends nothing at all for this long is stalled, not thinking. */
+const STALL_MS = 90_000;
+/** Thinking with no answer for this long is a failed turn, not a long one. */
+const THINK_ONLY_MS = 240_000;
 
 /** Above this a first-contact prompt is a replay of every file body: send a digest instead. */
 const HANDOVER_TRIGGER_BYTES = 40_000;
@@ -463,18 +478,18 @@ export function firstContactPrompt(messages: any[], tools: any[]): string {
   // A long task never gets a replayed transcript: past this many turns the digest is both faster
   // and the thing that keeps the prompt the same size however many files were written.
   if (messages.length > HANDOVER_TRIGGER_MESSAGES) {
-    return withBriefing(buildChatGPTPrompt(handoverConversation(messages), tools), messages.length);
+    return withBriefing(buildForWeb(handoverConversation(messages), tools), messages.length);
   }
   // buildChatGPTPrompt THROWS once the transport limit is passed, so the size cannot be measured
   // afterwards: a long task must fall back to the digest instead of failing the whole turn.
   let full: string | null = null;
   try {
-    full = buildChatGPTPrompt(messages, tools);
+    full = buildForWeb(messages, tools);
   } catch {
     full = null;
   }
   if (full && Buffer.byteLength(full, "utf8") <= HANDOVER_TRIGGER_BYTES) return withBriefing(full, messages.length);
-  return withBriefing(buildChatGPTPrompt(handoverConversation(messages), tools), Math.max(2, messages.length));
+  return withBriefing(buildForWeb(handoverConversation(messages), tools), Math.max(2, messages.length));
 }
 
 /** True when a prompt was built from the handover digest rather than the full transcript. */
@@ -544,7 +559,7 @@ export function fileStamp(text: string): { path: string; sha: string } | null {
   return { path: p[1].trim(), sha: sha[1] };
 }
 
-export function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, string>): string {
+export function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, string>, seenEarlier: any[] = []): string {
   type Entry = { text: string; resultId?: string };
   const entries: Entry[] = [];
 
@@ -570,6 +585,26 @@ export function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, 
   }
 
   if (!entries.length) entries.push({ text: "## User\nContinue the previous request and reply with the JSON answer." });
+
+  // ---- A file this chat was ALREADY shown, unchanged: one line instead of the whole file. A
+  // profile that never saw it still gets the content, because `seenEarlier` is exactly what this
+  // chat has received. -----------------------------------------------------------------------
+  const alreadyShown = new Set<string>();
+  for (const m of seenEarlier) {
+    if (m?.role !== "tool") continue;
+    const st = fileStamp(textOf(m.content));
+    if (st) alreadyShown.add(`${st.path}\u0000${st.sha}`);
+  }
+  if (alreadyShown.size) {
+    for (const e of entries) {
+      if (!e.resultId) continue;
+      const st = fileStamp(e.text);
+      if (!st || !alreadyShown.has(`${st.path}\u0000${st.sha}`)) continue;
+      const head = e.text.slice(0, e.text.indexOf("\n") + 1);
+      e.text = head + `[unchanged since you were shown it (SHA-256 ${st.sha.slice(0, 8)}…) — the text is already in this chat. ` +
+        `Ask for a line range if you need to look at part of it again.]`;
+    }
+  }
 
   // ---- A file read or written more than once: the newest fingerprint is the truth. Sending the
   // older copy invites a stale edit from a profile that only ever saw that copy. -----------------
@@ -1192,12 +1227,15 @@ export class DeepSeekConnection {
       // the delta would be empty, so the model would answer with nothing new in front of it.
       prompt = firstContactPrompt(messages, opts.tools || []);
     } else if (messages.length > st.sentUpTo) {
-      prompt = buildDeltaPrompt(messages.slice(st.sentUpTo), opts.tools || [], toolNameMap(messages));
+      prompt = buildDeltaPrompt(messages.slice(st.sentUpTo), opts.tools || [], toolNameMap(messages), messages.slice(0, st.sentUpTo));
     } else {
       // history was trimmed server-side unknowns: wrap safely
       wrappedAt = 60;
       st.wrapPending = true;
       prompt = buildWrapPrompt(messages, opts.tools || [], wrappedAt);
+    }
+    if (Buffer.byteLength(prompt, "utf8") > DS_WEB_MAX_PROMPT_BYTES) {
+      this.log({ ev: "turn.promptLarge", chatId: opts.chatId, bytes: Buffer.byteLength(prompt, "utf8"), tools: Buffer.byteLength(JSON.stringify(opts.tools || []), "utf8"), messages: messages.length });
     }
     if (isHandoverPrompt(prompt)) {
       this.log({ ev: "turn.handover", chatId: opts.chatId, messages: messages.length, bytes: Buffer.byteLength(prompt, "utf8") });
@@ -1234,11 +1272,18 @@ export class DeepSeekConnection {
     });
 
     // ---- send (with one POW retry) ----
+    let sendPrompt = prompt;
+    let forceNoThink = false;
+    let watchdogNote = "";
     for (let attempt = 0; attempt < 3; attempt++) {
       const powInfo = await this.powHeader("/api/v0/chat/completion", opts.signal, attempt > 0);
       const pow = powInfo.header;
       const wait = this.lastSend + this.minIntervalMs - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      // A watchdog abort must look like a stalled stream to this turn, not like the user's Stop.
+      const ctrl = new AbortController();
+      const onOuterAbort = () => ctrl.abort();
+      if (opts.signal) opts.signal.addEventListener("abort", onOuterAbort);
       const res = await this.fetchImpl("https://chat.deepseek.com/api/v0/chat/completion", {
         method: "POST",
         headers: this.headers({ "content-type": "application/json", "x-ds-pow-response": pow }),
@@ -1246,15 +1291,15 @@ export class DeepSeekConnection {
           chat_session_id: st.sessionId,
           parent_message_id: st.parentMessageId,
           model_type: "default",
-          prompt,
+          prompt: sendPrompt,
           ref_file_ids: refFileIds,
-          thinking_enabled: opts.thinking !== false && st.thinking !== false,
+          thinking_enabled: opts.thinking !== false && st.thinking !== false && !forceNoThink,
           search_enabled: false,
           action: null,
           preempt: false,
           shumei_device_id: this.login!.shumeiDeviceId || "",
         }),
-        signal: opts.signal,
+        signal: ctrl.signal,
       });
       this.lastSend = Date.now();
       if (!res.ok) {
@@ -1305,12 +1350,51 @@ export class DeepSeekConnection {
       };
       const reader = (res as any).body.getReader();
       const td = new TextDecoder();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        take(dec.feed(td.decode(value, { stream: true })));
+      // A model that thinks for minutes and never replies leaves the user staring at a spinner.
+      // Silence and think-only are different failures and get different clocks.
+      const startedAt = Date.now();
+      let lastEventAt = startedAt;
+      let timedOut = "";
+      const watchdog = setInterval(() => {
+        const now = Date.now();
+        if (!answer && now - startedAt > THINK_ONLY_MS) { timedOut = "think-only"; try { ctrl.abort(); } catch { /* */ } }
+        else if (now - lastEventAt > STALL_MS) { timedOut = "stalled"; try { ctrl.abort(); } catch { /* */ } }
+      }, 3000);
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const evs = dec.feed(td.decode(value, { stream: true }));
+          if (evs.length) lastEventAt = Date.now();
+          take(evs);
+        }
+        take(dec.flush());
+      } catch (err: any) {
+        if (opts.signal?.aborted) throw err;
+        if (!timedOut) throw err;
+      } finally {
+        clearInterval(watchdog);
+        opts.signal?.removeEventListener("abort", onOuterAbort);
       }
-      take(dec.flush());
+      if (timedOut) {
+        this.log({ ev: "turn.watchdog", chatId: opts.chatId, code: timedOut.toUpperCase(), attempt, thinkChars: thinking.length, answerChars: answer.length, ms: Date.now() - startedAt });
+        // One retry, same chat, thinking off, told plainly what went wrong. The thinking was the
+        // problem, so it is not carried forward as if it were progress.
+        if (attempt < 2) {
+          forceNoThink = true;
+          watchdogNote = timedOut === "think-only"
+            ? "\n\n[Kairo: your last attempt spent the whole turn reasoning and never replied. Answer now in plain words. If you must look something up first, make one short tool call.]"
+            : "\n\n[Kairo: the previous send stalled with no output. Reply now in plain words, briefly.]";
+          sendPrompt = prompt + watchdogNote;
+          continue;
+        }
+        throw new DeepSeekError(
+          timedOut === "think-only"
+            ? "DeepSeek spent the whole turn thinking and never replied — twice. Nothing was lost: press Continue to try again, or switch off DeepThink for this chat."
+            : "DeepSeek's reply stream stalled with no output. Nothing was lost: press Continue to resend.",
+          timedOut === "think-only" ? "THINK_TIMEOUT" : "STALLED",
+        );
+      }
       if (!answer && otherFrags.length) answer = otherFrags.sort((a, b) => b.length - a.length)[0];
       this.log({
         ev: "turn.stream", chatId: opts.chatId, sessionId: st.sessionId, parent: st.parentMessageId, attempt,
@@ -1356,7 +1440,7 @@ export class DeepSeekConnection {
       // Only advance the chain when the reply actually landed — a dropped send must stay
       // in the delta so Continue resends it (never silently lose messages again).
       if (respId != null) st.parentMessageId = respId;
-      if (advance && (answer || thinking)) {
+      if (advance && (answer || thinking) && !watchdogNote.trim()) {
         st.sentUpTo = messages.length;
       }
       // 60% of the context on THIS profile's chat: the next turn opens a fresh chat and

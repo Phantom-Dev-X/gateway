@@ -118,6 +118,7 @@ function init() {
     else if (action === "usage") openUsage();
     else if (action === "map") openWorkspaceMap();
     else if (action === "settingsJson") send({ type: "openSettingsJson" });
+    else if (action === "wrapup") send({ type: "wrapUpChat" });
   });
   onViewChange((id) => {
     if (id === "filesView") renderFiles();

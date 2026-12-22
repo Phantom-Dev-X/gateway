@@ -150,6 +150,7 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
     }
     case "stop": self.cur.loop.stop(); break;
     case "newChat": self.newChat(); break;
+    case "wrapUpChat": self.wrapUpChat(); break;
     case "listChats": self.postChatList(); break;
     case "openChat": {
       // Never blocked: a chat that is working keeps working in the background.

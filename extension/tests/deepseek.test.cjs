@@ -782,3 +782,43 @@ test('a delta marks an older copy of a re-written file superseded instead of sen
   assert.match(prompt, /\[superseded: app\.ts was written again later/);
   assert.ok(!prompt.includes('old line one'), 'the stale copy is not sent');
 });
+
+/* ---------------- a file this chat already has is not sent again ---------------- */
+
+test('a delta sends one line for a file this chat was already shown, unchanged', () => {
+  const sha = 'd'.repeat(64);
+  const earlier = [
+    { role: 'user', content: 'show me app.ts' },
+    { role: 'tool', tool_call_id: 'r0', content: `File: app.ts (lines 1-2 of 2)\nSHA-256: ${sha}\n1\tconst a = 1\n2\tconst b = 2` },
+  ];
+  const delta = [
+    { role: 'user', content: 'now add stats' },
+    { role: 'assistant', content: 'checking the file again', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: '{"path":"app.ts"}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: `File: app.ts (lines 1-2 of 2)\nSHA-256: ${sha}\n1\tconst a = 1\n2\tconst b = 2` },
+  ];
+  const prompt = ds.buildDeltaPrompt(delta, [], ds.toolNameMap(delta), earlier);
+  assert.match(prompt, /\[unchanged since you were shown it/);
+  assert.ok(!prompt.includes('const b = 2'), 'the body is not sent twice');
+});
+
+test('a profile that never saw the file still gets its content', () => {
+  const sha = 'e'.repeat(64);
+  const delta = [
+    { role: 'assistant', content: 'reading', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: '{"path":"app.ts"}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: `File: app.ts (lines 1-2 of 2)\nSHA-256: ${sha}\n1\tconst a = 1\n2\tconst b = 2` },
+  ];
+  const prompt = ds.buildDeltaPrompt(delta, [], ds.toolNameMap(delta), []);
+  assert.match(prompt, /const b = 2/);
+  assert.ok(!prompt.includes('[unchanged since you were shown it'));
+});
+
+test('the transport ceiling is 60 KB by default, and callers may pass their own', () => {
+  const { MAX_PROMPT_BYTES, DS_WEB_MAX_PROMPT_BYTES, buildChatGPTPrompt } = require('../src/gateway/chatgpt-prompt.cjs');
+  assert.equal(MAX_PROMPT_BYTES, 60000);
+  // The reported 40k chat-box ceiling is treated as a warning line, not a hard limit: Kairo's tool
+  // schemas are 37 KB on their own, so a 35k hard cap would refuse every first turn.
+  assert.equal(DS_WEB_MAX_PROMPT_BYTES, 35000);
+  const big = [{ role: 'system', content: 'S' }, { role: 'user', content: 'x'.repeat(62000) }];
+  assert.throws(() => buildChatGPTPrompt(big, []), /too large/);
+  assert.ok(buildChatGPTPrompt(big, [], { maxBytes: 90000 }).length > 0, 'a caller can raise it');
+});

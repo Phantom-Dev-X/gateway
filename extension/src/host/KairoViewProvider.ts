@@ -22,6 +22,7 @@ import { deepseekRotator } from "../gateway/deepseek-rotation";
 import { metaThinkingFor } from "../gateway/meta-anon";
 import type { DeepSeekAccountView, DeepSeekQueueView } from "../shared/protocol";
 import { chromeUserDataDir, listChromeProfiles, chromeExecutable, openChromeProfile, LinkSession } from "./chromeProfiles";
+import { handoverDigest, toolNameMap } from "../gateway/deepseek";
 import { isFinalizeCommand } from "../agent/plan";
 import { AgentLoop } from "../agent/loop";
 import { routeMessage } from "./messageRouter";
@@ -132,6 +133,42 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.sendChatState();
     this.saveChats();
     this.dropIdleSessions();
+  }
+
+  /**
+   * "Wrap up this chat": close the current conversation the way a person would — write down what
+   * happened and start the next one with that record in front of it. Rotating accounts made this a
+   * necessity rather than a nicety: every profile's DeepSeek chat starts cold, and a long thread
+   * eventually ends in DeepSeek's own "length limit reached, start a new chat".
+   */
+  wrapUpChat() {
+    const chat = this.chats.current();
+    const messages = (chat?.messages || []) as any[];
+    if (!messages.length) {
+      this.post({ type: "toast", text: "Nothing to wrap up yet — this chat has no conversation." });
+      return;
+    }
+    let digest = "";
+    try { digest = handoverDigest(messages, toolNameMap(messages)); } catch { digest = ""; }
+    if (!digest) {
+      this.post({ type: "toast", text: "Could not build the summary; the chat was left as it is." });
+      return;
+    }
+    const title = `Continued: ${chat.title}`.slice(0, 80);
+    const next = this.chats.createDetached(title);
+    // The record is the new chat's first message, so the very next request already carries it —
+    // no extra model call, and nothing runs until the user speaks.
+    next.messages = [{
+      role: "user",
+      content: `${digest}\n\nThis chat continues the task above. Do not restart it: pick up from the record, read a file only when you need its exact text, and keep going.`,
+    } as any];
+    next.entries = [{ kind: "note", text: "Carried over from the previous chat — the summary above is in Kairo's memory for this chat." } as any];
+    this.chats.select(next.id, this.keepChat);
+    this.session(next.id);
+    this.sendChatState();
+    this.saveChats();
+    this.dropIdleSessions();
+    this.post({ type: "toast", text: "Wrapped up — the new chat starts knowing what was done." });
   }
 
   stopGeneration() { this.cur.loop.stop(); }

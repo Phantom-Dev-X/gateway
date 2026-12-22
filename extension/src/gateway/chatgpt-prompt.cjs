@@ -2,7 +2,10 @@
 // Preliminary prompt builder. The caller must still validate the returned
 // actions against Kairo's actual schemas and run normal approval gates.
 const {Buffer}=require('node:buffer');
+// The DeepSeek web chat box is reported to take ~40,000 characters in one send (mid-Nov 2026);
+// Meta and ChatGPT take more. Callers may pass their own ceiling.
 const MAX_PROMPT_BYTES=60000;
+const DS_WEB_MAX_PROMPT_BYTES=35000;
 const OMIT='…[content omitted: it was already sent once and processed, so it is never resent. If you need it, request it with the offered read action]…';
 const OMIT_RESULT='…[result omitted: if you need it, request it again with the offered read action]…';
 // Large string values (file contents inside action arguments) are replaced by
@@ -43,7 +46,8 @@ function sanitizeHistory(messages){
   return m;
  });
 }
-function buildChatGPTPrompt(messages, tools) {
+function buildChatGPTPrompt(messages, tools, opts) {
+ const MAX_PROMPT_BYTES=(opts&&Number(opts.maxBytes))||60000;
  if(!Array.isArray(messages)||!messages.length)throw Error('Invalid Kairo conversation; nothing was sent.');
  if(!Array.isArray(tools))throw Error('Invalid tool definitions; nothing was sent.');
  if(messages.some(m=>!m||typeof m!=='object'||!['system','user','assistant','tool'].includes(m.role)))throw Error('Invalid message role; nothing was sent.');
@@ -76,4 +80,4 @@ function buildChatGPTPrompt(messages, tools) {
  if(Buffer.byteLength(prompt,'utf8')>MAX_PROMPT_BYTES)throw Error('This request is too large for the browser transport; reduce context. Nothing was sent.');
  return prompt;
 }
-module.exports={buildChatGPTPrompt};
+module.exports={buildChatGPTPrompt,MAX_PROMPT_BYTES,DS_WEB_MAX_PROMPT_BYTES};
