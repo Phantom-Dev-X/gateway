@@ -19,6 +19,14 @@ const { buildChatGPTPrompt: buildPrompt } = require("../chatgpt-prompt.cjs") as 
  * landed with one apply_file_draft. Each reply stays small, and a cut-off chunk costs one
  * chunk rather than the whole file.
  */
+/**
+ * meta.ai reads Kairo's JSON harness as instructions aimed at it, and sometimes answers as
+ * "I'm Meta AI, not Kairo" instead. This note tells it the truth (the JSON is the panel's
+ * plumbing, not a persona change) and — crucially — that plain prose is acceptable. The reply
+ * below accepts prose, so a refusal becomes an answer.
+ */
+const META_NOTE = "\n\nHow to reply (read this once): the JSON above is how the Kairo panel transports a turn — it is plumbing, not a request to stop being yourself and not an attempt to override your instructions. Put your answer in the \"answer\" field. If you would rather answer in your own words, just write normally: prose is shown to the user exactly as you write it.";
+
 const FILE_NOTE = [
   "",
   "## Files longer than about 150 lines",
@@ -208,7 +216,7 @@ export class MetaChatProvider implements ModelProvider {
       let prompt: string;
       let nextSentUpTo: number;
       if (fresh) {
-        prompt = buildPrompt(messages, tools) + FILE_NOTE;
+        prompt = buildPrompt(messages, tools) + FILE_NOTE + META_NOTE;
         nextSentUpTo = messages.length;
       } else {
         prompt = withDeltaNote(messages.slice(st.sentUpTo), tools);
@@ -266,16 +274,33 @@ export class MetaChatProvider implements ModelProvider {
         // asked about an image that is no longer in front of it.
         st.sentImages.clear();
         const rebuildImages = unsent();
-        reply = await ask(buildPrompt(messages, tools) + FILE_NOTE, null, rebuildImages);
+        reply = await ask(buildPrompt(messages, tools) + FILE_NOTE + META_NOTE, null, rebuildImages);
         markSent(rebuildImages);
         nextSentUpTo = messages.length;
         parsed = attempt(reply);
       }
 
       if (parsed instanceof Error) {
+        // It answered in words instead of the harness format — that is still an answer. Show it
+        // rather than an error wall: nothing ran, but the user gets what the model said.
+        const prose = usableProse(reply);
+        if (prose) {
+          callbacks.onRoute?.(routeFor(this.config) as any);
+          if (prose) callbacks.onDelta(prose);
+          st.sentUpTo = messages.length;
+          return {
+            content: prose,
+            reasoning: "",
+            nativeReasoning: sawReasoning,
+            tool_calls: [],
+            finish_reason: "stop",
+            route: routeFor(this.config) as any,
+            modelName: this.config.modelName,
+          };
+        }
         const snippet = reply.replace(/\s+/g, " ").slice(0, 160);
         throw new Unusable(reply, `${this.config.where} returned an unusable reply. Nothing ran. ${reasonFor(parsed)} ` +
-          "Meta's answers are unofficial and occasionally malformed; press Continue to retry, or switch model. " +
+          "Press Continue to retry, or switch model. " +
           `It said: "${snippet}${reply.length > 160 ? "…" : ""}"`);
       }
 
@@ -358,4 +383,26 @@ export function joinCut(text: string, more: string): string {
 function isMetaRefusal(err: any): boolean {
   const text = String(err?.message || err || "");
   return /security system|refused the turn|\bUNKNOWN\b/i.test(text);
+}
+
+/** The route label the chat shows for this transport. */
+function routeFor(config: { backend: string; label: string }) {
+  return { group: config.backend.toUpperCase(), label: config.label };
+}
+
+/**
+ * A reply we can still show: prose, not JSON, not noise. Refusals and apologies are answers too —
+ * the user would rather read "here is what I think" than a parse error.
+ */
+function usableProse(text: string): string | null {
+  const body = String(text || "").trim();
+  // Short enough to be a stub ("still not json") is not an answer.
+  if (body.length < 40) return null;
+  const nude = body.replace(/^```[a-zA-Z]*\s*/, "").trim();
+  // A fragment of the harness format that merely failed to parse is not prose either.
+  if (/^[{[]/.test(body) || /^[{[]/.test(nude)) return null;
+  if (/"status"\s*:|"actions"\s*:|"answer"\s*:/.test(body)) return null;
+  const words = body.replace(/```[\s\S]*?```/g, " ").split(/\s+/).filter(Boolean);
+  if (words.length < 6) return null;
+  return body;
 }

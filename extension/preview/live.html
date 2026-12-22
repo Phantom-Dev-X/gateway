@@ -706,6 +706,28 @@ body.kairo:before { display: none; }               /* the grid haze */
 .kairo .workrow .rowstate { flex: none; width: auto; font-size: 10px; color: var(--muted); }
 .kairo .workrow.active .rowstate, .kairo .workrow.done .rowstate { display: none; }
 .kairo .workrow.failed .rowstate { color: var(--red); }
+
+/* 34. "Restore to here" sits at the end of a request: right-aligned pills on one quiet line,
+   instead of a wide bordered button floating under the transcript. */
+.kairo .turn-footer {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
+  gap: 6px; margin: 2px 0 10px; padding: 0; border: 0; background: none;
+}
+.kairo .turn-footer .turn-usage { margin-right: auto; font-size: 10.5px; color: var(--muted); }
+.kairo .turn-btn {
+  height: 22px; padding: 0 8px; border-radius: 4px; gap: 5px;
+  border: 1px solid var(--line2); background: none; color: var(--muted);
+  font-size: 11px; font-weight: 500;
+}
+.kairo .turn-btn svg { width: 11px; height: 11px; opacity: .85; }
+.kairo .turn-btn:hover {
+  color: var(--text);
+  background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .3));
+  border-color: var(--line2);
+}
+/* An error's Continue/Restore row keeps its own breathing room and lines up with the text. */
+.kairo .error-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.kairo .error-row .error-actions .turn-btn, .kairo .note-row .error-actions .turn-btn { margin: 0; }
 </style>
 </head>
 <body class="kairo" data-text-size="100" data-notes-size="100">
