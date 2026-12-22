@@ -42,10 +42,9 @@ const body = `
               ${opt("HK", "Haiku", "Focused tasks &amp; verification")}
               <label class="modelopt"><input type="checkbox" checked><span><strong>DeepThink</strong><small>DeepSeek reasoning · on/off per request</small></span><span class="tick"></span></label>
               <div id="deepseekConnectRow" class="modelopt" style="display:flex">
-                <button class="connect-btn">Open Chrome &amp; connect DeepSeek</button>
-                <small class="connect-note">One-time login · then close Chrome and chat here</small>
-                <div class="accounts-summary">Your Chrome · Account 2 · Account 3 · Account 4 — all paused</div>
+                <div class="accounts-summary">Your Chrome · Account 2 · Account 3 — 2 need a token</div>
                 <button class="connect-btn ghost">+ Connect another account</button>
+                <div class="ds-login"><input value='{"token":"eyJhbGciOi…","deviceId":"abc"}' aria-label="DeepSeek login JSON" /><div class="ds-login-actions"><button class="ds-mini">Cancel</button><button class="connect-btn">Save login</button></div></div>
                 <button class="connect-btn ghost ok">Link Chrome profiles</button>
               </div>
             </div>

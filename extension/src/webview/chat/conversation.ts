@@ -506,7 +506,12 @@ export function addError(text: string, doRecord = true, resumable = false, opts:
     b.title = "Continue this request where it stopped";
     b.addEventListener("click", () => {
       if (state.busy) return;
+      const said = span.textContent || "";
       clearResumeButtons();
+      // The error has done its job once you continue: it leaves the transcript for good,
+      // including the saved entry, so a reload cannot bring it back.
+      row.remove();
+      forgetError(said);
       flushPersist(); // the host builds the handover from the saved notes of this request
       send({ type: "resumeTurn" });
     });
@@ -515,6 +520,15 @@ export function addError(text: string, doRecord = true, resumable = false, opts:
   }
   append(row, true);
   if (doRecord) record({ kind: "error", text, ...(resumable ? { resumable } : {}), ...(opts.stopped ? { stopped: true } : {}) });
+}
+
+/** Drop the saved copy of an error the user dismissed by continuing. */
+function forgetError(text: string) {
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const e = state.entries[i] as { kind?: string; text?: string };
+    if (e?.kind === "error" && e.text === text) { state.entries.splice(i, 1); break; }
+  }
+  schedulePersist();
 }
 
 export function clearResumeButtons() { conv().querySelectorAll(".resume-actions").forEach((n) => n.remove()); }

@@ -528,3 +528,65 @@ body.kairo:before { display: none; }               /* the grid haze */
   .kairo button.tap { animation: none; }
   .kairo button:active:not(:disabled) { transform: none; }
 }
+
+/* 26. The chat surface follows the editor, not the old navy design.
+   main.css still carries hard-coded blue-grey gradients; these rules put the host tokens back
+   for every surface you actually read: the transcript, bubbles, dividers and the work log. */
+.kairo .view,
+.kairo .conversation { background: var(--vscode-editor-background, var(--bg)); background-image: none; }
+.kairo .bubble { color: var(--vscode-editor-foreground, var(--text)); }
+.kairo .bubble strong, .kairo .bubble em { color: var(--text); }
+.kairo .date-divider { color: var(--vscode-descriptionForeground, var(--muted)); }
+.kairo .date-divider:before, .kairo .date-divider:after { background: var(--line); }
+.kairo .msg .avatar {
+  background: var(--vscode-badge-background, var(--panel3));
+  color: var(--vscode-badge-foreground, var(--text));
+  box-shadow: none; border-radius: 4px;
+}
+.kairo .msg.user .avatar { background: var(--vscode-input-background, var(--panel3)); color: var(--muted); }
+.kairo .sender { color: var(--text); }
+.kairo .time, .kairo .msg .time { color: var(--muted); }
+.kairo .modechip { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
+.kairo .userbubble {
+  background: var(--vscode-input-background, var(--panel2));
+  background-image: none;
+  border: 1px solid var(--line2);
+  color: var(--vscode-input-foreground, var(--text));
+}
+.kairo .worklog, .kairo .interaction-card, .kairo .approach-card, .kairo .draft-card {
+  background: var(--vscode-editorWidget-background, var(--panel2));
+  background-image: none;
+  border-color: var(--line);
+}
+.kairo .note-row, .kairo .error-row {
+  background: var(--vscode-editorWidget-background, var(--panel2));
+  background-image: none;
+  border-color: var(--line);
+  color: var(--vscode-editor-foreground, var(--text));
+}
+
+/* 27. The connect rows are containers, not buttons: only a real button may light up on hover. */
+.kairo #modelDropdown #metaConnectRow:hover,
+.kairo #modelDropdown #deepseekConnectRow:hover,
+.kairo #modelDropdown #metaConnectRow:focus-within,
+.kairo #modelDropdown #deepseekConnectRow:focus-within { background: none; }
+.kairo #modelDropdown #metaConnectRow .modelopt:hover { background: none; }
+
+/* 28. Pasting a DeepSeek login, inside the model menu. */
+.kairo .ds-login { display: flex; flex-direction: column; gap: 4px; padding: 2px 2px 4px; }
+.kairo .ds-login[hidden] { display: none; }
+.kairo .ds-login input {
+  width: 100%; height: 22px; padding: 0 6px; border-radius: 3px;
+  border: 1px solid var(--vscode-input-border, var(--line2));
+  background: var(--vscode-input-background, var(--panel3));
+  color: var(--vscode-input-foreground, var(--text));
+  font-size: 11px;
+}
+.kairo .ds-login input::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); }
+.kairo .ds-login-actions { display: flex; gap: 4px; }
+.kairo .ds-login-actions .connect-btn { width: auto; margin: 0; flex: 1; }
+.kairo .ds-mini {
+  padding: 0 8px; height: 22px; border-radius: 3px; font: inherit; font-size: 11px;
+  border: 1px solid var(--line2); background: none; color: var(--muted);
+}
+.kairo .ds-mini:hover { color: var(--text); background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .3)); }

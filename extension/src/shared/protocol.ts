@@ -427,6 +427,8 @@ export type FromWebview =
   | { type: "deepseekThink"; enabled: boolean }
   | { type: "metaThink"; enabled: boolean }
   | { type: "deepseekConnect" }
+  /** A DeepSeek login pasted into the model menu (the bridge popup's Copy token JSON). */
+  | { type: "deepseekPasteLogin"; text: string }
   /** Open the chosen Chrome profile and wait for the Meta AI bridge to hand its login over. */
   | { type: "metaConnect" }
   /** The user solved the captcha in that Chrome profile. */

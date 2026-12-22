@@ -196,13 +196,14 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
     case "deepseekThink": {
       const s = self.cur;
       deepseekConnection.setThinking(s.chatId, !!msg.enabled);
-      self.post({ type: "notice", caption: `DeepThink ${msg.enabled ? "on" : "off"}`, text: `DeepSeek DeepThink is ${msg.enabled ? "on for this chat" : "off for this chat"}. It applies to your next requests in this chat.` });
+      // A toggle is not conversation: say it in a toast, never as a note in the transcript.
+      self.post({ type: "toast", text: `DeepSeek DeepThink ${msg.enabled ? "on" : "off"} for this chat` });
       break;
     }
     case "metaThink": {
       const s = self.cur;
       setMetaThinking(s.chatId, !!msg.enabled);
-      self.post({ type: "notice", caption: `Meta AI ${msg.enabled ? "Thinking" : "Instant"}`, text: `Meta AI is in ${msg.enabled ? "Thinking mode for this chat: it reasons before answering, which usually adds 3-4 seconds. Meta does not return that reasoning when it answers in Kairo's JSON contract, so the reasoning pane may stay empty - the answer is the evidence." : "Instant mode for this chat: faster, no reasoning step"}. It applies to your next requests.` });
+      self.post({ type: "toast", text: `Meta AI: ${msg.enabled ? "Thinking on (a few seconds slower)" : "Instant mode"} for this chat` });
       break;
     }
     case "dsAccountSolved": {
@@ -272,6 +273,7 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
       self.postDsLinkState();
       break;
     }
+    case "deepseekPasteLogin": await self.dsPasteLogin(String((msg as any).text || "")); break;
     case "deepseekConnect":
       if (deepseekConnection.isConnecting()) {
         deepseekConnection.stopConnect();

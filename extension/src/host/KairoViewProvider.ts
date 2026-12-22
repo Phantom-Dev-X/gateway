@@ -16,7 +16,7 @@ import type { ChatMessage, ChatSummary, RewindMode } from "../shared/protocol";
 import type { SavedChat } from "./chatStore";
 import { GatewayClient } from "../gateway/client";
 import { chatGPTConnection } from "../gateway/chatgpt";
-import { deepseekConnection, DeepSeekConnection } from "../gateway/deepseek";
+import { deepseekConnection, deepSeekAccountId, DeepSeekConnection } from "../gateway/deepseek";
 import { deepseekAccounts } from "../gateway/deepseek-accounts";
 import { deepseekRotator } from "../gateway/deepseek-rotation";
 import { metaThinkingFor } from "../gateway/meta-anon";
@@ -534,6 +534,37 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: "notice", caption: "Account linked",
       text: "Token checked and accepted — account linked. The bridge in that Chrome profile keeps it fresh automatically." });
     this.post({ type: "deepseekAccounts", accounts: this.dsAccountList() });
+  }
+
+  /**
+   * A DeepSeek login pasted straight into the model menu — no browser window, no bridge popup
+   * chase. Accepts the whole JSON from the bridge's Copy token, or a bare token.
+   */
+  async dsPasteLogin(raw: string): Promise<void> {
+    const text = String(raw || "").trim();
+    if (!text) return;
+    let parsed: any = {};
+    if (text.startsWith("{")) { try { parsed = JSON.parse(text); } catch { parsed = {}; } }
+    const token = typeof parsed.token === "string" ? parsed.token
+      : typeof parsed.userToken === "string" ? parsed.userToken
+      : typeof parsed.store?.userToken === "string" ? parsed.store.userToken
+      : text.startsWith("{") ? "" : text;
+    if (!token) { this.post({ type: "toast", text: "That is not a DeepSeek login — paste the whole JSON from the bridge's Copy token" }); return; }
+    const login = {
+      token,
+      deviceId: String(parsed.deviceId ?? parsed.xDeviceId ?? ""),
+      hifLeim: String(parsed.hifLeim ?? parsed.xHifLeim ?? ""),
+      shumeiDeviceId: String(parsed.shumeiDeviceId ?? ""),
+      timezoneOffset: typeof parsed.timezoneOffset === "number" ? parsed.timezoneOffset : undefined,
+    };
+    try {
+      deepseekConnection.setLogin(login);
+      try { deepseekAccounts.upsert(login); deepseekConnection.accountId = deepSeekAccountId(login); } catch { /* pool optional */ }
+      this.post({ type: "toast", text: "DeepSeek login saved" });
+    } catch (err: any) {
+      this.post({ type: "toast", text: `Could not save that login: ${String(err?.message || err).slice(0, 120)}` });
+    }
+    this.dsPostAccounts();
   }
 
   async dsAddToken(accountId: string, rawToken: string): Promise<void> {

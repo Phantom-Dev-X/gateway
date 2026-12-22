@@ -101,7 +101,6 @@ function init() {
 
   $("#newSessionBtn").addEventListener("click", newSession);
   $("#settingsBtn").addEventListener("click", () => showView("settingsView"));
-  $("#shellBtn").addEventListener("click", () => showView("settingsView"));
   $("#historyBtn").addEventListener("click", () => { send({ type: "listChats" }); renderHistory(); showView("historyView"); });
   $("#moreBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#moreMenu").classList.toggle("open"); });
   $("#moreMenu").addEventListener("click", (e) => {

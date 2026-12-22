@@ -18,25 +18,44 @@ export function initToolbar() {
     + `<label id="deepthinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="deepthinkToggle" checked style="margin-right:8px"><span><strong>DeepThink</strong><small>DeepSeek reasoning · on/off per request</small></span><span class="tick"></span></label>`
     + `<label id="metaThinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="metaThinkToggle" checked style="margin-right:8px"><span><strong>Thinking</strong><small>Meta AI · reasons before answering (+3-4s) · on/off per chat</small></span><span class="tick"></span></label>`
     + `<div id="metaConnectRow" class="modelopt" style="display:none"><button id="metaConnectBtn" type="button" class="connect-btn">Open Chrome &amp; connect Meta AI</button><small class="connect-note">One tap: your chosen profile hands its meta.ai login over. Needed for Thinking and for drawing pictures.</small></div>`
-    + `<div id="deepseekConnectRow" class="modelopt" style="display:none"><button id="deepseekConnectBtn" type="button" class="connect-btn">Open Chrome & connect DeepSeek</button><small class="connect-note">One-time login · then close Chrome and chat here</small><div id="deepseekAccountsSummary" class="accounts-summary"></div><button id="deepseekAddAccountBtn" type="button" class="connect-btn ghost">+ Connect another account</button><button id="dsLinkBtn" type="button" class="connect-btn ghost ok">Link Chrome profiles</button><span class="tick"></span></div>`;
+    + `<div id="deepseekConnectRow" class="modelopt" style="display:none"><div id="deepseekAccountsSummary" class="accounts-summary"></div><button id="deepseekAddAccountBtn" type="button" class="connect-btn ghost">+ Connect another account</button><div id="deepseekLoginForm" class="ds-login" hidden><input id="deepseekLoginInput" type="text" placeholder="Paste the login JSON (DeepSeek bridge popup → Copy token)" aria-label="DeepSeek login JSON" /><div class="ds-login-actions"><button id="deepseekLoginCancel" type="button" class="ds-mini">Cancel</button><button id="deepseekLoginSave" type="button" class="connect-btn">Save login</button></div></div><button id="dsLinkBtn" type="button" class="connect-btn ghost ok">Link Chrome profiles</button><span class="tick"></span></div>`;
   const dtToggle = document.getElementById("deepthinkToggle") as HTMLInputElement | null;
   if (dtToggle) dtToggle.addEventListener("change", () => send({ type: "deepseekThink", enabled: !!dtToggle.checked }));
   const mtToggle = document.getElementById("metaThinkToggle") as HTMLInputElement | null;
   if (mtToggle) mtToggle.addEventListener("change", () => send({ type: "metaThink", enabled: !!mtToggle.checked }));
   const metaConnectBtn = document.getElementById("metaConnectBtn") as HTMLButtonElement | null;
   if (metaConnectBtn) metaConnectBtn.addEventListener("click", () => send({ type: "metaConnect" }));
-  const dsConnect = document.getElementById("deepseekConnectBtn") as HTMLButtonElement | null;
-  if (dsConnect) dsConnect.addEventListener("click", (e) => {
-    e.stopPropagation();
-    send({ type: "deepseekConnect" });
-    toast("Connecting — watch the notice panel for “connected”");
-  });
+  // A new account is a token you paste, not a website Kairo opens for you.
   const dsAdd = document.getElementById("deepseekAddAccountBtn") as HTMLButtonElement | null;
   if (dsAdd) dsAdd.addEventListener("click", (e) => {
     e.stopPropagation();
-    send({ type: "deepseekConnect" });
-    toast("Connecting another account — log in in Chrome");
+    const form = document.getElementById("deepseekLoginForm") as HTMLElement | null;
+    const input = document.getElementById("deepseekLoginInput") as HTMLInputElement | null;
+    if (!form || !input) return;
+    form.hidden = false;
+    input.value = "";
+    input.focus();
+    toast("Paste the login JSON, then Save login");
+    return;
   });
+  const dsLoginInput = document.getElementById("deepseekLoginInput") as HTMLInputElement | null;
+  const dsForm = document.getElementById("deepseekLoginForm") as HTMLElement | null;
+  const closeDsForm = () => { if (dsForm) dsForm.hidden = true; if (dsLoginInput) dsLoginInput.value = ""; };
+  const saveDsLogin = () => {
+    const text = (dsLoginInput?.value || "").trim();
+    if (!text) { toast("Paste the login JSON first"); dsLoginInput?.focus(); return; }
+    send({ type: "deepseekPasteLogin", text });
+    closeDsForm();
+  };
+  document.getElementById("deepseekLoginSave")?.addEventListener("click", (e) => { e.stopPropagation(); saveDsLogin(); });
+  document.getElementById("deepseekLoginCancel")?.addEventListener("click", (e) => { e.stopPropagation(); closeDsForm(); });
+  dsLoginInput?.addEventListener("click", (e) => e.stopPropagation());
+  dsLoginInput?.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { e.preventDefault(); saveDsLogin(); }
+    else if (e.key === "Escape") closeDsForm();
+  });
+
   const dsLinkBtn = document.getElementById("dsLinkBtn") as HTMLButtonElement | null;
   if (dsLinkBtn) dsLinkBtn.addEventListener("click", (e) => {
     e.stopPropagation();
