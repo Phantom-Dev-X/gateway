@@ -22,7 +22,12 @@ const slots = new Map<string, ReviewSlot>();
  * Add the Second opinion button (into the card's actions) and the place for the verdict (above the
  * actions). `auto`: a review already started (sensitive change), so show it as running.
  */
+/** Second opinion is parked: no button, no verdict box, nothing to leave behind. Flip to true to
+ *  bring it back; every call site already knows how to use it. */
+export const SECOND_OPINION = false;
+
 export function addReview(callId: string, card: HTMLElement, sendBack: (feedback: string) => void, auto = false, place: ReviewPlace = {}) {
+  if (!SECOND_OPINION) return;
   const actions = place.actions || ($(".approval-actions", card) as HTMLElement | null);
   if (!actions) return;
   const kind = place.kind || "change";

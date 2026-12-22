@@ -178,13 +178,30 @@ function showMapCardInChat() {
 }
 
 /** More menu → Workspace map: open the saved map, or show the card to create one. */
+/** ⋯ → Workspace map: a popup over the chat, so the transcript is never edited by a menu item. */
 export function openWorkspaceMap() {
-  // It is reachable from the ... menu on any view, so come back to the chat it lives in first —
-  // otherwise the card opens behind the Chats or Settings screen and the click looks dead.
-  showView("chatView");
-  if (state.map.status === "ready") { send({ type: "mapOpen" }); return; }
-  const card = document.querySelector<HTMLElement>(".workspace-map") || append(createMapCard());
-  card.classList.remove("closed");
-  card.scrollIntoView({ block: "center", behavior: "smooth" });
-  toast(state.map.status === "mapping" ? "Mapping this workspace now…" : "No map yet — press Analyze workspace");
+  const popup = document.getElementById("mapPopup");
+  const body = document.getElementById("mapPopupBody");
+  if (!popup || !body) return;
+  body.innerHTML = "";
+  body.appendChild(createMapCard());
+  popup.hidden = false;
+  const card = body.querySelector<HTMLElement>(".workspace-map");
+  card?.classList.remove("closed");
+  document.getElementById("mapPopupClose")?.focus();
 }
+
+export function closeWorkspaceMap() {
+  const popup = document.getElementById("mapPopup");
+  if (!popup) return;
+  popup.hidden = true;
+  const body = document.getElementById("mapPopupBody");
+  if (body) body.innerHTML = "";
+}
+
+// The popup closes the way a dialog should: the X, the backdrop, or Escape.
+document.getElementById("mapPopupClose")?.addEventListener("click", closeWorkspaceMap);
+document.getElementById("mapPopup")?.addEventListener("click", (e) => {
+  if (e.target === document.getElementById("mapPopup")) closeWorkspaceMap();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeWorkspaceMap(); });

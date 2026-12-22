@@ -99,6 +99,12 @@ export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri, tex
       </section>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
     </div>
+    <div class="map-popup" id="mapPopup" hidden>
+      <div class="map-popup-box" role="dialog" aria-label="Workspace map">
+        <div class="map-popup-head"><span class="map-popup-title">Workspace map</span><button class="iconbtn" id="mapPopupClose" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+        <div class="map-popup-body" id="mapPopupBody"></div>
+      </div>
+    </div>
   </main>
 </div>
 <script nonce="${nonce}" src="${scriptUri}"></script>

@@ -352,7 +352,7 @@ export function notesDelta(text: string) {
   }
 }
 
-/** End of one reasoning segment (a tool call or the answer started). The card stays for the turn. */
+/** End of one reasoning segment: this block closes and shows how long it thought. */
 export function notesDone() {
   if (!notes || notes.started == null) return;
   if (notes.raf != null) { cancelAnimationFrame(notes.raf); notes.raf = null; }
@@ -372,6 +372,8 @@ export function notesDone() {
   else { notes.entry.text = text; notes.entry.seconds = seconds; schedulePersist(); }
   // Still working (a tool call or the answer is on its way): keep the animation going.
   bumpThinking("Working");
+  // One block per stage: this card is finished, so the next reasoning segment opens a fresh one.
+  notes = null;
 }
 
 /** The turn is over: the next reasoning starts a new card. */
@@ -402,7 +404,7 @@ const staticNotes = new WeakMap<HTMLElement, { segments: string[]; seconds: numb
 
 /* ---------------- work log (tool activity) ---------------- */
 
-let worklog: { box: HTMLElement; rows: Map<string, HTMLElement>; count: number; failed: number } | null = null;
+let worklog: { box: HTMLElement; rows: Map<string, HTMLElement>; count: number; failed: number; labels: string[] } | null = null;
 
 function worklogBox(title: string): HTMLElement {
   const box = el("div", "worklog expanded");
@@ -427,12 +429,13 @@ export function toolStart(callId: string, name: string, args: string) {
   if (live) finishAssistant();
   if (!worklog) {
     const box = worklogBox(state.planRunning ? "Working on the current stage" : "Working on your request");
-    worklog = { box, rows: new Map(), count: 0, failed: 0 };
+    worklog = { box, rows: new Map(), count: 0, failed: 0, labels: [] };
     append(box);
   }
   const d = describeTool(name, args);
   const note = takeStepNote();
   const row = workRow(d.label, d.detail, "working", "active", note);
+  worklog.labels.push(d.label);
   if (note) rowNotes.set(callId, note);
   $(".workbody", worklog.box).appendChild(row);
   worklog.rows.set(callId, row);
@@ -467,12 +470,36 @@ export function toolEnd(callId: string, name: string, ok: boolean, summary: stri
 /** Mark the current work log finished (collapses it once the answer starts). */
 export function closeWorklog(collapse = true) {
   if (!worklog) return;
-  const { box, count, failed } = worklog;
+  const { box, count, failed, labels } = worklog;
   worklog = null;
   box.classList.add("done");
   ($(".worktitle", box) as HTMLElement).textContent = failed ? "Work finished with issues" : "Work complete";
   ($(".workstate", box) as HTMLElement).textContent = `${count} step${count === 1 ? "" : "s"}${failed ? ` · ${failed} failed` : ""}`;
+  // The booklet line: what kind of work it was, in words you can read without expanding.
+  const sum = workSummary(labels);
+  if (sum) {
+    const line = el("div", "worklog-sum");
+    line.textContent = sum;
+    $(".worklog-head", box).insertAdjacentElement("afterend", line);
+  }
   if (collapse || count > 3) { box.classList.add("collapsed"); box.classList.remove("expanded"); }
+}
+
+/** "Read 3 files · edited 1 · ran 2 commands" — the steps of a finished turn at a glance. */
+function workSummary(labels: string[]): string {
+  const n = (re: RegExp) => labels.filter((l) => re.test(l)).length;
+  const parts: string[] = [];
+  const reads = n(/^read|^opened|^checked/i);
+  const edits = n(/^edit|^wrote|^created|^applied|^saved|^renamed/i);
+  const runs = n(/^ran|^run |^command/i);
+  const searches = n(/^search|^found/i);
+  const asked = n(/^asked|^question/i);
+  if (reads) parts.push(`read ${reads} file${reads === 1 ? "" : "s"}`);
+  if (searches) parts.push(`${searches === 1 ? "a search" : `${searches} searches`}`);
+  if (edits) parts.push(`edited ${edits} file${edits === 1 ? "" : "s"}`);
+  if (runs) parts.push(`ran ${runs} command${runs === 1 ? "" : "s"}`);
+  if (asked) parts.push(`asked ${asked === 1 ? "you a question" : `${asked} questions`}`);
+  return parts.join(" · ");
 }
 
 export function addToolStatic(name: string, ok: boolean, args: string, note?: string, summary?: string) {

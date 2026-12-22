@@ -1,9 +1,12 @@
 import type { TurnReviewView } from "../../shared/protocol";
+import { SECOND_OPINION } from "./review";
 import { el, esc } from "../core/dom";
 import { append, conv } from "../chat/conversation";
 
 /** Stored independently of chat replay, so a late result stays with the right chat and turn. */
 export function showTurnReview(review: TurnReviewView) {
+  // Second opinion is parked for now: the card is never drawn, whatever the host sends.
+  if (!SECOND_OPINION) return;
   let card = Array.from(conv().querySelectorAll<HTMLElement>(".turn-review")).find((n) => n.dataset.turnId === review.turnId);
   if (!card) {
     card = el("section", "turn-review");

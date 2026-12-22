@@ -199,8 +199,10 @@ function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[],
   renderTaskHeader();
   hideTaskPrompt();
   chat.clearConversation();
-  if (entries.length) replay(entries, "EARLIER IN THIS TASK");
-  else showWelcome();
+  // The greeting and the workspace-map card are furniture, not the first message: they stay at the
+  // top of the chat for its whole life, above whatever was said in it.
+  showWelcome();
+  if (entries.length) replay(entries, "THIS CHAT SO FAR");
   renderFiles();
   chat.scrollDown(true);
   syncNewSession();

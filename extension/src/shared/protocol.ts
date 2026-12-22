@@ -91,7 +91,7 @@ export function clampTextSize(v: unknown, fallback = 100): number {
   return Number.isFinite(n) ? Math.min(TEXT_SIZE_MAX, Math.max(TEXT_SIZE_MIN, n)) : fallback;
 }
 
-export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, planFirst: false, autoChecks: true, autoReview: true };
+export const DEFAULT_PERMISSIONS: Permissions = { autoReads: true, autoEdits: false, autoTerminal: false, confirmDestructive: true, planFirst: false, autoChecks: true, autoReview: false };
 
 /* ------------------------------------------------------------------ */
 /* Plans                                                               */
