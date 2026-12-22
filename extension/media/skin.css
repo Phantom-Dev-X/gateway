@@ -357,3 +357,106 @@ body.kairo:before { display: none; }               /* the grid haze */
 /* 16. Dock buttons read right-to-left in importance: the primary action sits on the right. */
 .kairo .dock-requests .approval-actions { flex-direction: row-reverse; justify-content: flex-start; }
 .kairo .dock-requests .feedback-row { flex-direction: row-reverse; }
+
+/* 17. The model menu: a menu, not a full-width sheet. Compact rows, room for 5 models. */
+/* anchored to the composer, not to the little button, so it can never run off the panel */
+.kairo .composer { position: relative; }
+.kairo .modelwrap { position: static; }
+.kairo .modelwrap .dropdown, .kairo #modelDropdown {
+  width: 292px; max-width: calc(100% - 2px);
+  left: auto; right: 0; top: auto; bottom: calc(100% + 6px);
+  padding: 4px; border-radius: 5px; background: var(--panel2);
+  border: 1px solid var(--line2);
+  box-shadow: 0 2px 10px var(--vscode-widget-shadow, rgba(0, 0, 0, .4));
+  max-height: 60vh; overflow-y: auto;
+}
+.kairo #modelDropdown .drop-label { padding: 3px 6px 5px; font-size: 10px; }
+.kairo .modelopt {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 4px 6px; border-radius: 3px; border: 0; background: none; text-align: left;
+  font-size: 12px; color: var(--text);
+}
+.kairo .modelopt:hover, .kairo .modelopt.selected { background: var(--vscode-list-hoverBackground, rgba(90, 93, 94, .3)); }
+.kairo .modelsigil {
+  width: 22px; height: 22px; border-radius: 4px; flex: none;
+  border: 1px solid var(--line2); background: none; color: var(--muted);
+  font-size: 9px; font-weight: 700;
+}
+.kairo .modelopt.selected .modelsigil { border-color: var(--purple); color: var(--purple); }
+.kairo .modelopt strong { font-size: 12px; font-weight: 600; }
+.kairo .modelopt small { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
+.kairo .modelopt span:nth-child(2) { flex-direction: column; align-items: flex-start; min-width: 0; }
+.kairo .modelopt .tick { margin-left: auto; width: 12px; height: 12px; flex: none; }
+.kairo .modelopt input[type="checkbox"] { margin: 0 2px 0 4px; accent-color: var(--vscode-button-background, #0078d4); }
+
+/* the connect rows inside the menu */
+.kairo .connect-btn {
+  width: 100%; margin-top: 4px; padding: 5px 8px; border-radius: 3px;
+  border: 1px solid var(--vscode-button-background, #0078d4);
+  background: var(--vscode-button-background, #0078d4);
+  color: var(--vscode-button-foreground, #fff); font-size: 11.5px; font-weight: 600;
+}
+.kairo .connect-btn:hover { background: var(--vscode-button-hoverBackground, #026ec1); }
+.kairo .connect-btn.ghost { background: none; color: var(--purple); }
+.kairo .connect-btn.ghost:hover { background: var(--vscode-list-hoverBackground, rgba(90, 93, 94, .3)); }
+.kairo .connect-btn.ghost.ok { color: var(--green); border-color: var(--green); }
+.kairo .connect-note { display: block; margin-top: 4px; font-size: 10.5px; color: var(--muted); line-height: 1.4; }
+.kairo .accounts-summary { margin-top: 6px; font-size: 10.5px; color: var(--muted); }
+
+/* 18. "Restore to here" and the other turn chips. */
+.kairo .turn-btn {
+  height: 20px; padding: 0 6px; border-radius: 3px; gap: 4px;
+  border: 1px solid var(--line2); background: none; color: var(--muted);
+  font-size: 10.5px; font-weight: 600; letter-spacing: 0;
+}
+.kairo .turn-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); color: var(--text); }
+.kairo .turn-btn svg { width: 11px; height: 11px; }
+.kairo .msgact { width: 20px; height: 20px; border-radius: 3px; color: var(--muted); }
+.kairo .msgact:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); color: var(--text); }
+.kairo .msgact svg { width: 12px; height: 12px; }
+
+/* 19. The intro line replaces the old five-line greeting. */
+.kairo .welcome-msg { margin: 0 0 12px; }
+.kairo .welcome-line {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--muted);
+}
+.kairo .welcome-line svg { width: 12px; height: 12px; color: var(--purple); flex: none; }
+
+/* 20. The workspace-map card and the welcome cards: flat host surfaces, no gradient. */
+.kairo [class*="map-"] button:not(.btn) { background: none; }
+.kairo .map-head {
+  padding: 6px 9px; background: none; border-bottom: 1px solid var(--line2);
+}
+.kairo .map-icon {
+  width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--line2);
+  background: none; color: var(--muted);
+}
+.kairo .map-icon svg { width: 12px; height: 12px; }
+.kairo .map-heading strong { font-size: 12px; font-weight: 600; }
+.kairo .map-heading small { font-size: 10.5px; color: var(--muted); }
+.kairo .map-badge {
+  font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  padding: 1px 5px; border-radius: 3px; border: 1px solid currentColor; background: none;
+  color: var(--green);
+}
+.kairo .map-content { padding: 8px 9px; }
+.kairo .map-intro, .kairo .map-foot, .kairo .map-portability { font-size: 11.5px; color: var(--muted); }
+.kairo .map-foot { border-top: 1px solid var(--line2); padding-top: 6px; margin-top: 8px; }
+.kairo .map-item, .kairo .map-grid > * {
+  border: 1px solid var(--line2); border-radius: 4px; background: none; padding: 6px 8px;
+}
+
+/* 21. The connect rows are blocks, not flex rows: inside a flex row their button and notes
+      collapse into columns (the "Open Chrome & connect DeepSeek" mess in your screenshot). */
+/* Their display is set inline by the script (flex when shown, none when hidden), so the fix is
+   the flex direction, not the display — stacking the button, the note and the account list. */
+.kairo #modelDropdown #metaConnectRow,
+.kairo #modelDropdown #deepseekConnectRow {
+  flex-direction: column; align-items: stretch; justify-content: flex-start;
+  gap: 5px; padding: 5px 2px 6px;
+}
+.kairo #modelDropdown #metaConnectRow > .connect-btn,
+.kairo #modelDropdown #deepseekConnectRow > .connect-btn { width: 100%; }
+.kairo #modelDropdown .connect-note { margin: 0; }
+.kairo #modelDropdown .accounts-summary { margin: 0; }
