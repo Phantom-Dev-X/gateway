@@ -227,6 +227,37 @@ export async function probeAnon(timeoutMs = 60_000, opts: { chars?: number } = {
 }
 
 /**
+ * Send a real-size prompt the way Kairo now sends it — as several messages under the guest ceiling —
+ * and report what came back. This is the test for "does the long turn work when it is not one blast".
+ */
+export async function probeAnonChunked(prompt: string, timeoutMs = 240_000): Promise<{ ok: boolean; kind: string; detail: string; pieces: number }> {
+  const pieces = splitForChunks(prompt);
+  const client = new AnonMetaChat();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  (timer as any)?.unref?.();
+  const started = Date.now();
+  try {
+    const reply = await client.ask(prompt, { signal: ctl.signal, mode: "instant" });
+    const text = String(reply.text || "");
+    const looksJson = /\{/.test(text) && /"status"|"answer"|"actions"/.test(text);
+    const detail = `${pieces.length} message(s), at most ${anonChunkChars} chars each, answered in ${Date.now() - started} ms · ` +
+      `${looksJson ? "reply looks like Kairo's JSON" : "reply is not JSON"}: ${JSON.stringify(text.replace(/\s+/g, " ").slice(0, 140))}`;
+    anonLog("anon_chunked_probe", { ok: true, code: looksJson ? "ok_json" : "ok_not_json", detail });
+    return { ok: true, kind: looksJson ? "ok_json" : "ok_not_json", detail, pieces: pieces.length };
+  } catch (err: any) {
+    if (ctl.signal.aborted) return { ok: false, kind: "timeout", detail: `${pieces.length} message(s), no answer within ${Math.round(timeoutMs / 1000)} s`, pieces: pieces.length };
+    const raw = String(err?.message || err || "").replace(/\s+/g, " ").trim();
+    const kind = anonFailureKind(raw);
+    anonLog("anon_chunked_probe", { ok: false, code: kind, detail: raw.slice(0, 380) });
+    return { ok: false, kind, detail: raw.slice(0, 380), pieces: pieces.length };
+  } finally {
+    clearTimeout(timer);
+    try { client.close?.(); } catch { /* */ }
+  }
+}
+
+/**
  * Turn a raw anonymous-transport failure into something the user can act on.
  *
  * The one that matters most: meta.ai answers `createTempUser` with 403 "This service is not
@@ -255,6 +286,37 @@ export function explainAnonError(err: unknown, promptChars = 0): string {
     return `Meta AI could not be reached from this network (${raw.slice(0, 160)}). Check the connection, or use Meta AI (logged in) through a Chrome profile.`;
   }
   return raw || "Meta AI (anonymous) failed without saying why.";
+}
+
+/**
+ * How much text one anonymous message may carry.
+ *
+ * Measured on a real machine: a 17 781-character slice of Kairo's prompt was refused while its 17 782-
+ * character sibling, sent seconds later on the same channel, was accepted — and 8 890-character slices
+ * always passed. That is a guest size limit with a fuzzy edge, not a banned word, so long turns are cut
+ * into pieces comfortably under it instead of being sent once and refused.
+ */
+let anonChunkChars = 8_000;
+export function setAnonChunkChars(n: number): void { anonChunkChars = Math.max(1_000, Math.min(60_000, Math.floor(n) || 8_000)); }
+export function anonChunkLimit(): number { return anonChunkChars; }
+
+/**
+ * Cut a prompt into pieces no longer than `limit`, at line breaks where possible, so a tool schema or a
+ * paragraph is not split mid-word. Nothing is dropped and the order is kept.
+ */
+export function splitForChunks(text: string, limit = anonChunkChars): string[] {
+  if (text.length <= limit) return [text];
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit);
+    const at = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(". "));
+    const cut = at > limit * 0.6 ? at + 1 : limit;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest.length) out.push(rest);
+  return out;
 }
 
 /** The prompt of the most recent anonymous send, in memory only, for bisecting a refusal. */
@@ -431,6 +493,35 @@ export class AnonMetaChat implements MetaAnonClient {
     // Kept in memory only, and only so a refusal can be bisected against the exact text that was
     // refused. It is never written to the diagnostic log or sent anywhere but meta.ai.
     lastPromptText = prompt.slice(0, 400_000);
+    // A guest message has a soft ceiling around 10-16 k characters, so a long prompt is sent as several
+    // messages in the SAME conversation: the model still sees one request, Meta never sees one huge send.
+    const pieces = splitForChunks(prompt);
+    if (pieces.length > 1) {
+      anonLog("anon_chunked", { ok: true, stage: "ask", code: `pieces_${pieces.length}`, detail: `${prompt.length} chars in ${pieces.length} messages of at most ${anonChunkChars}` });
+      let rawLast: any;
+      let cid: string | null | undefined = options.conversationId;
+      for (let i = 0; i < pieces.length; i++) {
+        const isLast = i === pieces.length - 1;
+        const head = isLast
+          ? `(Part ${i + 1} of ${pieces.length}. That is the end of the message: answer the request now, in the required JSON format only.)\n`
+          : `(Part ${i + 1} of ${pieces.length} of one message. Do not answer yet — the rest follows.)\n`;
+        const tail = isLast ? "" : "";
+        const step: any = { ...options, ...(cid ? { conversationId: cid } : {}), ...(i === 0 && options.files ? { files: options.files } : { files: undefined }) };
+        try {
+          rawLast = await chat.complete(head + pieces[i] + tail, step);
+        } catch (err: any) {
+          if (opts.signal?.aborted) throw err;
+          const rawErr = String(err?.message || err || "").slice(0, 400);
+          anonLog("anon_failed", { ok: false, stage: `chunk_${i + 1}_of_${pieces.length}`, code: anonFailureKind(rawErr), detail: `${pieces[i].length} chars · ${rawErr}` });
+          throw new Error(explainAnonError(err, pieces[i].length));
+        }
+        cid = chat._lastResponse?.conversationId || cid;
+      }
+      const text0 = typeof rawLast === "string" ? rawLast : JSON.stringify(rawLast);
+      this.lastRaw = text0;
+      const fixed0 = repairJsonText(text0);
+      return { text: fixed0.text, repaired: fixed0.repaired, conversationId: chat._lastResponse?.conversationId || null };
+    }
     let raw: any;
     const size = `${prompt.length} chars · ${opts.files?.length || 0} file(s) · ${opts.conversationId ? "reply" : "first"} message · ${opts.mode || "default"}`;
     try {

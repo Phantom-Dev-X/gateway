@@ -681,3 +681,32 @@ test('everything refused while the control passes is called content, not size', 
   assert.match(r.verdict, /content — not its size/);
   assert.ok(r.sends.some((x) => x.control && x.ok), "the passing control is in the report");
 });
+
+/* ---------------- long turns go out in pieces under the guest ceiling ---------------- */
+
+test('the splitter keeps every character, in order, under the ceiling', () => {
+  const { splitForChunks } = load(`export { splitForChunks } from "./src/gateway/meta-anon";`);
+  const text = Array.from({ length: 400 }, (_, i) => `line ${i}: some ordinary instruction text here.`).join("\n");
+  const parts = splitForChunks(text, 2000);
+  assert.ok(parts.length > 1);
+  assert.equal(parts.join(""), text, "nothing is dropped or reordered");
+  assert.ok(parts.every((p) => p.length <= 2000), "every piece is under the ceiling");
+  assert.ok(parts.slice(0, -1).every((p) => p.endsWith("\n") || p.endsWith(" ")), "pieces end at a break, not mid-word");
+  assert.deepEqual(splitForChunks("short", 2000), ["short"], "a small prompt is untouched");
+});
+
+test('a long prompt goes out as several messages in one conversation and the last one asks for the answer', async () => {
+  const { AnonMetaChat } = load(`export { AnonMetaChat } from "./src/gateway/meta-anon";`);
+  const calls = [];
+  const fake = { _lastResponse: { conversationId: "c1" }, close() {}, complete: async (p, o) => { calls.push({ p, o }); fake._lastResponse = { conversationId: "c1" }; return JSON.stringify({ status: "complete", answer: "done" }); } };
+  const client = new AnonMetaChat(() => ({ AnonChat: function () { return fake; } }));
+  const prompt = "instruction. ".repeat(2000); // ~26 000 chars
+  const r = await client.ask(prompt, { signal: new AbortController().signal, mode: "instant" });
+  assert.ok(calls.length >= 4, `sent in ${calls.length} messages`);
+  assert.ok(calls.every((c) => c.p.length <= 8_400), "no message is a blast");
+  assert.match(calls[0].p, /Part 1 of \d+/);
+  assert.match(calls[0].p, /Do not answer yet/);
+  assert.match(calls.at(-1).p, /answer the request now/i);
+  assert.equal(calls[1].o.conversationId, "c1", "the pieces share one conversation");
+  assert.equal(r.text.includes("done"), true);
+});

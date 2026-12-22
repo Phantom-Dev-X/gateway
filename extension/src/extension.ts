@@ -16,7 +16,7 @@ import {
   onMetaLoginAccepted, onMetaAuthFailure,
 } from "./gateway/meta-login";
 import { setImageGenerator, TOOLS } from "./tools/index";
-import { bisectAnonPrompt, lastAnonPrompt, probeAnon, sendAnonRaw, setAnonLogger } from "./gateway/meta-anon";
+import { anonChunkLimit, bisectAnonPrompt, lastAnonPrompt, probeAnon, probeAnonChunked, sendAnonRaw, setAnonLogger } from "./gateway/meta-anon";
 import { probeAnonTurn } from "./gateway/providers/meta-anon-provider";
 
 let provider: KairoViewProvider | undefined;
@@ -281,6 +281,34 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     // One button that answers "is anonymous Meta AI reachable from this machine at all?" — and
     // writes the reason to the same log, so nothing has to be guessed from a toast.
+    // Long anonymous turns are now sent as several messages under the guest ceiling. This proves whether
+    // that actually gets a usable answer before anyone relies on it.
+    vscode.commands.registerCommand("kairo.testMetaAnonChunked", async () => {
+      const text = lastAnonPrompt();
+      if (!text) {
+        void vscode.window.showInformationMessage("There is no anonymous send to replay yet. Switch the Meta AI row to “Anonymous”, send one message, then run this again.");
+        return;
+      }
+      const pick = await vscode.window.showWarningMessage(
+        `Kairo will re-send the last anonymous prompt (${text.length.toLocaleString("en-US")} characters) ` +
+        `as several messages of at most ${anonChunkLimit().toLocaleString("en-US")} characters, in one conversation. ` +
+        "That text is your message plus Kairo's instructions. Continue?",
+        { modal: true }, "Send it in parts",
+      );
+      if (pick !== "Send it in parts") return;
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: "Sending the turn in parts…", cancellable: false },
+        () => probeAnonChunked(text),
+      );
+      const report = [
+        `anonymous chunked turn · original ${text.length.toLocaleString("en-US")} characters · ${result.pieces} message(s) · ceiling ${anonChunkLimit()}`,
+        `${result.ok ? "PASS" : "FAILED"}  ${result.kind}  ${result.detail}`,
+      ].join("\n");
+      metaDiagnostics.note("anon_chunked_probe", { ok: result.ok, code: result.kind, detail: result.detail });
+      const shown = await vscode.window.showInformationMessage(report.split("\n")[1].slice(0, 700), "Copy report", "Open log");
+      if (shown === "Copy report") await vscode.env.clipboard.writeText(report);
+      if (shown === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
+    }),
     // "It is refused" is not a diagnosis. This re-sends the exact prompt that was refused, then its
     // halves, so the answer is either "size" or "this particular text" — and never a guess.
     vscode.commands.registerCommand("kairo.testMetaAnonBisect", async () => {
