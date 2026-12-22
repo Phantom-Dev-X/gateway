@@ -15,8 +15,9 @@ import {
   generateMetaImage, missingMetaLoginMessage, setMetaLoginCookies, verifyMetaLoginCookies,
   onMetaLoginAccepted, onMetaAuthFailure,
 } from "./gateway/meta-login";
-import { setImageGenerator } from "./tools/index";
+import { setImageGenerator, TOOLS } from "./tools/index";
 import { probeAnon, setAnonLogger } from "./gateway/meta-anon";
+import { probeAnonTurn } from "./gateway/providers/meta-anon-provider";
 
 let provider: KairoViewProvider | undefined;
 
@@ -280,6 +281,41 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     // One button that answers "is anonymous Meta AI reachable from this machine at all?" — and
     // writes the reason to the same log, so nothing has to be guessed from a toast.
+    // The transport probe says "the pipe works". This one says whether KAIRO'S OWN SHORT TURN works,
+    // which is the difference between a broken network and a prompt Meta will not accept.
+    vscode.commands.registerCommand("kairo.testMetaAnonShort", async () => {
+      const pick = await vscode.window.showInformationMessage(
+        "Kairo will send ONE short message through its normal anonymous Meta AI path — the same code a chat message uses, but with no workspace files and no tools. Continue?",
+        { modal: true }, "Send it",
+      );
+      if (pick !== "Send it") return;
+      const run = (tools?: unknown[]) => vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: tools ? "Testing a short turn with the full tool list…" : "Testing a short anonymous turn…", cancellable: false },
+        () => probeAnonTurn({ tools }),
+      );
+      const short = await run();
+      metaDiagnostics.note("anon_short_turn", { ok: short.ok, code: short.kind, detail: short.detail });
+      const said = await vscode.window.showInformationMessage(
+        short.ok ? `Short turn works — ${short.detail}` : `Short turn failed (${short.kind}) — ${short.detail.slice(0, 400)}`,
+        short.ok ? "Copy result" : "Copy result", short.ok ? "Also with the full tool list" : "Open log",
+      );
+      if (said === "Copy result") await vscode.env.clipboard.writeText(`${short.ok ? "ok" : short.kind}: ${short.detail}`);
+      if (said === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
+      if (said === "Also with the full tool list") {
+        // Same one-line request, now carrying the schemas a real turn carries: if THIS is what Meta
+        // refuses, the tool list is the trigger and the fix is to trim what anonymous mode sends.
+        const full = await run(TOOLS as unknown[]);
+        metaDiagnostics.note("anon_short_turn_tools", { ok: full.ok, code: full.kind, detail: full.detail });
+        const next = await vscode.window.showInformationMessage(
+          full.ok
+            ? `With the tool list it still works — ${full.detail}. So the refusal is about the size of a real prompt, not the tools.`
+            : `With ${TOOLS.length} tools it fails (${full.kind}) — ${full.detail.slice(0, 400)}`,
+          "Copy result", "Open log",
+        );
+        if (next === "Copy result") await vscode.env.clipboard.writeText(`${full.ok ? "ok" : full.kind}: ${full.detail}`);
+        if (next === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
+      }
+    }),
     vscode.commands.registerCommand("kairo.testMetaAnon", async () => {
       const pick = await vscode.window.showInformationMessage(
         "Kairo will send ONE anonymous request to meta.ai (no account, no cookies, no workspace content — just the word OK) and record the result. Continue?",

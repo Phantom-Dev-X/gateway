@@ -551,3 +551,43 @@ test('a long refusal of the anonymous transport explains guest leeway, a short o
   assert.doesNotMatch(anon.explainAnonError(err, 500), /far less leeway/);
   assert.match(anon.explainAnonError(new Error('This service is not available in your region.'), 40000), /geo-block/);
 });
+
+/* ---------------- the short-turn probe: Kairo's own path, one line ---------------- */
+
+test('a short turn through the real provider path reports ok and what came back', async () => {
+  const mod = load(`export { probeAnonTurn } from "./src/gateway/providers/meta-anon-provider";`);
+  const client = new FakeClient([JSON.stringify({ status: "complete", answer: "OK" })]);
+  const r = await mod.probeAnonTurn({ makeClient: () => client, timeoutMs: 5000 });
+  assert.equal(r.ok, true);
+  assert.equal(r.kind, "ok");
+  assert.match(r.detail, /no tools/);
+  assert.match(r.detail, /"OK"/);
+  // The provider's contract really was used: one user message went out, not the transport's raw "OK".
+  assert.equal(client.prompts.length, 1);
+  assert.match(client.prompts[0], /Say OK/);
+});
+
+test('the tools variant sends a longer prompt and still reports plainly', async () => {
+  const mod = load(`export { probeAnonTurn } from "./src/gateway/providers/meta-anon-provider";`);
+  const bare = new FakeClient([JSON.stringify({ status: "complete", answer: "OK" })]);
+  const withTools = new FakeClient([JSON.stringify({ status: "complete", answer: "OK" })]);
+  const a = await mod.probeAnonTurn({ makeClient: () => bare, timeoutMs: 5000 });
+  const b = await mod.probeAnonTurn({ makeClient: () => withTools, tools: TOOLS, timeoutMs: 5000 });
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  assert.match(b.detail, /with 1 tools/);
+  assert.ok(withTools.prompts[0].length > bare.prompts[0].length, "the tool list reaches the prompt");
+});
+
+test('a refused short turn is a failure that names the filter, and prose is not a failure', async () => {
+  const mod = load(`export { probeAnonTurn } from "./src/gateway/providers/meta-anon-provider"; export { setAnonLogger } from "./src/gateway/meta-anon";`);
+  mod.setAnonLogger(() => {});
+  const refuse = () => new Error("deepseek-free blocked by our security system");
+  const refused = await mod.probeAnonTurn({ makeClient: () => new FakeClient([refuse(), refuse()]), timeoutMs: 8000 });
+  assert.equal(refused.ok, false);
+  assert.match(refused.detail, /security system/);
+  // Two entries: a two-character reply makes the provider try to continue the answer.
+  const prose = await mod.probeAnonTurn({ makeClient: () => new FakeClient(["OK", "OK"]), timeoutMs: 5000 });
+  assert.equal(prose.kind, "ok_unparsed", "the model answering in prose is still a working path");
+  assert.equal(prose.ok, true);
+});
