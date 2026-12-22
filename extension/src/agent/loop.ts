@@ -1345,7 +1345,7 @@ export class AgentLoop {
           signal,
           onReasoning,
           (route) => { if (!opts?.quiet) this.post({ type: "modelInUse", group: route.group, label: route.label }); },
-          (reason) => { const who = model === "DEEPSEEK" ? "DeepSeek" : "ChatGPT"; if (!opts?.quiet) this.post({ type: "notice", caption: `Correcting ${who} response`, text: `${who}'s reply was rejected (${reason}). No actions from it ran; asking ${who} once to correct it in the same conversation.${touched.length ? " Earlier successful edits remain in the workspace." : ""}` }); }
+          (reason) => { const who = model === "DEEPSEEK" ? "DeepSeek" : "ChatGPT"; if (!opts?.quiet) this.post({ type: "notice", caption: `Correcting ${who} response`, text: `${who}'s reply could not be read, so Kairo asked once more. Nothing from it ran, and this chat is not cleared.${touched.length ? " Earlier edits are still in the workspace." : ""}` }); }
         );
         } catch (e: any) {
           closeThinking();
@@ -1360,7 +1360,7 @@ export class AgentLoop {
               const availableMetaTools = toolsForTurn.map(t => t.function.name);
               if (availableMetaTools.includes("write_file")) availableMetaTools.push("create_file");
               retryHint = metaInvalidFeedback(e, mode, availableMetaTools);
-              if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: `Meta returned a response Kairo cannot use (the JSON, action, or arguments may be wrong). No actions from that response were run; asking Meta once to correct it.${touched.length ? " Earlier edits in this request already succeeded; check the work log before retrying." : ""} Your WhatsApp chat is not cleared.` });
+              if (!opts?.quiet) this.post({ type: "notice", caption: "Correcting Meta response", text: `Meta's reply could not be read, so Kairo asked once more. Nothing from it ran, and your WhatsApp chat is not cleared.${touched.length ? " Earlier edits already succeeded; check the work log." : ""}` });
               continue;
             }
             if (e instanceof MetaResponseError && metaFormatRetries) {
@@ -1405,7 +1405,7 @@ export class AgentLoop {
           retryHint = streamRetryHint(reason, toolsForTurn);
           if (!opts?.quiet) {
             const why = /hallucinat|tool call/i.test(reason) ? "it called a tool that doesn't exist" : reason.replace(/^Gateway stream error:\s*/i, "").slice(0, 140);
-            this.post({ type: "notice", text: `The model's reply was rejected (${why}). Retrying with the backup model (attempt ${streamRetries} of 2)…`, caption: "Retrying" });
+            this.post({ type: "notice", text: `That reply could not be read; trying the backup model (attempt ${streamRetries} of 2).`, caption: "Retrying" });
           }
           continue;
         }

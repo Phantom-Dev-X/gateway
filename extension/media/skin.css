@@ -854,3 +854,21 @@ body.dropping .kairo .conversation { filter: saturate(.85) brightness(.94); }
 .kairo .lightbox.zoomed .lightbox-body img { position: static; margin: 12px; max-width: none; max-height: none; }
 @keyframes lbin { from { opacity: 0; } to { opacity: 1; } }
 @keyframes lbzoom { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+
+/* 43. Technical notes are footnotes, not announcements. A rejected reply, a retry, a "making room"
+   line is bookkeeping: one small muted line with a dot, no box, no colour shouting at you. The
+   transcript should read as a conversation, not a console. */
+.kairo .note-row {
+  margin: 4px 0 8px; padding: 0; border: 0; background: none; border-radius: 0;
+  display: flex; align-items: flex-start; gap: 7px;
+  font-size: 11px; line-height: 1.45; color: var(--vscode-descriptionForeground, var(--muted));
+  opacity: .75;
+}
+.kairo .note-row::before {
+  content: ""; flex: none; width: 4px; height: 4px; border-radius: 50%;
+  margin-top: 6px; background: currentColor; opacity: .7;
+}
+.kairo .note-row:hover { opacity: 1; }
+/* A stopped request is a real state, not bookkeeping: keep that one readable. */
+.kairo .note-row.stopped-row { opacity: 1; color: var(--amber); }
+.kairo .note-row.stopped-row::before { background: var(--amber); opacity: 1; }

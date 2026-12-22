@@ -259,7 +259,7 @@ export function activate(context: vscode.ExtensionContext) {
         const file = await metaDiagnostics.ensure();
         metaDiagnostics.startDetailed();
         const pick = await vscode.window.showInformationMessage(
-          `Meta detailed capture is on for 10 minutes. Reproduce the problem once, then use “Kairo: Copy Meta AI diagnostic log” to put it on your clipboard. File: ${file}`,
+          `Meta detailed capture is on for 10 minutes. Reproduce the problem once, then use “Kairo: Copy Meta AI diagnostic log” to put it on your clipboard. Old records make the log hard to read — “Kairo: Clear Meta AI diagnostic log” wipes them first. File: ${file}`,
           "Copy path", "Open log"
         );
         if (pick === "Copy path") await vscode.env.clipboard.writeText(file);
@@ -270,6 +270,17 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("kairo.stopMetaDetailedDiagnostics", () => {
       metaDiagnostics.stopDetailed();
       void vscode.window.showInformationMessage("Meta detailed capture stopped. The log remains on your computer until you remove it.");
+    }),
+    // Clear first, reproduce second: then the log is one neat list and nothing else.
+    vscode.commands.registerCommand("kairo.clearMetaDiagnostics", async () => {
+      try {
+        const file = await metaDiagnostics.ensure();
+        const before = await fs.promises.readFile(file, "utf8").catch(() => "");
+        const count = before.split("\n").filter(Boolean).length;
+        await fs.promises.writeFile(file, "", { encoding: "utf8", mode: 0o600 });
+        await fs.promises.rm(`${file}.previous`, { force: true }).catch(() => undefined);
+        void vscode.window.showInformationMessage(`Meta AI diagnostic log cleared (${count} record(s) removed). Start the capture, reproduce the problem once, then copy it.`);
+      } catch { void vscode.window.showErrorMessage("Could not clear the Meta AI diagnostic log."); }
     }),
     vscode.commands.registerCommand("kairo.copyMetaDiagnosticsPath", async () => {
       try { const file = await metaDiagnostics.ensure(); await vscode.env.clipboard.writeText(file); void vscode.window.showInformationMessage(`Log path copied: ${file}`); }

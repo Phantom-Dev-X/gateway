@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo — an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.18.18",
+  "version": "0.18.19",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -157,6 +157,11 @@
       {
         "command": "kairo.copyMetaDiagnosticsPath",
         "title": "Copy Meta AI diagnostic log path",
+        "category": "Kairo"
+      },
+      {
+        "command": "kairo.clearMetaDiagnostics",
+        "title": "Clear Meta AI diagnostic log",
         "category": "Kairo"
       }
     ],
