@@ -1434,14 +1434,16 @@ export class DeepSeekConnection {
             answer = r.text;
             if (r.responseMessageId != null) respId = r.responseMessageId;
           } else {
-            this.log({ ev: "turn.error", code: "CAPTCHA", fallbackStatus: r.status });
-            throw new DeepSeekError(`DeepSeek dropped this send (usually a captcha challenge) and the Chrome rescue got no reply (${r.status}). Solve the captcha in the opened Chrome tab, then press Continue — nothing is lost, Kairo kept the conversation.`, "CAPTCHA");
+            this.log({ ev: "turn.error", code: "EMPTY_STREAM", via: "rescue", fallbackStatus: r.status });
+            // NOT a captcha: an empty stream is "we do not know why". Naming it a captcha parked
+            // healthy profiles and told the user to solve a challenge that was never shown.
+            throw new DeepSeekError(`DeepSeek dropped this send with no reply, and the Chrome rescue got none either (${r.status}). That is usually a rate limit or a pending check in that profile, not a confirmed captcha. Press Continue — nothing is lost, Kairo kept the conversation.`, "EMPTY_STREAM");
           }
         } else {
-          this.log({ ev: "turn.error", code: "CAPTCHA", hint, events: eventCount });
+          this.log({ ev: "turn.error", code: "EMPTY_STREAM", hint, events: eventCount });
           throw new DeepSeekError(hint
             ? `${hint} (wait a few seconds, then press Continue)`
-            : "DeepSeek dropped this send with no reply — usually a captcha challenge on your account. Open chat.deepseek.com in Chrome, solve the captcha if asked, then press Continue. Nothing is lost — Kairo kept the conversation and will resend. Details: “Kairo: Open DeepSeek log”.", "CAPTCHA");
+            : "DeepSeek dropped this send with no reply. Nothing was lost — Kairo kept the conversation and will resend. If it keeps happening, open chat.deepseek.com in that Chrome profile: if it asks for a check, solve it there, then press Continue. Details: “Kairo: Open DeepSeek log”.", "EMPTY_STREAM");
         }
       }
 

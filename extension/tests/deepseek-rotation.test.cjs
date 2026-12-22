@@ -13,7 +13,7 @@ function bundle() {
       contents: `
         export { deepseekRotator, DeepSeekRotator } from "./src/gateway/deepseek-rotation";
         export { deepseekAccounts, DeepSeekAccountPool } from "./src/gateway/deepseek-accounts";
-        export { DeepSeekConnection, deepseekConnection, setDeepSeekThinking, deepSeekThinking, dsHash, solvePow, solvePowAsync, needsFullPrompt } from "./src/gateway/deepseek";
+        export { DeepSeekConnection, deepseekConnection, setDeepSeekThinking, deepSeekThinking, dsHash, solvePow, solvePowAsync, needsFullPrompt, DeepSeekError } from "./src/gateway/deepseek";
       `,
       resolveDir: process.cwd(),
       loader: 'ts',
@@ -660,4 +660,26 @@ test('a parked profile survives a reload: the pool remembers why it is out of th
   deepseekRotator.unblock(ids[0]);
   assert.equal(deepseekAccounts.get(ids[0]).blocked, null);
   assert.equal(deepseekRotator.blockKind(ids[0]), null);
+});
+
+/* ---------------- only a real challenge parks a profile as a captcha ---------------- */
+
+test('an empty stream is not a captcha: it rests the profile instead of parking it', () => {
+  const { DeepSeekError } = mod;
+  assert.equal(typeof DeepSeekError, 'function');
+  // What DeepSeek actually announces.
+  assert.equal(DeepSeekRotator.classify(new DeepSeekError('DeepSeek asked for a captcha. Open chat.deepseek.com in Chrome, solve it, then try again.', 40303)), 'captcha');
+  assert.equal(DeepSeekRotator.classify(new Error('{"code":40303,"msg":"CHALLENGE_REQUIRED"}')), 'captcha');
+  // What it does NOT announce — the send just came back empty.
+  assert.equal(DeepSeekRotator.classify(new DeepSeekError('DeepSeek dropped this send with no reply. Nothing was lost — Kairo kept the conversation and will resend.', 'EMPTY_STREAM')), 'rate');
+  // A message that merely MENTIONS a captcha no longer counts as one.
+  assert.equal(DeepSeekRotator.classify(new Error('DeepSeek dropped this send (usually a captcha challenge) and the Chrome rescue got no reply (timeout)')), 'error');
+});
+
+test('only EMPTY_STREAM rests an account, and resting never parks it', () => {
+  const ids = seedAccounts(1);
+  deepseekRotator.report(ids[0], 'rate', 'empty stream');
+  assert.equal(deepseekRotator.blockKind(ids[0]), null, 'not parked');
+  assert.equal(deepseekAccounts.get(ids[0]).blocked ?? null, null, 'not written to the pool either');
+  assert.equal(deepseekRotator.snapshot()[0].blocked, null, 'the panel does not say Captcha');
 });

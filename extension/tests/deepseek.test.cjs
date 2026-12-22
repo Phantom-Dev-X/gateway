@@ -370,7 +370,8 @@ test('a dropped send is never lost: the chain holds and the retry carries the fu
   const conn = freshConn();
   conn.setFetch(fetchFn);
   const msgs = [{ role: 'system', content: 'KAIRO: SYSTEM.' }, { role: 'user', content: 'please build it' }];
-  await assert.rejects(conn.turn({ chatId: 'dp', messages: msgs }), /captcha/i);
+  // An empty stream says "no reply", not "captcha": a healthy profile must never be parked on it.
+  await assert.rejects(conn.turn({ chatId: 'dp', messages: msgs }), /dropped this send with no reply/i);
   const st = conn.stateFor('dp');
   assert.equal(st.parentMessageId, null, 'a dropped send must not wipe the chain');
   assert.equal(st.sentUpTo, 0, 'a dropped send must not mark messages as delivered');

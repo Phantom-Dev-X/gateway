@@ -162,7 +162,11 @@ export class DeepSeekRotator {
     if (code === "IMAGE_UPLOAD" || code === "POW" || /\bINVALID_POW\b/i.test(msg)) return "error";
     if (code === 401 || code === "AUTH"
       || /login expired|token expired|session expired|not logged in|unauthori[sz]ed|invalid (token|session|cookie|credentials|login)/i.test(msg)) return "auth";
-    if (code === 40303 || /captcha|CHALLENGE_REQUIRED/i.test(msg)) return "captcha";
+    // Only a challenge DeepSeek actually announced is a captcha. An empty stream is not: it used to
+    // be worded "usually a captcha", matched this test, and parked healthy profiles as captcha —
+    // the panel then showed "Captcha in this profile" for profiles that had none.
+    if (code === 40303 || /CHALLENGE_REQUIRED|challenge[_ ]required|asked for a captcha/i.test(msg)) return "captcha";
+    if (code === "EMPTY_STREAM") return "rate";
     if (code === 429 || /frequent|rate/i.test(msg)) return "rate";
     return "error";
   }
