@@ -872,3 +872,13 @@ body.dropping .kairo .conversation { filter: saturate(.85) brightness(.94); }
 /* A stopped request is a real state, not bookkeeping: keep that one readable. */
 .kairo .note-row.stopped-row { opacity: 1; color: var(--amber); }
 .kairo .note-row.stopped-row::before { background: var(--amber); opacity: 1; }
+
+/* 44. The working-notes chevron was a text glyph ("⌄"), so its baseline put it visibly below the
+   words beside it. A drawn chevron in a flex box centres on the text line instead. */
+.kairo .approach-head > .approach-chev {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; flex: none; color: var(--muted);
+  transition: transform .15s ease;
+}
+.kairo .approach-chev svg { width: 12px; height: 12px; display: block; }
+.kairo .approach-card.collapsed .approach-head > .approach-chev { transform: rotate(-90deg); }

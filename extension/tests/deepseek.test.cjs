@@ -182,7 +182,7 @@ test('turn sends the full contract first, then only the delta; the server chain 
   assert.equal(r1.sessionId, 'sess-1');
   assert.equal(r1.responseMessageId, 2);
   const p1 = fetchFn.calls.bodies[0].prompt;
-  assert.match(p1, /Return exactly one bare JSON object/);
+  assert.match(p1, /Answer the user normally|fenced machine block/);
   assert.match(p1, /KAIRO CONVERSATION \(JSON\)/);
   assert.match(p1, /hello there/);
   assert.equal(fetchFn.calls.bodies[0].parent_message_id, null);

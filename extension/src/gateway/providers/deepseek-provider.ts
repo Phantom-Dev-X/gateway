@@ -46,7 +46,9 @@ export class DeepSeekProvider implements ModelProvider {
     const images = Array.isArray(body.gateway_images)
       ? body.gateway_images.filter((i) => i?.bytes?.length && i.mime).map((i) => ({ bytes: Buffer.from(i.bytes), name: String(i.name || "image"), mime: i.mime }))
       : [];
-    const parseReply = (raw: string) => parseDeepSeekActionReply(raw, tools);
+    // A browser chat model writes prose. Let it: words with no machine block are the answer, and a
+    // fenced ```kairo block is how it asks Kairo to run something.
+    const parseReply = (raw: string) => parseDeepSeekActionReply(raw, tools, { allowProse: true });
     const reasonFor = (error: any) => String(error?.message || "invalid JSON or action").replace(/Meta AI/g, "DeepSeek").replace(/[\r\n\t]/g, " ").slice(0, 450);
 
     /* ---------------- the rotating turn ---------------- */

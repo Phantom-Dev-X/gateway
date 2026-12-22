@@ -236,7 +236,7 @@ let notes: NotesState | null = null;
 
 function notesCard(onToggle?: (collapsed: boolean) => void): HTMLElement {
   const card = el("section", "approach-card");
-  card.innerHTML = `<button class="approach-head" type="button"><span class="approach-spark">${ICON.spark}</span><span class="approach-title">Kairo’s working notes</span><span class="thinking-mark approach-live" aria-hidden="true"><i></i><i></i><i></i></span><span class="approach-state">Thinking…</span><span aria-hidden="true">⌄</span></button><div class="approach-body"></div>`;
+  card.innerHTML = `<button class="approach-head" type="button"><span class="approach-spark">${ICON.spark}</span><span class="approach-title">Kairo’s working notes</span><span class="thinking-mark approach-live" aria-hidden="true"><i></i><i></i><i></i></span><span class="approach-state">Thinking…</span><span class="approach-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button><div class="approach-body"></div>`;
   $(".approach-head", card).addEventListener("click", () => { const collapsed = card.classList.toggle("collapsed"); onToggle?.(collapsed); });
   $(".approach-body", card).addEventListener("click", (e) => {
     const fold = (e.target as HTMLElement).closest<HTMLElement>("[data-note-fold]");

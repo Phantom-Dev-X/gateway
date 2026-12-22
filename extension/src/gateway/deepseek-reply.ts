@@ -8,6 +8,46 @@
  */
 import { parseMetaActionResponse } from "./meta";
 
+/** A reply that is simply words is a final answer. */
+function plainAnswer(text: string, tools: any[]): ReturnType<typeof parseMetaActionResponse> {
+  const answer = String(text || "").trim();
+  if (!answer) throw new Error("The model returned an empty response.");
+  const hasActions = tools.length > 0;
+  // Nothing to run: answer, and let the caller show it as the reply.
+  return hasActions ? { content: answer, toolCalls: [], finishReason: "stop" } : { content: answer, toolCalls: [], finishReason: "stop" };
+}
+
+/**
+ * The cooperative shape: a normal answer plus one fenced ```kairo block (or ```json / ```tool)
+ * carrying the action envelope. Returns the payload with the block removed from the visible text.
+ */
+export function extractKairoBlock(text: string): { payload: any; prose: string } | null {
+  const re = /```(?:kairo|json|tool|kairo-tool)[ \t]*\r?\n([\s\S]*?)```/gi;
+  const found: { raw: string; body: string; index: number; length: number }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) found.push({ raw: m[0], body: m[1], index: m.index, length: m[0].length });
+  // Last block first: the contract asks for the machine block at the end.
+  for (const f of [...found].reverse()) {
+    let obj: any;
+    try { obj = JSON.parse(f.body.trim()); } catch { continue; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
+    if (!("status" in obj) && !("actions" in obj)) continue;
+    const prose = (text.slice(0, f.index) + text.slice(f.index + f.length)).replace(/\n{3,}/g, "\n\n").trim();
+    const payload: any = { ...obj };
+    if (!payload.status) payload.status = Array.isArray(payload.actions) && payload.actions.length ? "needs_results" : "complete";
+    // Prose rides along only when the block asks for work: a final answer must stay one answer.
+    if (payload.status === "needs_results" && prose) {
+      payload.message = typeof payload.message === "string" && payload.message.trim()
+        ? `${prose.slice(0, 3600)}\n\n${payload.message}`.slice(0, 4000)
+        : prose.slice(0, 4000);
+    } else if (payload.status === "complete" && typeof payload.answer !== "string") {
+      payload.answer = prose.slice(0, 8000);
+    }
+    return { payload, prose };
+  }
+  return null;
+}
+
 function decodeCodeFence(s: string): string {
   const m = /^```(\w*)\r?\n([\s\S]*?)\r?\n?```$/.exec(String(s).trim());
   return m ? m[2] : s;
@@ -18,7 +58,7 @@ function decodeCodeFence(s: string): string {
  * tool-call markup DeepSeek sometimes leaks (translated into the same shape).
  * Throws with plain-worded errors; validation is the shared Meta action parser.
  */
-export function parseDeepSeekActionReply(raw: string, tools: any[]): ReturnType<typeof parseMetaActionResponse> {
+export function parseDeepSeekActionReply(raw: string, tools: any[], opts: { allowProse?: boolean } = {}): ReturnType<typeof parseMetaActionResponse> {
   const replyText = String(raw ?? "").trim();
   if (!replyText) throw new Error("DeepSeek returned an empty response.");
   // DeepSeek sometimes leaks its native DSML tool-call markup instead of the JSON
@@ -53,6 +93,11 @@ export function parseDeepSeekActionReply(raw: string, tools: any[]): ReturnType<
       return parseMetaActionResponse(JSON.stringify(payload), tools);
     }
   }
+  // A chat model that dislikes being told "JSON only" will happily write a normal answer with a
+  // machine block at the end. Accept that shape before reaching for the strict one: the prose is
+  // what the user reads, the block is what Kairo runs.
+  const block = extractKairoBlock(replyText);
+  if (block) return parseMetaActionResponse(JSON.stringify(block.payload), tools);
   const src = decodeCodeFence(replyText);
   let obj: any;
   try {
@@ -64,9 +109,13 @@ export function parseDeepSeekActionReply(raw: string, tools: any[]): ReturnType<
       try {
         obj = JSON.parse(src.slice(start, end + 1));
       } catch {
+        // No braces at all: this is a plain answer, not a broken envelope. Refusing it only teaches
+        // the user that Kairo errors on ordinary prose.
+        if (!src.includes("{") && opts.allowProse) return plainAnswer(replyText, tools);
         throw new Error("DeepSeek's response is not valid JSON.");
       }
     } else {
+      if (!src.includes("{") && opts.allowProse) return plainAnswer(replyText, tools);
       throw new Error("DeepSeek's response is not valid JSON.");
     }
   }
