@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo \u2014 an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.18.35",
+  "version": "0.18.36",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {
@@ -171,6 +171,10 @@
       {
         "command": "kairo.testMetaAnonShort",
         "title": "Kairo: Test anonymous Meta AI (short turn)"
+      },
+      {
+        "command": "kairo.testMetaAnonBisect",
+        "title": "Kairo: Test anonymous Meta AI (find what it refuses)"
       }
     ],
     "keybindings": [

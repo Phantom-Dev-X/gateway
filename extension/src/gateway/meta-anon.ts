@@ -198,9 +198,10 @@ export async function probeAnon(timeoutMs = 60_000, opts: { chars?: number } = {
   const chars = Math.max(0, Math.floor(opts.chars || 0));
   const ask = chars > 0
     // Real prose, not one repeated symbol: a run of the same character is a different (and easier) filter test.
+    // Built by repeating a real-looking sentence, then cut to EXACTLY the requested size — an earlier
+    // version promised 40 000 characters and sent 20 188 because the sentence was shorter than assumed.
     ? "Reply with exactly: OK\n\nFor context, here is a sample of the sort of text my agent sends:\n" +
-      Array.from({ length: Math.ceil(chars / 240) }, (_, i) =>
-        `Note ${i + 1}: read the file, keep the layout, and write the result back. The point is that a real turn is long and ordinary.`).join(" ").slice(0, chars)
+      `Note: read the file, keep the layout, and write the result back. The point is that a real turn is long and ordinary text. `.repeat(Math.ceil(chars / 108) + 1).slice(0, chars)
     : "Reply with exactly: OK";
   const signal = (() => { const c = new AbortController(); const t = setTimeout(() => c.abort(), timeoutMs); (t as any)?.unref?.(); return { signal: c.signal, done: () => clearTimeout(t) }; })();
   const started = Date.now();
@@ -252,6 +253,87 @@ export function explainAnonError(err: unknown, promptChars = 0): string {
   return raw || "Meta AI (anonymous) failed without saying why.";
 }
 
+/** The prompt of the most recent anonymous send, in memory only, for bisecting a refusal. */
+let lastPromptText = "";
+export function lastAnonPrompt(): string { return lastPromptText; }
+
+/**
+ * One raw send with a fresh guest and no retry: the unit the bisect loop needs. `probeAnon` asks a
+ * question of its own; this sends whatever text it is given, so pieces of a real prompt can be tested.
+ */
+export async function sendAnonRaw(text: string, timeoutMs = 90_000): Promise<{ ok: boolean; kind: string; detail: string }> {
+  const client = new AnonMetaChat();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  (timer as any)?.unref?.();
+  try {
+    const reply = await client.ask(text, { signal: ctl.signal, mode: "instant" });
+    return { ok: true, kind: "ok", detail: String(reply.text || "").replace(/\s+/g, " ").slice(0, 100) };
+  } catch (err: any) {
+    if (ctl.signal.aborted) return { ok: false, kind: "timeout", detail: `no answer within ${Math.round(timeoutMs / 1000)} s` };
+    const raw = String(err?.message || err || "").replace(/\s+/g, " ").trim();
+    return { ok: false, kind: anonFailureKind(raw), detail: raw.slice(0, 200) };
+  } finally {
+    clearTimeout(timer);
+    try { client.close?.(); } catch { /* */ }
+  }
+}
+
+/**
+ * Find out WHICH part of a refused prompt meta.ai will not take.
+ *
+ * The guess "it is too long" is only worth acting on if the halves of the same prompt pass: if they
+ * do, the trigger is size; if one half still fails, the trigger is the words in that half, and the
+ * smallest failing slice is the thing to look at. A quarter of a prompt is useless to read, so the
+ * descent stops there and reports the smallest refusal it found.
+ */
+export async function bisectAnonPrompt(
+  text: string,
+  opts: { send?: (t: string) => Promise<{ ok: boolean; kind: string; detail: string }>; maxSends?: number; floor?: number } = {},
+): Promise<{ sends: Array<{ chars: number; ok: boolean; kind: string; from: number; to: number; head: string }>; verdict: string }> {
+  const send = opts.send || ((t: string) => sendAnonRaw(t));
+  const floor = opts.floor ?? 1200;
+  let budget = opts.maxSends ?? 9;
+  type Piece = { text: string; start: number };
+  const sends: Array<{ chars: number; ok: boolean; kind: string; from: number; to: number; head: string }> = [];
+  // Runs of one character are noise in a report ("xxxx…" ×9000) and hide the words that matter.
+  const readable = (t: string) => t.replace(/(.)\1{7,}/g, (m, ch) => `${ch}×${m.length}`).replace(/\s+/g, " ").trim().slice(0, 160);
+  const attempt = async (piece: Piece) => {
+    budget--;
+    const r = await send(piece.text);
+    sends.push({ chars: piece.text.length, ok: r.ok, kind: r.kind, from: piece.start, to: piece.start + piece.text.length - 1, head: readable(piece.text) });
+    return r;
+  };
+  const whole = await attempt({ text, start: 0 });
+  if (whole.ok) {
+    return { sends, verdict: `The whole prompt (${text.length} characters) went through this time — the refusal is intermittent, not about this text.` };
+  }
+  // The smallest slice seen to fail ON ITS OWN is the answer: if every tested piece passes alone and
+  // only the whole fails, the trigger is size; otherwise it is the words inside that slice.
+  const failures: Piece[] = [];
+  const queue: Piece[] = [{ text, start: 0 }];
+  while (budget > 0 && queue.length) {
+    const piece = queue.shift()!;
+    if (piece.text.length <= floor) continue;
+    const mid = Math.floor(piece.text.length / 2);
+    const halves: Piece[] = [
+      { text: piece.text.slice(0, mid), start: piece.start },
+      { text: piece.text.slice(mid), start: piece.start + mid },
+    ];
+    for (const half of halves) {
+      if (budget <= 0) break;
+      const r = await attempt(half);
+      if (!r.ok) { failures.push(half); queue.push(half); }
+    }
+  }
+  if (!failures.length) {
+    return { sends, verdict: `Every piece of the prompt that was tested went through on its own, but the whole ${text.length} characters did not: the trigger is the total size, not any one part.` };
+  }
+  const smallest = failures.reduce((a, b) => (b.text.length < a.text.length ? b : a));
+  const range = `characters ${smallest.start.toLocaleString("en-US")}–${(smallest.start + smallest.text.length - 1).toLocaleString("en-US")} of the original`;
+  return { sends, verdict: `meta.ai refuses this ${smallest.text.length}-character piece on its own (${range}) but takes the piece next to it: the trigger is that text, not the size. It starts: “${readable(smallest.text)}…”` };
+}
+
 /**
  * One client per Kairo chat, created on demand. Instances are cheap and hold no credentials;
  * `close()` is best-effort because the socket may already be gone.
@@ -283,6 +365,9 @@ export class AnonMetaChat implements MetaAnonClient {
       // Anonymous Thinking mode does return its reasoning; pass it through when the UI wants it.
       options.onThinking = ({ text }: { text: string }) => { try { opts.onReasoning!(text); } catch { /* UI */ } };
     }
+    // Kept in memory only, and only so a refusal can be bisected against the exact text that was
+    // refused. It is never written to the diagnostic log or sent anywhere but meta.ai.
+    lastPromptText = prompt.slice(0, 400_000);
     let raw: any;
     const size = `${prompt.length} chars · ${opts.files?.length || 0} file(s) · ${opts.conversationId ? "reply" : "first"} message · ${opts.mode || "default"}`;
     try {

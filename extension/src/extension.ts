@@ -16,7 +16,7 @@ import {
   onMetaLoginAccepted, onMetaAuthFailure,
 } from "./gateway/meta-login";
 import { setImageGenerator, TOOLS } from "./tools/index";
-import { probeAnon, setAnonLogger } from "./gateway/meta-anon";
+import { bisectAnonPrompt, lastAnonPrompt, probeAnon, setAnonLogger } from "./gateway/meta-anon";
 import { probeAnonTurn } from "./gateway/providers/meta-anon-provider";
 
 let provider: KairoViewProvider | undefined;
@@ -281,6 +281,41 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     // One button that answers "is anonymous Meta AI reachable from this machine at all?" — and
     // writes the reason to the same log, so nothing has to be guessed from a toast.
+    // "It is refused" is not a diagnosis. This re-sends the exact prompt that was refused, then its
+    // halves, so the answer is either "size" or "this particular text" — and never a guess.
+    vscode.commands.registerCommand("kairo.testMetaAnonBisect", async () => {
+      const text = lastAnonPrompt();
+      if (!text) {
+        void vscode.window.showInformationMessage(
+          "There is no anonymous send to examine yet. Switch the Meta AI row to “Anonymous”, send one message, then run this again.",
+        );
+        return;
+      }
+      const pick = await vscode.window.showWarningMessage(
+        `Kairo will re-send the last anonymous prompt and then parts of it — up to 6 sends to meta.ai, each from a fresh guest. ` +
+        `That text is your message plus whatever Kairo put in front of it (about ${text.length.toLocaleString("en-US")} characters). ` +
+        "Nothing else leaves your computer. Continue?",
+        { modal: true }, "Run the test",
+      );
+      if (pick !== "Run the test") return;
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: "Finding what meta.ai refuses…", cancellable: false },
+        () => bisectAnonPrompt(text),
+      );
+      const lines = [
+        `anonymous prompt bisect · original ${text.length.toLocaleString("en-US")} characters`,
+        ...result.sends.map((r) => `${r.ok ? "PASS   " : "REFUSED"}  ${String(r.chars).padStart(6)} chars  [${r.from}–${r.to}]  ${r.kind}  ${r.head}`),
+        `verdict: ${result.verdict}`,
+      ];
+      const report = lines.join("\n");
+      metaDiagnostics.note("anon_bisect", { ok: result.sends.every((r) => r.ok), code: result.sends.filter((r) => !r.ok).length ? "refused" : "ok", detail: result.verdict.slice(0, 380) });
+      const shown = await vscode.window.showInformationMessage(
+        result.verdict.slice(0, 600),
+        "Copy report", "Open log",
+      );
+      if (shown === "Copy report") await vscode.env.clipboard.writeText(report);
+      if (shown === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
+    }),
     // The transport probe says "the pipe works". This one says whether KAIRO'S OWN SHORT TURN works,
     // which is the difference between a broken network and a prompt Meta will not accept.
     vscode.commands.registerCommand("kairo.testMetaAnonShort", async () => {

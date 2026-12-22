@@ -591,3 +591,50 @@ test('a refused short turn is a failure that names the filter, and prose is not 
   assert.equal(prose.kind, "ok_unparsed", "the model answering in prose is still a working path");
   assert.equal(prose.ok, true);
 });
+
+/* ---------------- bisecting a refused prompt ---------------- */
+
+const bisectMod = () => load(`export { bisectAnonPrompt, lastAnonPrompt, sendAnonRaw } from "./src/gateway/meta-anon";`);
+
+test('bisect: both halves pass → the verdict blames the total size, not the text', async () => {
+  const { bisectAnonPrompt } = bisectMod();
+  const text = "a".repeat(30000) + "b".repeat(30000);
+  const sent = [];
+  const r = await bisectAnonPrompt(text, {
+    send: async (t) => { sent.push(t.length); return { ok: t.length < 40000, kind: "refused", detail: "" }; },
+    maxSends: 3,
+  });
+  assert.equal(r.sends[0].ok, false, "the whole prompt was refused");
+  assert.equal(r.sends[1].ok, true);
+  assert.equal(r.sends[2].ok, true);
+  assert.match(r.verdict, /total size/);
+});
+
+test('bisect: a half that still fails is followed down, and its place in the original is reported', async () => {
+  const { bisectAnonPrompt } = bisectMod();
+  const head = "x".repeat(15000);
+  const bad = "SECRET MATERIAL, do not send: " + ".".repeat(1000);
+  const text = head + bad + "y".repeat(15000);
+  const badStart = head.length;
+  const r = await bisectAnonPrompt(text, {
+    send: async (t) => ({ ok: !t.includes("SECRET MATERIAL"), kind: t.includes("SECRET MATERIAL") ? "refused" : "ok", detail: "" }),
+    maxSends: 9,
+  });
+  assert.ok(r.sends.length >= 5, "it keeps halving");
+  assert.match(r.verdict, /refuses this \d+-character piece on its own/);
+  assert.match(r.verdict, /the trigger is that text, not the size/);
+  // The reported range must actually contain the offending text, or the report is useless.
+  const m = r.verdict.match(/characters (\d[\d,]*)[\u2013-](\d[\d,]*) of the original/);
+  assert.ok(m, `range is named: ${r.verdict}`);
+  const from = Number(m[1].replace(/,/g, "")), to = Number(m[2].replace(/,/g, ""));
+  assert.ok(from <= badStart && to >= badStart + 10, `range ${from}-${to} brackets the offender at ${badStart}`);
+  assert.ok(r.sends.every((s) => s.head.length <= 160), "heads stay readable");
+  assert.match(r.sends.at(-1).head, /x×|SECRET|\.×/, "a run of one character is collapsed in the report");
+});
+
+test('bisect: a prompt that passes on the retry says so instead of inventing a culprit', async () => {
+  const { bisectAnonPrompt } = bisectMod();
+  const r = await bisectAnonPrompt("hello", { send: async () => ({ ok: true, kind: "ok", detail: "" }), maxSends: 6 });
+  assert.match(r.verdict, /intermittent/);
+  assert.equal(r.sends.length, 1);
+});
