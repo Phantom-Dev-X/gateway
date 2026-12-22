@@ -63,16 +63,23 @@ function metaParameterIndex(tools: unknown[]): string {
   for (const def of metaToolDefinitions(tools)) {
     const fn: any = (def as any)?.function;
     if (!fn?.name) continue;
-    const props = Object.keys(fn.parameters?.properties || {});
+    const props: Record<string, any> = fn.parameters?.properties || {};
     const required: string[] = Array.isArray(fn.parameters?.required) ? fn.parameters.required.map(String) : [];
-    const optional = props.filter((p) => !required.includes(p));
-    rows.push(`${fn.name}: ${required.length ? required.join(", ") : "(no required parameters)"}${optional.length ? ` | optional: ${optional.join(", ")}` : ""}`);
+    const optional = Object.keys(props).filter((p) => !required.includes(p));
+    // An enum is the one part of a schema a model cannot guess, so it travels with the name.
+    const hint = (k: string) => {
+      const p = props[k] || {};
+      const enums = Array.isArray(p.enum) && p.enum.length && p.enum.length <= 8 ? ` (${p.enum.join("|")})` : p.type === "array" ? " (list)" : "";
+      return `${k}${enums}`;
+    };
+    const purpose = String(fn.description || "").split(/[\n.]/)[0].slice(0, 90).trim();
+    rows.push(`${fn.name}: ${required.length ? required.map(hint).join(", ") : "(no required parameters)"}${optional.length ? ` | optional: ${optional.map(hint).join(", ")}` : ""}${purpose ? ` — ${purpose}` : ""}`);
   }
   if (!rows.length) return "";
   return [
     "EXACT PARAMETER NAMES — copy these spellings into arguments; never invent a synonym:",
     ...rows,
-    'Wrong names are the most common failure: search_files takes "query" (not pattern/search), read_file takes "path" (not file/filename), run_command takes "command" (not cmd). If a name above does not fit what you need, the tool is the wrong choice — pick another.',
+    'Wrong names are the most common failure: search_files takes "query" (not pattern/search), read_file takes "path" (not file/filename), run_command takes "command" (not cmd). If a name above does not fit what you need, the tool is the wrong choice — pick another. Kairo validates against the full schema, so the types above are exact.',
   ].join("\n");
 }
 
@@ -159,9 +166,16 @@ export function buildMetaPrompt(messages: unknown[], tools?: unknown[], opts: { 
   ];
   if (tools?.length) {
     const index = metaParameterIndex(tools as unknown[]);
+    // Names stay machine-readable as a small JSON array (the old full-schema dump was ~34 KB of the
+    // first message and was the biggest single reason a new chat could not fit in one message).
+    const names = metaToolDefinitions(tools as unknown[]).map((def) => {
+      const fn: any = (def as any)?.function;
+      return { name: fn?.name, description: String(fn?.description || "").split("\n")[0].slice(0, 110) };
+    });
     lines.push(
-      "AVAILABLE KAIRO TOOLS (only these names and exact parameter schemas):", JSON.stringify(metaToolDefinitions(tools as unknown[])),
+      "AVAILABLE KAIRO TOOLS (only these names and these exact parameter schemas):",
       index,
+      JSON.stringify(names),
         'STRICT OUTPUT CONTRACT — READ, FOLLOW, AND VERIFY BEFORE SENDING: Return one bare JavaScript-style object literal as DATA, not JSON and not executable code. First character {, last character }. No explanation, greeting, wrapper, Markdown fence, comments, or second response. Keep reasoning private. Use only plain object/array literals and primitive values; no variables, calls, expressions, spreads, methods, or statements. Use ordinary double-quoted strings for short values. For file text in content, target, or replacement, use a backtick template literal with no interpolation; quotes and real line breaks inside need no escaping. Example: {status:"needs_results",actions:[{action:"write_file",arguments:{path:"styles.css",content:`body { color: "red"; }`}}]}. Before sending, silently verify: exactly one outer object; allowed literal-only syntax; matching raw markers if used; correct status, fields, action names and exact schemas. Kairo safely parses the literal values, normalizes them through JSON.stringify/JSON.parse, then validates them. For a user question use ask_question alone. For a direct answer or greeting with tools available use {status:"complete",answer:"..."}; do not send ordinary chat prose. Never mix an answer with actions or claim unverified tool success.',
         String.raw`OBJECT-LITERAL SAFETY: Template literals are inert data and must not contain interpolation expressions. If code itself contains a backtick, template interpolation, or backslash escapes that are awkward to preserve, use the per-request raw-text fallback supplied after this contract. For short ordinary strings, use normal double-quoted string syntax. The example above is a data-shape example only; never execute code.`,
         JSON.stringify('Example says "hello".\nSecond line.')
@@ -169,9 +183,16 @@ export function buildMetaPrompt(messages: unknown[], tools?: unknown[], opts: { 
   } else {
     lines.push("Follow the latest instructions and return the requested answer. Do not wrap the answer in a different object structure.");
   }
-  const prompt = lines.join("\n\n");
-  if (Buffer.byteLength(prompt, "utf8") > 60_000) {
-    throw new Error("Meta AI request is too large for one WhatsApp message. Reduce the included context or start a focused request; nothing was sent.");
+  // One WhatsApp message is the transport. Rather than refusing the request outright, send less of
+  // the older conversation: the newest exchange and the tool list are what the answer needs.
+  let prompt = lines.join("\n\n");
+  for (let kept = context.length; kept > 1 && Buffer.byteLength(prompt, "utf8") > 60_000; kept--) {
+    const trimmed = context.slice(-kept + 1);
+    prompt = [...lines.slice(0, 2), JSON.stringify([...system, ...trimmed]), ...lines.slice(3)].join("\n\n");
+  }
+  const size = Buffer.byteLength(prompt, "utf8");
+  if (size > 60_000) {
+    throw new Error(`Meta AI request is too large for one WhatsApp message (${size} bytes, limit 60000). This usually means the instructions plus a very large pasted text or tool result. Start a new chat for this request, or ask for it in smaller pieces; nothing was sent.`);
   }
   return prompt;
 }
@@ -188,9 +209,13 @@ export function buildMetaContinuation(newMessages: unknown[], changedSystem: unk
     lines.push("NO LONGER AVAILABLE TOOLS:", JSON.stringify(removed));
   }
   if (changedTools.length) {
-    lines.push("NEW OR UPDATED TOOL SCHEMAS:", JSON.stringify(metaToolDefinitions(changedTools)));
+    lines.push("NEW OR UPDATED TOOL SCHEMAS:");
     const index = metaParameterIndex(changedTools);
     if (index) lines.push(index);
+    lines.push(JSON.stringify(metaToolDefinitions(changedTools).map((def) => {
+      const fn: any = (def as any)?.function;
+      return { name: fn?.name, description: String(fn?.description || "").split("\n")[0].slice(0, 110) };
+    })));
   }
   lines.push('STRICT OUTPUT CONTRACT — Return one bare, data-only object literal; first character {, last character }. No wrappers, prose, Markdown, or second response. Use only literal objects/arrays/primitive values, no executable expressions. For code/file strings in content, target, or replacement prefer a no-interpolation backtick template literal so quotes/newlines need no escaping; double backslashes that are literal. Use the per-request raw fallback if the source itself contains backticks/interpolation or awkward backslash escapes. Silently verify the object shape, markers, status, and exact schemas. Tool form: {status:"needs_results",message:"optional visible update",actions:[{action:"exact_tool_name",arguments:{}}]}. Ask a question alone and wait. Final form: {status:"complete",answer:"..."}. No answer/action mixing or unverified success. Kairo normalizes with JSON.stringify/JSON.parse and validates before any action.');
   const prompt = lines.join("\n\n");
