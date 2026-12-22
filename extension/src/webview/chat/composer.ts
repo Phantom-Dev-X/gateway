@@ -68,15 +68,19 @@ export function initComposer(onSend: (text: string) => void) {
     }
   });
 
-  // Drag & drop files onto the composer.
-  const wrap = $("#composerWrap");
-  const overlay = $("#dropOverlay");
+  // Drag & drop anywhere in the panel, not just over the input box: dropping a file on the
+  // transcript, a card or the header is the same gesture and must land in the same place.
+  const panel = document.querySelector("main") || document.body;
+  const overlay = $("#panelDrop");
   let depth = 0;
-  wrap.addEventListener("dragenter", (e) => { e.preventDefault(); depth++; overlay.hidden = false; });
-  wrap.addEventListener("dragover", (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; });
-  wrap.addEventListener("dragleave", (e) => { e.preventDefault(); depth = Math.max(0, depth - 1); if (!depth) overlay.hidden = true; });
-  wrap.addEventListener("drop", (e) => {
-    e.preventDefault(); depth = 0; overlay.hidden = true;
+  const show = (on: boolean) => { if (overlay) overlay.hidden = !on; document.body.classList.toggle("dropping", on); };
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types || []).some((t) => t === "Files" || t === "text/uri-list");
+  panel.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; show(true); });
+  panel.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; });
+  panel.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth = Math.max(0, depth - 1); if (!depth) show(false); });
+  panel.addEventListener("dragend", () => { depth = 0; show(false); });
+  panel.addEventListener("drop", (e) => {
+    e.preventDefault(); depth = 0; show(false);
     const files = e.dataTransfer?.files;
     if (files?.length) {
       for (const f of Array.from(files)) {

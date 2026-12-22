@@ -88,6 +88,14 @@ export function addUser(text: string, attachments: { name: string; selection?: b
   const atts = files.length ? `<div class="msg-attachments">${files.map((a) => `<span>${a.selection ? "✂ " : "📎 "}${esc(a.name)}</span>`).join("")}</div>` : "";
   row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="sender">You</span></div>${shots}<div class="userbubble"></div>${atts}<div class="msgfoot"><span class="msgactions"></span><span class="time">${timeLabel()}</span></div></div><div class="avatar">${ICON.user}</div>`;
   ($(".userbubble", row) as HTMLElement).textContent = text;
+  for (const img of Array.from(row.querySelectorAll<HTMLImageElement>(".msg-images img"))) {
+    img.tabIndex = 0;
+    img.setAttribute("role", "button");
+    img.style.cursor = "zoom-in";
+    const open = () => openLightbox(img.getAttribute("src") || "", img.getAttribute("alt") || "Image");
+    img.addEventListener("click", open);
+    img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+  }
   const actions = $(".msgactions", row);
   actions.appendChild(copyButton(() => text));
   if (turnId) { const r = rewindButton(turnId, "before"); r.hidden = !state.turns.has(turnId); actions.appendChild(r); }
@@ -768,5 +776,11 @@ function openLightbox(src: string, caption: string) {
   overlay.addEventListener("click", (e) => { if (e.target === overlay || (e.target as HTMLElement).closest(".lightbox-close")) close(); });
   document.addEventListener("keydown", onKey, true);
   document.body.appendChild(overlay);
+  const pic = overlay.querySelector("img") as HTMLImageElement;
+  pic.addEventListener("click", () => {
+    const zoomed = overlay.classList.toggle("zoomed");
+    pic.style.cursor = zoomed ? "zoom-out" : "zoom-in";
+  });
+  pic.style.cursor = "zoom-in";
   (overlay.querySelector(".lightbox-close") as HTMLElement).focus();
 }

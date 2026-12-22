@@ -1,6 +1,6 @@
 import { $, el } from "../core/dom";
 import { ICON } from "../core/icons";
-import { record } from "../core/state";
+import { record, state } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import { append, bumpThinking, mountRequest, scrollDown, settleRequest, takeStepNote } from "../chat/conversation";
@@ -14,9 +14,11 @@ const cards = new Map<string, { card: HTMLElement; command: string; output: stri
 
 function shell(command: string, cwd: string, reason?: string) {
   const card = el("div", "interaction-card terminal");
-  card.innerHTML = `<div class="interaction-head">${ICON.terminal}<span>Terminal command</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">Kairo wants to run this command. Review it and the working directory before allowing it.</p><div class="terminal-command copy-wrap"><button type="button" class="mini-copy" data-copy>Copy</button><span class="prompt">$</span> <span data-cmd data-copy-src></span></div><div class="terminal-meta"><span data-cwd></span><span>One-time action</span></div>${reason ? `<div class="risk-banner"></div>` : ""}<div class="approval-actions"></div><div class="terminal-output copy-wrap"><div class="terminal-output-head"><span>TERMINAL OUTPUT</span><span class="terminal-output-tools"><button type="button" class="mini-copy inline" data-copy>Copy</button><button type="button" class="btn danger small" data-stop hidden>Stop</button><span data-exit>RUNNING</span></span></div><pre data-out data-copy-src></pre></div></div>`;
+  card.innerHTML = `<div class="interaction-head">${ICON.terminal}<span>Terminal command</span><span class="approval-state">NEEDS APPROVAL</span></div><div class="interaction-body"><p class="interaction-desc">Kairo wants to run this command.</p><div class="terminal-command copy-wrap"><button type="button" class="mini-copy" data-copy>Copy</button><span class="prompt">$</span> <span data-cmd data-copy-src></span></div><div class="terminal-meta"><span data-cwd></span><span>One-time action</span></div>${reason ? `<div class="risk-banner"></div>` : ""}<div class="approval-actions"></div><div class="terminal-output copy-wrap"><div class="terminal-output-head"><span>TERMINAL OUTPUT</span><span class="terminal-output-tools"><button type="button" class="mini-copy inline" data-copy>Copy</button><button type="button" class="btn danger small" data-stop hidden>Stop</button><span data-exit>RUNNING</span></span></div><pre data-out data-copy-src></pre></div></div>`;
   ($("[data-cmd]", card) as HTMLElement).textContent = command;
-  ($("[data-cwd]", card) as HTMLElement).textContent = `Workspace: ${cwd || "."}`;
+  // "." is not a useful answer to "where will this run?": name the folder.
+  const where = !cwd || cwd === "." || cwd === "./" ? (state.rootName || "this workspace") : cwd;
+  ($("[data-cwd]", card) as HTMLElement).textContent = `Workspace: ${where}`;
   if (reason) ($(".risk-banner", card) as HTMLElement).textContent = `⚠ ${reason}. Kairo always asks before risky commands.`;
   return card;
 }
@@ -63,12 +65,10 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
     const choices = () => {
       actions.innerHTML = "";
       const run = el("button", "btn primary small", "Run once");
-      const session = el("button", "btn small", "Allow this session");
       const tell = el("button", "btn small", "Tell Kairo instead");
       tell.title = "Don't run it: tell the AI what to do instead (e.g. \"use npm, not pnpm\")";
       const deny = el("button", "btn danger small", "Reject");
       run.addEventListener("click", () => decide(callId, true, "once"));
-      session.addEventListener("click", () => decide(callId, true, "session"));
       tell.addEventListener("click", () => {
         actions.innerHTML = "";
         const row = el("div", "feedback-row");
@@ -85,7 +85,7 @@ export function addTerminalCard(callId: string, command: string, cwd: string, st
         input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); if (e.key === "Escape") { e.stopPropagation(); choices(); } });
       });
       deny.addEventListener("click", () => decide(callId, false));
-      actions.append(run, ...(reason ? [] : [session]), tell, deny);
+      actions.append(run, tell, deny);
       restoreReviewButton(callId);
     };
     choices();
@@ -139,7 +139,7 @@ function decide(callId: string, approved: boolean, scope: "once" | "session" = "
   const actions = $(".approval-actions", card);
   if (approved) {
     setState(card, scope === "once" ? "APPROVED ONCE" : "SESSION ALLOWED", "var(--green)");
-    actions.innerHTML = `<span class="answer-sent">${scope === "once" ? "Approved for this command only." : "Allowed for this session."}</span>`;
+    actions.innerHTML = "";
     $(".terminal-output", card).classList.add("show");
     entry.status = "running";
     showStop(card, callId);
