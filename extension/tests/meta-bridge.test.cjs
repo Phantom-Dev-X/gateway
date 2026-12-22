@@ -486,7 +486,7 @@ test('the pasted multi-object Meta responses are rejected, but the final plan ob
   const sample='<think>Next: create it.</think>\n'+JSON.stringify({status:'needs_results',actions:[{action:'read_file',arguments:{path:'index.html',symbol:''}}]})+' does not apply.\n<think>Plan instead.</think>\n'+last;
   assert.throws(()=>parseMetaActionResponse(sample,TOOL_DEFS),/more than one valid Kairo response object/);
   assert.equal(parseMetaActionResponse('{"status":"complete","answer":"{"title":"Create index.html"} is not needed"} is not needed; here is the proper response:\n'+last,plan).toolCalls[0].name,'offer_plan_finalization');
-  assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/parameters are invalid for create_file: arguments.path is required/);
+  assert.throws(()=>parseMetaActionResponse('{"status":"needs_results","actions":[{"action":"create_file","arguments":{"filename":"index.html"}}]}',TOOL_DEFS),/parameters are invalid for create_file: arguments\.(path|content) is required/);
 });
 
 test('Meta system instructions do not require visible thinking tags in Build, Plan, or Teach', () => {

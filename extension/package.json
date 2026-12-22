@@ -2,7 +2,7 @@
   "name": "kairo",
   "displayName": "Kairo",
   "description": "Kairo \u2014 an AI coding agent for VS Code, powered by your local AI Gateway (localhost:4000)",
-  "version": "0.18.12",
+  "version": "0.18.13",
   "publisher": "local-gateway",
   "license": "MIT",
   "repository": {

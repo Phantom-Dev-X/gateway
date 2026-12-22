@@ -73,7 +73,7 @@ function buildChatGPTPrompt(messages, tools) {
    if(Buffer.byteLength(prompt,'utf8')<=MAX_PROMPT_BYTES)break;
   }
  }
- if(Buffer.byteLength(prompt,'utf8')>MAX_PROMPT_BYTES)throw Error('ChatGPT request is too large for the experimental browser transport; reduce context. Nothing was sent.');
+ if(Buffer.byteLength(prompt,'utf8')>MAX_PROMPT_BYTES)throw Error('This request is too large for the browser transport; reduce context. Nothing was sent.');
  return prompt;
 }
 module.exports={buildChatGPTPrompt};

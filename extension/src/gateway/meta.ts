@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import { parseExpressionAt } from "acorn";
+import { normalizeToolArgs } from "../tools/definitions";
 
 /** Meta replies are untrusted model output, never executable code. */
 export interface MetaBridgeConfig {
@@ -389,7 +390,10 @@ export function parseMetaActionResponse(text: string, tools: unknown[], rawBlock
       errors.push(`Meta AI requested an unavailable action (${String(action.action).slice(0, 80)})`);
       continue;
     }
-    const args = action.arguments;
+    // Models invent near-names for parameters ("pattern" for "query"). Normalise them the way the
+    // rest of Kairo does BEFORE validating, so a synonym never costs a whole extra model turn.
+    const canonicalName = action.action === "create_file" ? "write_file" : action.action;
+    const args = normalizeToolArgs(canonicalName, action.arguments).args;
     const issue = checkSchema(args, def.function?.parameters || { type: "object" });
     if (issue) {
       errors.push(`Meta AI action parameters are invalid for ${String(action.action).slice(0, 80)}: ${issue}`);
