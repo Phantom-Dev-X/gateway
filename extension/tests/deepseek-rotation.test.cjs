@@ -29,6 +29,7 @@ function bundle() {
 
 const mod = bundle();
 const { deepseekRotator, deepseekAccounts, DeepSeekConnection, setDeepSeekThinking, deepSeekThinking } = mod;
+const DeepSeekRotator = mod.DeepSeekRotator;
 
 /* ---------------- POW fixture (same shape DeepSeek sends) ---------------- */
 
@@ -639,4 +640,24 @@ test('a send with nothing new in the history is a full prompt, never an empty de
   assert.equal(mod.needsFullPrompt(6, 5), false, 'grew: a delta carries the new turn');
   assert.equal(mod.needsFullPrompt(4, 5), false, 'shrank: the wrap path handles a cut history');
   assert.equal(mod.needsFullPrompt(0, 0), false, 'first contact uses the full contract already');
+});
+
+/* ---------------- a parked profile stays parked across a reload ---------------- */
+
+test('a parked profile survives a reload: the pool remembers why it is out of the ring', () => {
+  const ids = seedAccounts(2);
+  deepseekRotator.block(ids[0], 'token');
+  // What the next activation reads back out of the pool.
+  const saved = deepseekAccounts.list().filter((a) => a.blocked === 'captcha' || a.blocked === 'token').map((a) => [a.id, a.blocked]);
+  assert.deepEqual(saved, [[ids[0], 'token']], 'the invalidated login is recorded, not forgotten');
+  // A fresh rotator starts empty, then restores from that record instead of showing "ready".
+  const fresh = new DeepSeekRotator();
+  fresh.restoreBlocks(saved);
+  assert.equal(fresh.blockKind(ids[0]), 'token');
+  assert.equal(fresh.snapshot().find((a) => a.accountId === ids[0]).blocked, 'token');
+  assert.equal(fresh.snapshot().find((a) => a.accountId === ids[1]).blocked, null, 'the healthy one is untouched');
+  // Adding a working token clears it everywhere.
+  deepseekRotator.unblock(ids[0]);
+  assert.equal(deepseekAccounts.get(ids[0]).blocked, null);
+  assert.equal(deepseekRotator.blockKind(ids[0]), null);
 });

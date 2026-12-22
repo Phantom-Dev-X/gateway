@@ -88,6 +88,13 @@ export function activate(context: vscode.ExtensionContext) {
   // Account rotation state + the shared DeepThink toggles, so a reload resumes the ring
   // where it left off instead of always restarting at profile 1.
   try { deepseekRotator.restore(context.workspaceState.get("kairo.deepseek.rotation", undefined as any)); } catch { /* */ }
+  // Parked profiles (invalidated login, unsolved captcha) survive a reload: read them back from the
+  // account pool, or every account would look healthy again until a turn failed on it.
+  try {
+    deepseekRotator.restoreBlocks(deepseekAccounts.list()
+      .filter((a) => a.blocked === "captcha" || a.blocked === "token")
+      .map((a) => [a.id, a.blocked as "captcha" | "token"]));
+  } catch { /* */ }
   try { restoreDeepSeekThinking(context.workspaceState.get(DEEPSEEK_THINKING_KEY, undefined as any)); } catch { /* */ }
   const persistRotation = () => {
     try { void context.workspaceState.update("kairo.deepseek.rotation", deepseekRotator.export()); } catch { /* */ }

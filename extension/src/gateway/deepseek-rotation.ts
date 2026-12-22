@@ -174,7 +174,15 @@ export class DeepSeekRotator {
   block(id: string, kind: BlockKind): void {
     if (!id) return;
     this.blocked.set(id, kind);
+    // Persist it: a parked profile must still be parked after a reload or a reinstall.
+    try { deepseekAccounts.setBlocked(id, kind); } catch { /* */ }
     this.emit();
+  }
+
+  /** Put back the parked state saved in the account pool (called once at activation). */
+  restoreBlocks(entries: [string, BlockKind][]): void {
+    for (const [id, kind] of entries) if (id && (kind === "captcha" || kind === "token")) this.blocked.set(id, kind);
+    if (entries.length) this.emit();
   }
 
   /** Why is this profile parked? null = it is not. */
@@ -189,6 +197,7 @@ export class DeepSeekRotator {
     this.blocked.delete(id);
     this.cooldowns.delete(id);
     this.lastUsedAt.delete(id);
+    try { deepseekAccounts.setBlocked(id, null); } catch { /* */ }
     this.emit();
   }
 

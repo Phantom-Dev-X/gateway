@@ -64,6 +64,11 @@ export class DeepSeekProvider implements ModelProvider {
       // Two attempts: the first account, then one different account if the turn produced
       // nothing at all (a captcha drop or an immediate refusal). A turn that already
       // streamed content is never re-sent anywhere.
+      // A stored chat that died on the server (expired, or the profile now holds a different
+      // login) is retried ONCE on the same account: turn() already dropped the dead session, so
+      // the retry opens a fresh chat and resends. That used to stop the turn and ask the user to
+      // press Continue for something Kairo can fix itself.
+      let staleRetried = false;
       for (let attempt = 0; attempt < 2 && !done; attempt++) {
         let target = deepseekRotator.pick(tried);
         if (!target) {
@@ -91,6 +96,15 @@ export class DeepSeekProvider implements ModelProvider {
           done = true;
         } catch (err: any) {
           if (signal?.aborted) throw err;
+          // The chat id belonged to a login this profile no longer has. That is not the account's
+          // fault, so it is not reported against it: the session is already forgotten, and the
+          // retry opens a fresh chat and resends this step.
+          if (err?.code === "STALE_SESSION" && !staleRetried) {
+            staleRetried = true;
+            lastErr = null;
+            attempt -= 1; // the retry is not one of the two account attempts
+            continue;
+          }
           const outcome = DeepSeekRotator.classify(err);
           deepseekRotator.report(target.accountId, outcome, String(err?.message || err).slice(0, 200));
           lastErr = err;

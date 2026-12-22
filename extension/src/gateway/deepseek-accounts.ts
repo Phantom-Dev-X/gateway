@@ -26,6 +26,11 @@ export interface DeepSeekAccountInfo {
   deviceId?: string;
   paused: boolean;
   pausedReason: string | null;
+  /**
+   * Why the profile is parked until the user acts. Kept in the pool, not only in memory: a reload
+   * used to wipe it, so every account looked healthy again until the next turn failed on it.
+   */
+  blocked?: "captcha" | "token" | null;
   lastUsedAt: number;
 }
 
@@ -140,6 +145,14 @@ export class DeepSeekAccountPool {
   primaryId(): string | null {
     const first = this.list()[0];
     return first ? first.id : null;
+  }
+
+  /** Remember that this profile is parked (captcha to solve / token to paste). */
+  setBlocked(id: string, kind: "captcha" | "token" | null) {
+    const info = this.meta.get(id);
+    if (!info) return;
+    info.blocked = kind;
+    this.persist();
   }
 
   /** Give an account a friendly name (the Chrome profile name, from the link wizard). */
