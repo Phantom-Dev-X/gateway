@@ -266,8 +266,9 @@ export function explainAnonError(err: unknown, promptChars = 0): string {
  * every tool stays callable, because Kairo dispatches on the name, but only the important ones take up
  * room. Types, enums and `required` are never touched — only prose.
  */
-const PRIORITY = ["read_file", "edit_file", "write_file", "run_command", "list_files", "search_files", "search_code", "find_symbol", "get_problems"];
-const KEEP_MORE: Record<string, number> = { read_file: 200, edit_file: 200, write_file: 160, run_command: 160, search_files: 140 };
+const PRIORITY = ["load_tools", "read_file", "edit_file", "write_file", "run_command", "list_files", "search_files", "search_code", "find_symbol", "get_problems"];
+// load_tools carries the group map, which is how every other tool stays reachable — it must not be cut.
+const KEEP_MORE: Record<string, number> = { load_tools: 2_000, read_file: 200, edit_file: 200, write_file: 160, run_command: 160, search_files: 140 };
 
 /** How much room the schemas may take, in characters, before the rest become names only. */
 export const ANON_SCHEMA_BUDGET = 5_000;
@@ -313,10 +314,16 @@ export function compactAnonTools<T extends { type: string; function: { name: str
   return { tools: kept, demoted };
 }
 
-/** The one-line list of tools that are callable but were not given a schema. */
-export function anonToolsNote(demoted: string[]): string {
-  if (!demoted.length) return "";
-  return `\n\nOther tools exist and can be called by name with the arguments you would expect: ${demoted.join(", ")}.`;
+/**
+ * Tools that were left out of the schema budget are reached through load_tools' groups, which are
+ * already in the prompt — so this only has to name the ones no group covers (normally none). Guessing
+ * arguments is not offered: a tool with no schema and no group is named here so the model knows to ask
+ * about it with info:<tool> before calling it.
+ */
+export function anonToolsNote(demoted: string[], grouped: string[] = []): string {
+  const orphans = demoted.filter((n) => !grouped.includes(n) && n !== "load_tools");
+  if (!orphans.length) return "";
+  return `\n\nA few more tools exist with no group: ${orphans.join(", ")}. Call load_tools with info:<tool> to read one's parameters before using it.`;
 }
 
 /** The prompt of the most recent anonymous send, in memory only, for bisecting a refusal. *//** The prompt of the most recent anonymous send, in memory only, for bisecting a refusal. */

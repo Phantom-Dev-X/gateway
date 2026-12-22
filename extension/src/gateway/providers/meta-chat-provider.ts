@@ -1,6 +1,7 @@
 import { buildDeltaPrompt, toolNameMap } from "../deepseek";
 import { parseDeepSeekActionReply } from "../deepseek-reply";
 import { createHash } from "crypto";
+import { TOOL_GROUPS } from "../../tools/groups";
 import { anonLog, anonToolsNote, compactAnonTools, closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
 import type { ModelBackend } from "../../shared/models";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
@@ -220,7 +221,9 @@ export class MetaChatProvider implements ModelProvider {
       // trimmed, and every other tool named in one line so it stays callable.
       const packed = this.config.backend === "meta_anon" ? compactAnonTools(tools as any[]) : null;
       const sendTools = packed ? (packed.tools as any) : tools;
-      const toolsTail = packed ? anonToolsNote(packed.demoted) : "";
+      // Everything demoted is inside a group listed by load_tools, so nothing needs guessing.
+      const groupedNames = Object.values(TOOL_GROUPS).flatMap((g) => g.names);
+      const toolsTail = packed ? anonToolsNote(packed.demoted, groupedNames) : "";
       if (packed) {
         try {
           anonLog("anon_prompt_sizes", {

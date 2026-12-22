@@ -55,6 +55,7 @@ import { withThinkReminder, STAGE_TOOLS, STAGE_REMINDER, PLAN_DRAFT_REMINDER, wi
 import type { ThinkState } from "./guidance";
 import type { GatewayImage } from "../gateway/providers/types";
 import { changedLines, streamRetryHint, loadedToolNames, prepareSupabaseCall, safeVerify, safeRules } from "./loopHelpers";
+import { groupsFor, groupLines, readLoadRequest } from "../tools/groups";
 export { withThinkReminder, STAGE_TOOLS, STAGE_REMINDER, PLAN_DRAFT_REMINDER, withReminder, stageBlocked, findStagePlan, stagePlanSummary, finalCheckPrompt, notVerifiedLine, parsePlanProposal } from "./guidance";
 export type { ThinkState, PlanProposal } from "./guidance";
 export { changedLines, streamRetryHint, loadedToolNames, prepareSupabaseCall } from "./loopHelpers";
@@ -1128,13 +1129,20 @@ export class AgentLoop {
     }
     const sbLoader = supabase ? supabaseLoaderText(supabase, readOnlyTools) : null;
     /** The tools for the next model call: full descriptions for core and loaded tools, load_tools for the rest. */
+    // Groups are built from what this turn actually offers, so a group never promises a tool the mode
+    // does not have. Asking for a group is one call instead of five guesses at parameters.
+    const groupsNow = () => groupsFor(baseTools.map((t) => t.function.name));
     const toolsNow = (): typeof TOOLS => {
-      const loaded = loadedToolNames(messages);
+      const groups = groupsNow();
+      const loaded = loadedToolNames(messages, groups);
       const pending = baseTools.filter((t) => isLazy(t.function.name) && !loaded.has(t.function.name)).map((t) => t.function.name);
       const list = baseTools.filter((t) => t.function.name !== "load_tools" && !pending.includes(t.function.name));
       const sbTools = supabase ? loadedSupabaseDefs(supabase, loaded) : [];
       const sbPending = supabase ? supabase.groups.filter((g) => !loaded.has(g.key)).map((g) => g.key) : [];
-      const loader = loadToolsDef([...pending, ...sbPending], sbLoader?.extra, sbPending.length ? sbLoader?.note : "");
+      // The group list rides along inside load_tools' own description: no extra schema, no extra room.
+      // A stage has a fixed, deliberately small toolset; offering groups there would invite it to reach
+      // outside the stage, so the group list belongs to normal turns only.
+      const loader = loadToolsDef([...pending, ...sbPending], sbLoader?.extra, sbPending.length ? sbLoader?.note : "", opts?.stage ? [] : groupLines(groups));
       return loader ? [...list, ...sbTools, loader] : [...list, ...sbTools];
     };
     let thinkState: ThinkState = this.nativeReasoningByGroup.get(model) ? "native" : "unknown";
@@ -1753,11 +1761,22 @@ export class AgentLoop {
             const offered = new Set(baseTools.map((t) => t.function.name));
             for (const d of supabase?.defs || []) offered.add(d.function.name);
             for (const g of supabase?.groups || []) offered.add(g.key);
-            const ok = [...new Set(names.filter((n) => offered.has(n) && n !== "load_tools"))];
-            const bad = names.filter((n) => !offered.has(n));
-            toolOk = ok.length > 0;
+            // group:<key> loads the whole group; info:<tool> answers "what parameters does it take?"
+            // without spending schema room on tools the model may not use.
+            const groups = groupsNow();
+            const req = readLoadRequest(names, groups, [...offered, ...supabase?.allNames || []].filter((n) => n !== "load_tools"));
+            const ok = req.load.filter((n) => offered.has(n) && n !== "load_tools");
+            const bad = req.unknown;
+            const described = req.info.map((n) => {
+              const def = (TOOLS as any[]).find((t) => t.function.name === n) || (supabase?.defs || []).find((t) => t.function.name === n);
+              if (!def) return `${n}: no description available.`;
+              return `${n}: ${String(def.function.description || "").replace(/\s+/g, " ").trim()}\n  parameters: ${JSON.stringify(def.function.parameters || {})}`;
+            });
+            toolOk = ok.length > 0 || described.length > 0;
             const shown = ok.map((n) => { const g = supabase?.groups.find((x) => x.key === n); return g ? `${n} (${g.tools.join(", ")})` : n; });
-            toolOutput = ok.length ? `Loaded ${shown.join(", ")}: the full descriptions and parameters are now in your tool list for the rest of this request. Call them now.` : "Nothing was loaded.";
+            toolOutput = ok.length ? `Loaded ${shown.join(", ")}: the full descriptions and parameters are now in your tool list for the rest of this request. Call them now.` : "";
+            if (described.length) toolOutput += `${toolOutput ? "\n\n" : ""}${described.join("\n\n")}`;
+            if (!toolOutput) toolOutput = "Nothing was loaded. Ask for a group (group:files, group:git…) or a tool name.";
             if (bad.length) toolOutput += ` Not loaded: ${bad.map((n) => (TOOLS.some((t) => t.function.name === n) || supabase?.allNames.has(n) ? `${n} (not available in this mode)` : /^supabase[:_]/.test(n) ? `${n} (${supabase ? "no such Supabase tool or group" : "Supabase is not connected for this workspace: the user can connect it in Kairo Settings → Supabase"})` : `${n} (no such tool)`)).join(", ")}.`;
           } else if (tc.name === "read_output") {
             let a: any = {};

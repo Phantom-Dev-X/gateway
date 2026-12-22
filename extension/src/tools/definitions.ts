@@ -452,15 +452,20 @@ export const LAZY_TOOLS: Record<string, string> = {
 };
 
 /** The load_tools definition for the tools that can still be loaded (null when there are none). */
-export function loadToolsDef(available: string[], extra: Record<string, string> = {}, note = ""): ToolDef | null {
+export function loadToolsDef(available: string[], extra: Record<string, string> = {}, note = "", groups: string[] = []): ToolDef | null {
   const about = (n: string) => LAZY_TOOLS[n] ?? extra[n];
   const names = available.filter((n) => about(n));
-  if (!names.length) return null;
+  if (!names.length && !groups.length) return null;
+  const groupBlock = groups.length
+    ? "\nGroups load several tools at once, which is what you want when a task needs more than one: " +
+      "call load_tools with \"group:<name>\". Use \"info:<tool>\" when you only need to know a tool's parameters " +
+      "before deciding — it answers with the description without loading anything.\n" + groups.join("\n")
+    : "";
   return fn(
     "load_tools",
     "These tools are available but listed here by name only, to save room. To use one, call load_tools first with every name you need in one call; their full descriptions and parameters are then added to your tool list for the rest of this request. " +
       "Load a tool whenever the task needs it; don't avoid it to save steps. Example: {\"names\":[\"git_info\",\"get_diff\"]}\n" +
-      names.map((n) => `- ${n}: ${about(n)}`).join("\n") + (note ? `\n${note}` : ""),
+      names.map((n) => `- ${n}: ${about(n)}`).join("\n") + (note ? `\n${note}` : "") + groupBlock,
     { names: { type: "array", items: { type: "string", enum: names }, description: "Tool names to load (one or more)." } },
     ["names"]
   );

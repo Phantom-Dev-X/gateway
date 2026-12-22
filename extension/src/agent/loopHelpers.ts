@@ -44,13 +44,25 @@ export function streamRetryHint(reason: string, tools: ReadonlyArray<{ function?
  * Tools the model loaded (load_tools) or already called in the request in progress: their full
  * descriptions are sent from then on.
  */
-export function loadedToolNames(messages: ChatMessage[]): Set<string> {
+export function loadedToolNames(messages: ChatMessage[], groups: Record<string, { names: string[] }> = {}): Set<string> {
   const out = new Set<string>();
   for (let i = currentRequestStart(messages); i < messages.length; i++) {
     for (const tc of (messages[i] as any).tool_calls || []) {
       const name = tc.function?.name;
       if (name === "load_tools") {
-        try { const a = JSON.parse(tc.function?.arguments || "{}"); for (const n of Array.isArray(a.names) ? a.names : []) out.add(String(n)); } catch { /* ignore */ }
+        try {
+          const a = JSON.parse(tc.function?.arguments || "{}");
+          for (const raw of Array.isArray(a.names) ? a.names : []) {
+            const token = String(raw);
+            if (token.startsWith("group:")) {
+              const group = groups[token.slice("group:".length)];
+              if (group) for (const n of group.names) out.add(n);
+              continue;
+            }
+            if (token.startsWith("info:")) continue; // asking about a tool is not loading it
+            out.add(token);
+          }
+        } catch { /* ignore */ }
       } else if (name) out.add(name);
     }
   }
