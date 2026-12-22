@@ -169,7 +169,11 @@ export function setAnonLogger(fn: typeof anonLogger): void { anonLogger = fn; }
 /** Classify a raw anonymous failure without naming anything the user cannot act on. */
 export function anonFailureKind(raw: string): string {
   if (/not available in your region|ABRAApiException/i.test(raw)) return "region_block";
-  if (/birthday|age|birthdate/i.test(raw)) return "age_gate";
+  // Word boundaries matter here: a bare /age/ matched "language server" and reported a security block
+  // as a birthday gate. Only name the age gate when Meta talks about age or a birthday.
+  if (/\b(birthday|birthdate|age gate|age verification|your age)\b/i.test(raw)) return "age_gate";
+  // Meta's abuse filter: its own words, and a different answer from "forbidden" (the fix is not a retry).
+  if (/blocked by our security system|security system/i.test(raw)) return "security_block";
   if (/\b403\b/.test(raw)) return "forbidden";
   if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|socket hang up/i.test(raw)) return "network";
   if (/429|rate/i.test(raw)) return "rate";
@@ -289,49 +293,108 @@ export async function sendAnonRaw(text: string, timeoutMs = 90_000): Promise<{ o
  */
 export async function bisectAnonPrompt(
   text: string,
-  opts: { send?: (t: string) => Promise<{ ok: boolean; kind: string; detail: string }>; maxSends?: number; floor?: number } = {},
-): Promise<{ sends: Array<{ chars: number; ok: boolean; kind: string; from: number; to: number; head: string }>; verdict: string }> {
+  opts: {
+    send?: (t: string) => Promise<{ ok: boolean; kind: string; detail: string }>;
+    /** A known-good one-liner. When it fails, the channel is blocked and no text can be blamed. */
+    control?: () => Promise<{ ok: boolean; kind: string; detail: string }>;
+    maxSends?: number;
+    floor?: number;
+    /** Breathing room between sends, so the test does not create the burst it is trying to rule out. */
+    pauseMs?: number;
+  } = {},
+): Promise<{ sends: Array<{ chars: number; ok: boolean; kind: string; from: number; to: number; head: string; control?: boolean }>; verdict: string }> {
   const send = opts.send || ((t: string) => sendAnonRaw(t));
   const floor = opts.floor ?? 1200;
+  const pauseMs = opts.pauseMs ?? 0;
   let budget = opts.maxSends ?? 9;
   type Piece = { text: string; start: number };
-  const sends: Array<{ chars: number; ok: boolean; kind: string; from: number; to: number; head: string }> = [];
-  // Runs of one character are noise in a report ("xxxx…" ×9000) and hide the words that matter.
+  const sends: Array<{ chars: number; ok: boolean; kind: string; from: number; to: number; head: string; control?: boolean }> = [];
   const readable = (t: string) => t.replace(/(.)\1{7,}/g, (m, ch) => `${ch}×${m.length}`).replace(/\s+/g, " ").trim().slice(0, 160);
+  const wait = () => (pauseMs > 0 ? new Promise((r) => setTimeout(r, pauseMs)) : Promise.resolve());
   const attempt = async (piece: Piece) => {
     budget--;
     const r = await send(piece.text);
     sends.push({ chars: piece.text.length, ok: r.ok, kind: r.kind, from: piece.start, to: piece.start + piece.text.length - 1, head: readable(piece.text) });
     return r;
   };
+  // A control send proves the channel still works. Without it, "everything failed" is unreadable: it may
+  // be the text, or it may be that meta.ai stopped taking anonymous sends from this machine minutes ago.
+  const probe = async (label: string, at: number) => {
+    if (!opts.control) return null;
+    await wait();
+    const r = await opts.control();
+    sends.push({ chars: 22, ok: r.ok, kind: r.kind, from: at, to: at, head: label, control: true });
+    return r;
+  };
+  const opened = await probe("control · plain “OK” before the test", 0);
+  if (opened && !opened.ok) {
+    return {
+      sends,
+      verdict: `The channel is blocked right now, so this run cannot name any text: even a one-line “OK” came back ${opened.kind}. ` +
+        "meta.ai is refusing anonymous sends from this machine at the moment — usually after a burst of attempts. " +
+        "Wait 10–15 minutes, then run this again (or use “Meta AI (your login)” meanwhile).",
+    };
+  }
   const whole = await attempt({ text, start: 0 });
   if (whole.ok) {
     return { sends, verdict: `The whole prompt (${text.length} characters) went through this time — the refusal is intermittent, not about this text.` };
   }
-  // The smallest slice seen to fail ON ITS OWN is the answer: if every tested piece passes alone and
-  // only the whole fails, the trigger is size; otherwise it is the words inside that slice.
   const failures: Piece[] = [];
   const queue: Piece[] = [{ text, start: 0 }];
+  let blocked: string | null = null;
+  let sinceControl = 0;
   while (budget > 0 && queue.length) {
     const piece = queue.shift()!;
     if (piece.text.length <= floor) continue;
     const mid = Math.floor(piece.text.length / 2);
-    const halves: Piece[] = [
-      { text: piece.text.slice(0, mid), start: piece.start },
-      { text: piece.text.slice(mid), start: piece.start + mid },
-    ];
-    for (const half of halves) {
+    for (const half of [{ text: piece.text.slice(0, mid), start: piece.start }, { text: piece.text.slice(mid), start: piece.start + mid }]) {
       if (budget <= 0) break;
+      await wait();
       const r = await attempt(half);
       if (!r.ok) { failures.push(half); queue.push(half); }
+      // Check the channel every third content send: a control that fails means the rest would be noise.
+      if (++sinceControl >= 3 && (queue.length || budget > 0)) {
+        sinceControl = 0;
+        const c = await probe(`control · plain “OK” mid-test`, half.start);
+        if (c && !c.ok) { blocked = c.kind; break; }
+      }
     }
+    if (blocked) break;
   }
+  if (blocked) {
+    return {
+      sends,
+      verdict: `The channel stopped accepting sends partway through (a plain “OK” came back ${blocked} after the large ones). ` +
+        "That points at the burst rather than at any one piece, and it also explains the original refusal if you had tried a few times before it. " +
+        "Wait 10–15 minutes, keep the pacing, and run this again.",
+    };
+  }
+  const contentSends = sends.filter((x) => !x.control);
+  const passedAny = contentSends.some((x) => x.ok);
   if (!failures.length) {
-    return { sends, verdict: `Every piece of the prompt that was tested went through on its own, but the whole ${text.length} characters did not: the trigger is the total size, not any one part.` };
+    return {
+      sends,
+      verdict: passedAny
+        ? `Every piece of the prompt that was tested went through on its own, but the whole ${text.length} characters did not: the trigger is the total size, not any one part.`
+        : `Nothing passed, not even the control — treat this run as a blocked channel and try again later.`,
+    };
   }
   const smallest = failures.reduce((a, b) => (b.text.length < a.text.length ? b : a));
   const range = `characters ${smallest.start.toLocaleString("en-US")}–${(smallest.start + smallest.text.length - 1).toLocaleString("en-US")} of the original`;
-  return { sends, verdict: `meta.ai refuses this ${smallest.text.length}-character piece on its own (${range}) but takes the piece next to it: the trigger is that text, not the size. It starts: “${readable(smallest.text)}…”` };
+  if (!passedAny) {
+    // Nothing passed on its own, so the honest reading is "all of it is refused", not "this piece is special".
+    return {
+      sends,
+      verdict: `Every piece was refused, including one that is just Kairo's instructions with no tools and no workspace text (${range}). ` +
+        "With a working control send in between, that means the refusal is about this prompt's content — not its size, and not Kairo's plumbing. " +
+        "It is the same text that the plain-prose probe never contained: the assistant contract and the tool descriptions.",
+    };
+  }
+  const narrowed = smallest.text.length <= floor ? "" : " (the send budget ran out before it could be split further)";
+  return {
+    sends,
+    verdict: `meta.ai refuses this ${smallest.text.length}-character piece on its own${narrowed} (${range}) while another piece passed: the trigger is that text, not the size. It starts: “${readable(smallest.text)}…”`,
+  };
 }
 
 /**

@@ -16,7 +16,7 @@ import {
   onMetaLoginAccepted, onMetaAuthFailure,
 } from "./gateway/meta-login";
 import { setImageGenerator, TOOLS } from "./tools/index";
-import { bisectAnonPrompt, lastAnonPrompt, probeAnon, setAnonLogger } from "./gateway/meta-anon";
+import { bisectAnonPrompt, lastAnonPrompt, probeAnon, sendAnonRaw, setAnonLogger } from "./gateway/meta-anon";
 import { probeAnonTurn } from "./gateway/providers/meta-anon-provider";
 
 let provider: KairoViewProvider | undefined;
@@ -298,13 +298,22 @@ export function activate(context: vscode.ExtensionContext) {
         { modal: true }, "Run the test",
       );
       if (pick !== "Run the test") return;
+      // A control send ("OK") between the pieces is what separates "this text is refused" from "meta.ai
+      // has stopped taking anonymous sends from this machine". Without it, a run where everything fails
+      // says nothing at all — which is exactly what the first report looked like.
       const result = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: "Finding what meta.ai refuses…", cancellable: false },
-        () => bisectAnonPrompt(text),
+        () => bisectAnonPrompt(text, {
+          control: () => sendAnonRaw("Reply with exactly: OK"),
+          pauseMs: 2500,
+          maxSends: 9,
+        }),
       );
       const lines = [
         `anonymous prompt bisect · original ${text.length.toLocaleString("en-US")} characters`,
-        ...result.sends.map((r) => `${r.ok ? "PASS   " : "REFUSED"}  ${String(r.chars).padStart(6)} chars  [${r.from}–${r.to}]  ${r.kind}  ${r.head}`),
+        ...result.sends.map((r) => r.control
+          ? `${r.ok ? "PASS   " : "REFUSED"}  ${"control".padStart(6)}        ${r.kind}  ${r.head}`
+          : `${r.ok ? "PASS   " : "REFUSED"}  ${String(r.chars).padStart(6)} chars  [${r.from}–${r.to}]  ${r.kind}  ${r.head}`),
         `verdict: ${result.verdict}`,
       ];
       const report = lines.join("\n");

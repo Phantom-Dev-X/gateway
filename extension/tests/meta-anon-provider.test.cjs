@@ -608,6 +608,7 @@ test('bisect: both halves pass → the verdict blames the total size, not the te
   assert.equal(r.sends[1].ok, true);
   assert.equal(r.sends[2].ok, true);
   assert.match(r.verdict, /total size/);
+  assert.doesNotMatch(r.verdict, /every piece was refused/i);
 });
 
 test('bisect: a half that still fails is followed down, and its place in the original is reported', async () => {
@@ -637,4 +638,46 @@ test('bisect: a prompt that passes on the retry says so instead of inventing a c
   const r = await bisectAnonPrompt("hello", { send: async () => ({ ok: true, kind: "ok", detail: "" }), maxSends: 6 });
   assert.match(r.verdict, /intermittent/);
   assert.equal(r.sends.length, 1);
+});
+
+
+/* ---------------- the two bugs your first report exposed ---------------- */
+
+test('a security block is not called a birthday gate just because the text says "language"', () => {
+  const anon = load(`export { anonFailureKind } from "./src/gateway/meta-anon";`);
+  assert.equal(anon.anonFailureKind("Your request was blocked by our security system."), "security_block");
+  assert.equal(
+    anon.anonFailureKind("You are the model for the Kairo coding assistant. The language server reported packages."),
+    "other",
+    "the word 'language' is not an age signal",
+  );
+  assert.equal(anon.anonFailureKind("createTempUser failed: birthday is required"), "age_gate");
+  assert.equal(anon.anonFailureKind("This service is not available in your region."), "region_block");
+});
+
+test('a run where the control also fails blames the channel, and never the text', async () => {
+  const { bisectAnonPrompt } = bisectMod();
+  const r = await bisectAnonPrompt("x".repeat(30000), {
+    send: async () => ({ ok: false, kind: "security_block", detail: "" }),
+    control: async () => ({ ok: false, kind: "security_block", detail: "" }),
+    maxSends: 9,
+  });
+  assert.equal(r.sends.length, 1, "it stops before burning nine sends");
+  assert.equal(r.sends[0].control, true);
+  assert.match(r.verdict, /channel is blocked/);
+  assert.match(r.verdict, /cannot name any text/);
+  assert.doesNotMatch(r.verdict, /trigger is that text/);
+});
+
+test('everything refused while the control passes is called content, not size', async () => {
+  const { bisectAnonPrompt } = bisectMod();
+  const r = await bisectAnonPrompt("y".repeat(20000), {
+    send: async () => ({ ok: false, kind: "security_block", detail: "" }),
+    control: async () => ({ ok: true, kind: "ok", detail: "" }),
+    maxSends: 5,
+    floor: 6000,
+  });
+  assert.match(r.verdict, /Every piece was refused/);
+  assert.match(r.verdict, /content — not its size/);
+  assert.ok(r.sends.some((x) => x.control && x.ok), "the passing control is in the report");
 });
