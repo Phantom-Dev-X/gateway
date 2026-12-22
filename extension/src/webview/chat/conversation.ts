@@ -67,10 +67,26 @@ export function dateDivider(text: string) {
 
 /* ---------------- messages ---------------- */
 
+/** Data URIs of pictures attached in this session, so the message can show the real thing. */
+const imageSrcs = new Map<string, string>();
+export function rememberImage(name: string, dataUri: string) { if (name && dataUri) imageSrcs.set(name, dataUri); }
+function shortName(name: string) { const n = name || "image"; return n.length > 28 ? n.slice(0, 15) + "…" + n.slice(-10) : n; }
+
 export function addUser(text: string, attachments: { name: string; selection?: boolean; kind?: "image" | "text" }[] = [], doRecord = true, turnId?: string) {
   const row = el("div", "msg user");
-  const atts = attachments.length ? `<div class="msg-attachments">${attachments.map((a) => `<span>${a.selection ? "✂ " : a.kind === "image" ? "🖼 " : "📎 "}${esc(a.name)}</span>`).join("")}</div>` : "";
-  row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="sender">You</span></div><div class="userbubble"></div>${atts}<div class="msgfoot"><span class="msgactions"></span><span class="time">${timeLabel()}</span></div></div><div class="avatar">${ICON.user}</div>`;
+  const images = attachments.filter((a) => a.kind === "image");
+  const files = attachments.filter((a) => a.kind !== "image");
+  // A picture is shown as a picture, above the words — no filename in the transcript.
+  const shots = images.length
+    ? `<div class="msg-images">${images.map((a) => {
+        const src = imageSrcs.get(a.name);
+        return src
+          ? `<img src="${esc(src)}" alt="${esc(a.name)}" title="${esc(a.name)}">`
+          : `<span class="msg-image-missing" title="${esc(a.name)}">🖼 ${esc(shortName(a.name))}</span>`;
+      }).join("")}</div>`
+    : "";
+  const atts = files.length ? `<div class="msg-attachments">${files.map((a) => `<span>${a.selection ? "✂ " : "📎 "}${esc(a.name)}</span>`).join("")}</div>` : "";
+  row.innerHTML = `<div class="msgmain"><div class="msghead"><span class="sender">You</span></div>${shots}<div class="userbubble"></div>${atts}<div class="msgfoot"><span class="msgactions"></span><span class="time">${timeLabel()}</span></div></div><div class="avatar">${ICON.user}</div>`;
   ($(".userbubble", row) as HTMLElement).textContent = text;
   const actions = $(".msgactions", row);
   actions.appendChild(copyButton(() => text));

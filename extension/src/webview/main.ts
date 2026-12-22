@@ -52,6 +52,7 @@ function sendMessage(text: string) {
   closeRewindMenu();
   chat.clearResumeButtons();
   const attachments = [...state.attachments];
+  for (const a of attachments) if (a.kind === "image") chat.rememberImage(a.name, a.content);
   // Never make the user wait for a round trip to see their own words.
   pendingUser = { row: chat.addUser(text, attachments, false), text };
   chat.showThinking();

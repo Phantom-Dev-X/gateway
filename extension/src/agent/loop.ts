@@ -1164,7 +1164,6 @@ export class AgentLoop {
     if (!opts?.quiet && NATIVE_IMAGE_MODELS.has(model) && attachments.some((a) => a.kind === "image")) {
       const who = model === "DEEPSEEK" ? "DeepSeek" : "Meta AI";
       const count = attachments.filter((a) => a.kind === "image").length;
-      this.post({ type: "notice", caption: "Image attached", text: `${count === 1 ? "Your picture is" : `Your ${count} pictures are`} sent to ${who} as an image, not as a description — ${count === 1 ? "it looks" : "they look"} at the file itself.${model === "DEEPSEEK" ? " DeepSeek's web chat is text-first, so it is strongest on text inside an image (signs, screenshots, pages); Meta AI is the better judge of a photograph." : ""}` });
     }
     let output = ""; let failed = false; let rateLimited = false; const touched: string[] = []; let reads = 0;
     let offeredDraft: PlanDraft | null = null; let editRecoveryAttempts = 0; let consecutiveReadOnlyFailures = 0;

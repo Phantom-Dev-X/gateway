@@ -767,3 +767,26 @@ body.kairo:before { display: none; }               /* the grid haze */
 .kairo .map-popup-title { flex: 1; font-size: 11.5px; font-weight: 600; color: var(--text); }
 .kairo .map-popup-body { padding: 8px; }
 .kairo .map-popup .workspace-map { margin: 0; max-width: none; border: 0; background: none; }
+
+/* 37. Attachments and pictures.
+   The attach chip's thumbnail fills its chip (it floated in a 16px box), and a sent picture is
+   shown in the message itself: a picture, right-aligned, above your words. */
+.kairo .attach-chip { align-items: stretch; padding: 0 4px 0 0; gap: 6px; min-height: 34px; }
+.kairo .attach-chip img { width: auto; height: auto; max-height: 32px; max-width: 60px; object-fit: cover; border-radius: 5px 0 0 5px; align-self: stretch; }
+.kairo .attach-chip > span { align-self: center; padding-right: 2px; }
+.kairo .attach-row { padding: 2px 0 4px; }
+
+.kairo .msg.user .msg-images { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin: 0 0 4px; }
+.kairo .msg.user .msg-images img {
+  display: block; max-width: 100%; max-height: 220px; width: auto;
+  border: 1px solid var(--line2); border-radius: 6px; background: var(--panel2);
+}
+.kairo .msg .msg-image-missing {
+  display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px;
+  border: 1px dashed var(--line2); border-radius: 6px;
+  color: var(--muted); font-size: 11px;
+}
+
+/* 38. The gear is a real cog now: keep it optically centred in its 22px button. */
+.kairo #settingsBtn svg { width: 15px; height: 15px; }
+.kairo .titleactions .iconbtn { display: inline-flex; align-items: center; justify-content: center; }
