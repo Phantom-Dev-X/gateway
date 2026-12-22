@@ -119,6 +119,21 @@ export function setCodeIntel(ci: CodeIntel | null) { codeIntel = ci; }
 const globalSeen = new Map<string, string>();
 const seenMap = () => currentRunContext()?.seen ?? globalSeen;
 const sha = (s: string | Buffer) => crypto.createHash("sha256").update(s).digest("hex");
+
+/**
+ * Write/edit results carry their own proof: the file's new fingerprint plus the lines that
+ * changed. Every profile answers a different turn, so the one that reads a write result must be
+ * able to trust it without spending a turn re-reading the file to check the other profile's work.
+ */
+function writeProof(path: string, next: string, firstLine: number, lastLine: number): string {
+  const lines = next.split("\n");
+  const from = Math.max(1, firstLine - 2);
+  const to = Math.min(lines.length, lastLine + 2);
+  const body = lines.slice(from - 1, to).map((line, i) => `${from + i}\t${line.slice(0, 200)}`).join("\n");
+  const range = firstLine === 1 && lastLine >= lines.length ? "the whole file is new" : `changed lines ${firstLine}-${lastLine}`;
+  return `SHA-256: ${sha(next)}\n${range} — now lines ${from}-${to} of ${lines.length}:\n${body}\n` +
+    "That fingerprint is the file as it is now. Do not re-read it to verify this write; re-read only for lines you have not seen.";
+}
 export function rememberSeen(abs: string, content: string | Buffer | null) {
   const ctx = currentRunContext();
   // Inside a chat: only that chat saw it. Outside (files a command produced, seen by the chat that
@@ -637,7 +652,10 @@ async function edit_file(args: any): Promise<ToolResult> {
   return observedWrite(abs, "edit_file", Buffer.from(text, "utf8"), async () => {
     const failure = await saveEditorText(abs, text, next);
     if (failure) { forgetSeen(abs); return failure; }
-    return { ok: true, output: `Edited ${toWorkspaceRelative(abs)} (${target.length} → ${replacement.length} chars)${changedSinceRead ? ". Note: this file was changed (probably by the user) after you last read it; their changes were kept. Re-read it before further edits." : ""}` };
+    const firstLine = text.slice(0, first).split("\n").length;
+    const lastLine = firstLine + Math.max(0, replacement.split("\n").length - 1);
+    const proof = writeProof(toWorkspaceRelative(abs), next, firstLine, lastLine);
+    return { ok: true, output: `Edited ${toWorkspaceRelative(abs)} (${target.length} → ${replacement.length} chars)\n${proof}${changedSinceRead ? ". Note: this file was changed (probably by the user) after you last read it; their changes were kept." : ""}` };
   });
 }
 
@@ -675,7 +693,7 @@ async function write_file(args: any, draftBaseline?: string | null): Promise<Too
         throw e;
       }
     }
-    return { ok: true, output: `Wrote ${toWorkspaceRelative(abs)} (${content.length} chars)` };
+    return { ok: true, output: `Wrote ${toWorkspaceRelative(abs)} (${content.length} chars, ${content.split("\n").length} lines)\n${writeProof(toWorkspaceRelative(abs), content, 1, content.split("\n").length)}` };
   });
 }
 

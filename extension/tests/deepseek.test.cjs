@@ -757,3 +757,28 @@ test('handover keeps the system message and the newest turns verbatim-ish', () =
   const bytes = Buffer.byteLength(JSON.stringify(conv), 'utf8');
   assert.ok(bytes < Buffer.byteLength(JSON.stringify(msgs), 'utf8') / 20, `digest ${bytes} vs full`);
 });
+
+/* ---------------- a write is its own proof; an older copy is marked stale ---------------- */
+
+test('fileStamp reads the path and fingerprint from a read, a write and an edit', () => {
+  const sha = 'a'.repeat(64);
+  assert.deepEqual(ds.fileStamp(`File: src/app.ts (lines 1-40 of 90)\nSHA-256: ${sha}\n1\tcode`), { path: 'src/app.ts', sha });
+  assert.deepEqual(ds.fileStamp(`Wrote index.html (120 chars, 5 lines)\nSHA-256: ${sha}\nthe whole file is new`), { path: 'index.html', sha });
+  assert.deepEqual(ds.fileStamp(`Edited src/app.ts (10 → 12 chars)\nSHA-256: ${sha}\nchanged lines 4-6`), { path: 'src/app.ts', sha });
+  assert.equal(ds.fileStamp('Ran npm test — 12 passing'), null);
+});
+
+test('a delta marks an older copy of a re-written file superseded instead of sending it', () => {
+  const oldSha = 'b'.repeat(64), newSha = 'c'.repeat(64);
+  const delta = [
+    { role: 'user', content: 'add stats' },
+    { role: 'assistant', content: 'reading it', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_file', arguments: '{"path":"app.ts"}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: `File: app.ts (lines 1-2 of 2)\nSHA-256: ${oldSha}\n1\told line one\n2\told line two` },
+    { role: 'assistant', content: 'writing it', tool_calls: [{ id: 'w1', type: 'function', function: { name: 'write_file', arguments: '{"path":"app.ts"}' } }] },
+    { role: 'tool', tool_call_id: 'w1', content: `Wrote app.ts (30 chars, 2 lines)\nSHA-256: ${newSha}\nthe whole file is new:\n1\tnew line one\n2\tnew line two` },
+  ];
+  const prompt = ds.buildDeltaPrompt(delta, [], ds.toolNameMap(delta));
+  assert.match(prompt, new RegExp(`SHA-256: ${newSha}`));
+  assert.match(prompt, /\[superseded: app\.ts was written again later/);
+  assert.ok(!prompt.includes('old line one'), 'the stale copy is not sent');
+});

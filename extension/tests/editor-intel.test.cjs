@@ -436,6 +436,10 @@ test('agent loop: a write_file result gets the editor errors before the model se
   assert.ok(fs.existsSync(target));
   const result = bodies[1].messages.find((m) => m.role === 'tool').content;
   assert.match(result, /^Wrote src\/new\.ts/);
+  // The write is its own proof: a fingerprint plus the lines, so no other profile re-reads to check.
+  assert.match(result, /SHA-256: [a-f0-9]{64}/);
+  assert.match(result, /the whole file is new/);
+  assert.match(result, /Do not re-read it to verify this write/);
   assert.match(result, /\[Editor problems in src\/new\.ts after this edit: 1 error, 1 NEW/);
   assert.match(result, /error TS2322: Type 'string' is not assignable to type 'number'\.  \[new\]\n      export const a: number = "x";/);
   assert.equal(diagListeners.size, 0, 'the listener is removed after the request');

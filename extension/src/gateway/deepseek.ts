@@ -530,6 +530,20 @@ export function needsFullPrompt(messageCount: number, sentUpTo: number): boolean
  * carried. Dropping them left each profile staring at tool results with no record of what
  * was asked or concluded.
  */
+/**
+ * The file a tool result is about, plus the fingerprint it carried. read_file prints
+ * `File: path (lines a-b of n)` and `SHA-256: …`; write_file/edit_file print the same
+ * fingerprint after the path. Anything without a fingerprint (a command, a search) is not
+ * a file result and returns null.
+ */
+export function fileStamp(text: string): { path: string; sha: string } | null {
+  const sha = /SHA-256: ([a-f0-9]{64})/.exec(text);
+  if (!sha) return null;
+  const p = /^File: (.+?) \(lines /m.exec(text) || /^(?:Wrote|Edited) (.+?)(?::| \(| \u2192|$)/m.exec(text);
+  if (!p) return null;
+  return { path: p[1].trim(), sha: sha[1] };
+}
+
 export function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, string>): string {
   type Entry = { text: string; resultId?: string };
   const entries: Entry[] = [];
@@ -556,6 +570,20 @@ export function buildDeltaPrompt(delta: any[], tools: any[], names: Map<string, 
   }
 
   if (!entries.length) entries.push({ text: "## User\nContinue the previous request and reply with the JSON answer." });
+
+  // ---- A file read or written more than once: the newest fingerprint is the truth. Sending the
+  // older copy invites a stale edit from a profile that only ever saw that copy. -----------------
+  const newest = new Map<string, string>();
+  for (const e of entries) {
+    const st = fileStamp(e.text);
+    if (st) newest.set(st.path, st.sha);
+  }
+  for (const e of entries) {
+    const st = fileStamp(e.text);
+    if (!st || newest.get(st.path) === st.sha) continue;
+    const head = e.text.slice(0, e.text.indexOf("\n") + 1);
+    e.text = head + `[superseded: ${st.path} was written again later in this request, now ${newest.get(st.path)!.slice(0, 8)}…; that newer result is the current file. Do not use these lines.]`;
+  }
 
   // ---- FIX 2: budget. Keep the newest results word for word, collapse older ones to a
   // read_output marker so a 30-profile catch-up cannot explode. ---------------------------------
