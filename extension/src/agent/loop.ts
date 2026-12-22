@@ -1367,7 +1367,7 @@ export class AgentLoop {
               const hint = /unavailable action \(create_file\)/i.test(e.message)
                 ? mode === "plan" ? " You are in Plan mode, which cannot create files; select Build mode for edits with normal approvals." : mode === "teach" ? " Teach mode cannot create files; select Build mode for edits with normal approvals." : " Kairo has no create_file tool; Meta must use an offered tool and its actual schema."
                 : "";
-              throw new Error(`Meta returned a response Kairo cannot use again: ${e.message}${hint} No actions from either invalid response were run.${touched.length ? " Earlier edits in this request succeeded and remain in the workspace; review the work log and files before retrying." : ""} The WhatsApp chat was not cleared.`);
+              throw new Error(`Meta returned a response Kairo cannot use again: ${e.message}${hint} No actions from either invalid response were run.${touched.length ? " Earlier edits in this request succeeded and remain in the workspace; review the work log and files before retrying." : ""} The WhatsApp chat was not cleared. To show this to someone: run “Kairo: Start Meta AI detailed diagnostics”, send the same message again, then run “Kairo: Copy Meta AI diagnostic log” — it puts the exact prompt and reply on your clipboard.`);
             }
             throw e;
           }

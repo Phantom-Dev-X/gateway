@@ -20,7 +20,8 @@ import { setImageGenerator } from "./tools/index";
 let provider: KairoViewProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext) {
-  const metaDiagnostics = new MetaDiagnosticLog(context.globalStorageUri.fsPath);
+  const version = String(context.extension?.packageJSON?.version || "");
+  const metaDiagnostics = new MetaDiagnosticLog(context.globalStorageUri.fsPath, version);
   // Meta AI capture log: the bridge POSTs the raw request/DOM records here, the same way the
   // DeepSeek log records its sends. Meta AI is only understood through captures so far.
   const metaCapture = new MetaCaptureLog(context.globalStorageUri.fsPath);
@@ -254,16 +255,45 @@ export function activate(context: vscode.ExtensionContext) {
         { modal: true }, "Start capture"
       );
       if (choice !== "Start capture") return;
-      try { await metaDiagnostics.ensure(); metaDiagnostics.startDetailed(); void vscode.window.showInformationMessage("Meta detailed capture is on for 10 minutes. Reproduce once, then open the Meta AI diagnostic log and review it before sharing."); }
+      try {
+        const file = await metaDiagnostics.ensure();
+        metaDiagnostics.startDetailed();
+        const pick = await vscode.window.showInformationMessage(
+          `Meta detailed capture is on for 10 minutes. Reproduce the problem once, then use “Kairo: Copy Meta AI diagnostic log” to put it on your clipboard. File: ${file}`,
+          "Copy path", "Open log"
+        );
+        if (pick === "Copy path") await vscode.env.clipboard.writeText(file);
+        if (pick === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
+      }
       catch { void vscode.window.showErrorMessage("Could not create the Meta AI diagnostic log; capture was not started."); }
     }),
     vscode.commands.registerCommand("kairo.stopMetaDetailedDiagnostics", () => {
       metaDiagnostics.stopDetailed();
       void vscode.window.showInformationMessage("Meta detailed capture stopped. The log remains on your computer until you remove it.");
     }),
+    vscode.commands.registerCommand("kairo.copyMetaDiagnosticsPath", async () => {
+      try { const file = await metaDiagnostics.ensure(); await vscode.env.clipboard.writeText(file); void vscode.window.showInformationMessage(`Log path copied: ${file}`); }
+      catch { void vscode.window.showErrorMessage("Could not read the Meta AI diagnostic log path."); }
+    }),
+    // The whole point of the log is being able to show it to someone: one command puts the newest
+    // records on the clipboard, so no file hunting and no knowledge of paths needed.
+    vscode.commands.registerCommand("kairo.copyMetaDiagnostics", async () => {
+      try {
+        const file = await metaDiagnostics.ensure();
+        const text = await fs.promises.readFile(file, "utf8").catch(() => "");
+        const lines = text.split("\n").filter(Boolean);
+        if (!lines.length) { void vscode.window.showInformationMessage(`The log is empty. Start “Kairo: Start Meta AI detailed diagnostics”, reproduce the problem, then copy again. File: ${file}`); return; }
+        const tail = lines.slice(-300).join("\n");
+        await vscode.env.clipboard.writeText(tail);
+        void vscode.window.showInformationMessage(`Copied the last ${Math.min(300, lines.length)} log record(s) to the clipboard — paste them into the chat. Full file: ${file}`);
+      } catch { void vscode.window.showErrorMessage("Could not copy the Meta AI diagnostic log."); }
+    }),
     vscode.commands.registerCommand("kairo.openMetaDiagnostics", async () => {
-      try { const file = await metaDiagnostics.ensure(); await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file))); }
-      catch { void vscode.window.showErrorMessage("Could not open the Meta AI diagnostic log."); }
+      try {
+        const file = await metaDiagnostics.ensure();
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file)));
+        void vscode.window.setStatusBarMessage(`Meta AI log: ${file}`, 8000);
+      } catch { void vscode.window.showErrorMessage("Could not open the Meta AI diagnostic log."); }
     }),
     vscode.commands.registerCommand("kairo.setMetaBridgeToken", async () => {
       const value = await vscode.window.showInputBox({ title: "Kairo: Meta AI bridge token", prompt: "Enter the same token used in KAIRO_BRIDGE_TOKEN. It is stored in VS Code Secret Storage.", password: true, ignoreFocusOut: true, validateInput: (v) => /^[A-Za-z0-9_-]{43,128}$/.test(v) ? undefined : "Use 43–128 base64url characters (A–Z, a–z, 0–9, _ or -)." });

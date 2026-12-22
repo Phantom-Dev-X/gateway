@@ -7,7 +7,12 @@ export class MetaDiagnosticLog {
   private queue: Promise<void> = Promise.resolve();
   private detailedUntil = 0;
   readonly file: string;
-  constructor(directory: string) { this.file = path.join(directory, "meta-diagnostics.jsonl"); }
+  /** The running extension version. A stale literal here made old and new records indistinguishable. */
+  private readonly version: string;
+  constructor(directory: string, version = "") {
+    this.file = path.join(directory, "meta-diagnostics.jsonl");
+    this.version = /^\d+\.\d+\.\d+/.test(version) ? version : "unknown";
+  }
   startDetailed(): void { this.detailedUntil = Date.now() + 10 * 60 * 1000; }
   stopDetailed(): void { this.detailedUntil = 0; }
   trace(event: "prompt" | "reply", text: string): void {
@@ -15,10 +20,10 @@ export class MetaDiagnosticLog {
     // Bound each record. Prompts and replies may still contain secrets or private
     // workspace contents: users explicitly consent and review before sharing.
     const limit = 100_000;
-    this.append({ time: new Date().toISOString(), version: "0.16.63", event: `detailed_${event}`, text: text.slice(0, limit), truncated: text.length > limit });
+    this.append({ time: new Date().toISOString(), version: this.version, event: `detailed_${event}`, text: text.slice(0, limit), truncated: text.length > limit });
   }
   record(entry: MetaDiagnostic): void {
-    const data: Record<string, unknown> = { time: new Date().toISOString(), version: "0.16.63" };
+    const data: Record<string, unknown> = { time: new Date().toISOString(), version: this.version };
     const events = ["reply", "bridge_error", "tool_error"];
     const outcomes = ["accepted", "invalid", "error", "rejected"];
     if (!events.includes(entry.event) || !outcomes.includes(entry.outcome)) return;
