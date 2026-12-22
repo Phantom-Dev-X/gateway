@@ -25,25 +25,22 @@ export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri, tex
 <div class="stage">
   <main class="window" aria-label="Kairo AI coding agent">
     <header class="titlebar">
-      <div class="brand"><div class="brandmark">${SPARK}</div><div class="brandline"><span class="brandname">KAIRO</span><span class="brandmeta">AI CODING AGENT</span></div></div>
+      <div class="crumbs" id="workspaceCrumbs" title="Workspace"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5v-9Z"/><path d="m3.5 7.8 8.5 4.4 8.5-4.4M12 12.2V21"/></svg><span class="crumb-main" id="rootName">workspace</span><span class="branch" id="branchName" hidden></span></div>
       <div class="titleactions">
         <span class="health-dot" id="healthDot" title="Gateway status"></span>
         <button class="iconbtn" id="newSessionBtn" title="New session" aria-label="New session"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
         <button class="iconbtn" id="historyBtn" title="Chats" aria-label="Chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 2.6-6.3L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></button>
         <button class="iconbtn" id="settingsBtn" title="Permissions & settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .8v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.8l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.8-3h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 .8-3l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.8v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3 .8l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .8 3h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-.8 3Z" opacity=".65"/></svg></button>
-        <div class="morewrap"><button class="iconbtn" id="moreBtn" title="More options" aria-label="More options" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></button>
+        <div class="morewrap"><button class="iconbtn" id="moreBtn" title="More" aria-label="More" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></button>
           <div class="dropdown moremenu" id="moreMenu">
-            <button class="menuitem" data-more="newChat">New session</button>
-            <button class="menuitem" data-more="history">Chats</button>
-            <button class="menuitem" data-more="files">Files &amp; diffs</button>
+            <button class="menuitem" data-more="files">Files &amp; diffs<span class="menucount" id="fileCountLabel"></span></button>
             <button class="menuitem" data-more="usage">Token usage</button>
             <button class="menuitem" data-more="map">Workspace map</button>
-            <button class="menuitem" data-more="settingsJson">Open settings.json</button>
+            <button class="menuitem" data-more="settingsJson">Extension settings</button>
           </div>
         </div>
       </div>
     </header>
-    <div class="workspacebar"><div class="crumbs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5v-9Z"/><path d="m3.5 7.8 8.5 4.4 8.5-4.4M12 12.2V21"/></svg><span class="crumb-main" id="rootName">workspace</span><span class="branch" id="branchName" hidden></span></div><button class="filetrigger" id="filesBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h14v16H5zM8 8h8M8 12h5"/></svg><span id="fileCountLabel">Files &amp; diffs</span></button></div>
     <div class="content">
       <section class="view active" id="chatView" aria-label="Chat conversation">
         <div class="taskhead" id="taskHead" hidden></div>

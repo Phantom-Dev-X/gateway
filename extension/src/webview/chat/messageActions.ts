@@ -5,6 +5,7 @@ import { send } from "../core/vscode";
 import { toast } from "../core/toast";
 import type { RewindMode, TurnUsage } from "../../shared/protocol";
 import { turnUsageText } from "../views/usage";
+import { openFiles } from "../views/files";
 import { append, conv } from "./conversation";
 
 /**
@@ -89,7 +90,7 @@ export function addTurnFooter(turnId: string, files: number, doRecord = true, us
   if (files) {
     const f = el("button", "turn-btn", `${ICON.file}<span>${files} file${files === 1 ? "" : "s"} changed</span>`);
     f.type = "button";
-    f.addEventListener("click", () => { $("#filesBtn").click(); });
+    f.addEventListener("click", () => openFiles());
     row.appendChild(f);
   }
   const r = rewindButton(turnId, "after", "Restore to here");

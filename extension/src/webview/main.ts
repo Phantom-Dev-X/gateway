@@ -31,7 +31,7 @@ import { initSettings, renderPermissions, renderTextSizes, renderSupabase } from
 import { applyInitialTextSizes, applyTextSizes, textSizes } from "./core/textSize";
 import { initPlanViews, showStagePlan, clearStagePlan, stageProgress, execLog, endExecution, isExecuting, setStageWorkers, planStarted, planNotStarted, resetPlanViews } from "./views/planViews";
 import { initQueue, renderQueue, renderOthersBanner } from "./views/queue";
-import { initFiles, renderFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
+import { initFiles, renderFiles, openFiles, onChanges, onDiff, refreshIfOpen } from "./views/files";
 import { initUsage, renderTaskHeader, renderUsageView, openUsage } from "./views/usage";
 import { addTurnFooter, showTaskPrompt, hideTaskPrompt, addRestoreNote, refreshTurnControls, closeRewindMenu } from "./chat/messageActions";
 import { addSelfCheck } from "./cards/selfCheck";
@@ -78,15 +78,12 @@ function init() {
   $("#newSessionBtn").addEventListener("click", newSession);
   $("#settingsBtn").addEventListener("click", () => showView("settingsView"));
   $("#shellBtn").addEventListener("click", () => showView("settingsView"));
-  $("#filesBtn").addEventListener("click", () => { renderFiles(); showView("filesView"); });
   $("#historyBtn").addEventListener("click", () => { send({ type: "listChats" }); renderHistory(); showView("historyView"); });
   $("#moreBtn").addEventListener("click", (e) => { e.stopPropagation(); $("#moreMenu").classList.toggle("open"); });
   $("#moreMenu").addEventListener("click", (e) => {
     const action = (e.target as HTMLElement).closest<HTMLElement>("[data-more]")?.dataset.more;
     $("#moreMenu").classList.remove("open");
-    if (action === "newChat") newSession();
-    else if (action === "history") { send({ type: "listChats" }); renderHistory(); showView("historyView"); }
-    else if (action === "files") { renderFiles(); showView("filesView"); }
+    if (action === "files") openFiles();
     else if (action === "usage") openUsage();
     else if (action === "map") openWorkspaceMap();
     else if (action === "settingsJson") send({ type: "openSettingsJson" });

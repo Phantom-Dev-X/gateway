@@ -485,3 +485,24 @@ body.kairo:before { display: none; }               /* the grid haze */
   background: color-mix(in srgb, var(--vscode-button-background, #0078d4) 18%, transparent);
   color: var(--text); font-weight: 600;
 }
+
+/* 24. One header row: the workspace on the left, the tool buttons on the right.
+   VS Code already titles the panel, so the KAIRO mark and the second strip are gone. */
+.kairo .titlebar {
+  height: 30px; padding: 0 6px 0 10px; gap: 8px;
+  justify-content: space-between; align-items: center;
+}
+.kairo .titlebar .crumbs { flex: 1; min-width: 0; gap: 5px; font-size: 11.5px; }
+.kairo .titlebar .crumbs svg { width: 13px; height: 13px; opacity: .65; }
+.kairo .titlebar .crumb-main { font-weight: 500; }
+.kairo .titlebar .branch { font-size: 10px; }
+.kairo .titleactions { flex: none; }
+.kairo .workspacebar { display: none; }   /* its content now shares the header row */
+.kairo .menucount {
+  margin-left: auto; padding: 0 5px; min-width: 16px; text-align: center;
+  border-radius: 8px; font-size: 10px; font-weight: 600;
+  color: var(--vscode-badge-foreground, #fff);
+  background: var(--vscode-badge-background, #4d4d4d);
+}
+.kairo .menucount:empty { display: none; }
+.kairo .moremenu .menuitem { display: flex; align-items: center; gap: 8px; width: 100%; }

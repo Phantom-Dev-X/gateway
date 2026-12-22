@@ -31,6 +31,8 @@ function when(ts: number): string {
 }
 
 /** Ask the host for fresh history; the view renders when it arrives. */
+export function openFiles() { renderFiles(); showView("filesView"); }
+
 export function renderFiles() {
   send({ type: "listChanges", scope });
 }
@@ -43,7 +45,9 @@ export function onChanges(msg: Extract<ToWebview, { type: "changes" }>) {
   const files = new Set(groups.flatMap((g) => g.files.map((f) => f.path)));
   const aiFiles = new Set(groups.filter((g) => g.kind === "ai").flatMap((g) => g.files.map((f) => f.path)));
   $("#filesMeta").textContent = `${files.size} FILE${files.size === 1 ? "" : "S"}`;
-  if (scope === "chat") $("#fileCountLabel").textContent = aiFiles.size ? `${aiFiles.size} changed file${aiFiles.size === 1 ? "" : "s"}` : "Files & diffs";
+  // The count rides on the "Files & diffs" item inside the ... menu.
+  const badge = $("#fileCountLabel") as HTMLElement | null;
+  if (badge) badge.textContent = scope === "chat" && aiFiles.size ? String(aiFiles.size) : "";
   const unreviewedFiles = unreviewed.reduce((n, g) => n + g.files.filter((f) => !f.reviewed).length, 0);
   const tabs = `<div class="scope-tabs"><button class="${scope === "chat" ? "active" : ""}" data-scope="chat">This chat</button><button class="${scope === "workspace" ? "active" : ""}" data-scope="workspace">Whole workspace</button></div>` +
     (msg.groups.length ? `<div class="filter-chips"><button class="${onlyUnreviewed ? "" : "active"}" data-review-filter="all">All<span>${msg.groups.length}</span></button><button class="${onlyUnreviewed ? "active" : ""}" data-review-filter="unreviewed"${unreviewed.length ? "" : " disabled"}>Unreviewed<span>${unreviewedFiles}</span></button>${unreviewed.length ? `<button class="chip-action" data-review-all title="Mark every listed Kairo change as reviewed">Mark all reviewed</button>` : ""}</div>` : "");
