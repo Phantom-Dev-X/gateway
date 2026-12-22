@@ -44,11 +44,18 @@ import { describeTool } from "./chat/toolLabels";
 /** Tool arguments by call id, so the finished tool entry is saved with its target. */
 const toolArgs = new Map<string, string>();
 
+/** The message you sent, drawn at once; the host's echo adopts this row instead of adding another. */
+let pendingUser: { row: HTMLElement; text: string } | null = null;
+
 function sendMessage(text: string) {
   hideTaskPrompt();
   closeRewindMenu();
   chat.clearResumeButtons();
-  send({ type: "send", text, attachments: [...state.attachments], model: state.model });
+  const attachments = [...state.attachments];
+  // Never make the user wait for a round trip to see their own words.
+  pendingUser = { row: chat.addUser(text, attachments, false), text };
+  chat.showThinking();
+  send({ type: "send", text, attachments, model: state.model });
   clearAttachments();
 }
 
@@ -263,7 +270,16 @@ function onHost(msg: ToWebview) {
       break;
     case "chatStart": chat.notesEndTurn(); chat.showThinking(); break;
     case "userMessage":
-      if (!state.planRunning) { hideTaskPrompt(); chat.addUser(msg.text, msg.attachments, true, msg.turnId); chat.showThinking(); }
+      if (!state.planRunning) {
+        hideTaskPrompt();
+        if (pendingUser && pendingUser.text === msg.text) {
+          chat.finishUserRow(pendingUser.row, msg.text, msg.attachments, msg.turnId);
+          pendingUser = null;
+        } else {
+          chat.addUser(msg.text, msg.attachments, true, msg.turnId);
+        }
+        chat.showThinking();
+      }
       break;
     case "modelInUse":
       chat.setRouteChip(msg.group, msg.label);
@@ -364,6 +380,7 @@ function onHost(msg: ToWebview) {
       toast(`Attached ${msg.name}`);
       break;
     case "chatLoaded":
+      pendingUser = null;   // that row belongs to the chat we are leaving
       if (typeof msg.askTaskComplete === "boolean") state.askTaskComplete = msg.askTaskComplete;
       renderBusy(false);
       loadChat(msg.id, msg.entries, msg.turns, msg.usage);

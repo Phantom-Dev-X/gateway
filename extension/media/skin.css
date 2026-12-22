@@ -696,3 +696,10 @@ body.kairo:before { display: none; }               /* the grid haze */
 .kairo .chat-live.needs { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
 .kairo .conversation { padding-top: 8px; }
 .kairo .titlebar { height: 28px; }
+
+/* 33. Work rows: the right-hand state used to be squeezed into 12px and painted over the label
+   ("wor" + the step name in one place). The dot already says a step is running, so only a failure
+   gets words. */
+.kairo .workrow .rowstate { flex: none; width: auto; font-size: 10px; color: var(--muted); }
+.kairo .workrow.active .rowstate, .kairo .workrow.done .rowstate { display: none; }
+.kairo .workrow.failed .rowstate { color: var(--red); }

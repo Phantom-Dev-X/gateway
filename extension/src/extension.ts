@@ -48,7 +48,20 @@ export function activate(context: vscode.ExtensionContext) {
   // generate_image is available to every model; the picture is always drawn by Meta, which is the
   // only image generator these transports have. Without the login it fails with instructions.
   setImageGenerator((prompt, opts) => generateMetaImage(prompt, opts));
+  /**
+   * A DeepSeek login lives in workspaceState, which is per folder — so a different folder, a fresh
+   * window or a reinstall looked like "DeepSeek is not set up" even though nothing was wrong.
+   * Every saved login is mirrored into globalState and replayed on activation.
+   */
+  const DS_LOGIN_MIRROR = "kairo.deepseek.logins.v1";
   deepseekConnection.initialize(context.workspaceState);
+  deepseekConnection.onSavedLogin = (login) => {
+    try {
+      const saved = context.globalState.get<Record<string, typeof login>>(DS_LOGIN_MIRROR, {});
+      saved[deepSeekAccountId(login)] = login;
+      void context.globalState.update(DS_LOGIN_MIRROR, saved);
+    } catch { /* the workspace copy still works */ }
+  };
 
   // DeepSeek diagnostics log: the headless window into what was sent and received.
   // Passive, clearable, never blocks a send; the token is never written to it.
@@ -58,6 +71,18 @@ export function activate(context: vscode.ExtensionContext) {
   // Account registry: every bridge heartbeat from any Chrome profile registers its
   // account here. Accounts are peers - no boss/worker roles.
   deepseekAccounts.initialize(context.workspaceState, deepseekConnection.logger);
+
+  // Bring the mirrored logins back before the first request: register each account again and make
+  // sure the chat connection has one, so a reinstall never leaves DeepSeek unconfigured.
+  try {
+    const mirrored = context.globalState.get<Record<string, any>>(DS_LOGIN_MIRROR, {});
+    const logins = Object.values(mirrored || {}).filter((l) => l && typeof l.token === "string" && l.token);
+    for (const login of logins) { try { deepseekAccounts.upsert(login as any); } catch { /* skip one */ } }
+    if (!deepseekConnection.hasLogin() && logins.length) {
+      deepseekConnection.setLogin(logins[logins.length - 1] as any);
+      deepseekConnection.accountId = deepseekAccounts.primaryId() || deepseekConnection.accountId;
+    }
+  } catch { /* first run */ }
 
   // Account rotation state + the shared DeepThink toggles, so a reload resumes the ring
   // where it left off instead of always restarting at profile 1.

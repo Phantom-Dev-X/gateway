@@ -182,13 +182,25 @@ export class MetaChatProvider implements ModelProvider {
     const markSent = (files: MetaFileInput[]) => { for (const f of files) st.sentImages.add(imageHash(f.bytes, f.mime)); };
     // Instant or Thinking for this chat, read every turn so the toggle takes effect immediately.
     const mode = metaModeFor(chatId);
-    const ask = async (prompt: string, conversationId: string | null, files?: MetaFileInput[]): Promise<string> => {
+    const runAsk = async (prompt: string, conversationId: string | null, files?: MetaFileInput[]): Promise<string> => {
       const reply: MetaAnonReply = await st.client.ask(prompt, { signal, conversationId, onReasoning, mode, ...(files && files.length ? { files } : {}) });
       repairedTotal += reply.repaired;
       const again = repairJsonText(reply.text);
       repairedTotal += again.repaired;
       st.conversationId = reply.conversationId || st.conversationId;
       return again.text;
+    };
+    // meta.ai's spam filter rejects perfectly normal turns now and then (the model never sees them).
+    // One silent retry after a moment clears most of them — the same text, so nothing is lost.
+    const ask = async (prompt: string, conversationId: string | null, files?: MetaFileInput[]): Promise<string> => {
+      try {
+        return await runAsk(prompt, conversationId, files);
+      } catch (err: any) {
+        if (signal?.aborted || !isMetaRefusal(err)) throw err;
+        await new Promise((r) => setTimeout(r, 1200));
+        if (signal?.aborted) throw err;
+        return await runAsk(prompt, conversationId, files);
+      }
     };
 
     try {
@@ -293,6 +305,10 @@ export class MetaChatProvider implements ModelProvider {
       // A dead socket or a poisoned conversation must not poison the next turn.
       this.dropChat(chatId);
       if (err instanceof Unusable) throw new Error(err.message);
+      if (isMetaRefusal(err)) {
+        throw new Error(`${this.config.where} refused this turn: that is meta.ai's own spam filter, not Kairo — it never reached the model. ` +
+          "It was retried once. Press Continue, or switch the Meta AI row to \"Your login\" (a signed-in account is filtered far less).");
+      }
       throw new Error(`${this.config.where} could not answer: ${reasonFor(err)}`);
     }
   }
@@ -336,4 +352,10 @@ const MIN_OVERLAP = 8;
 /** One clear join, for callers that only need a single string (tests, logging). */
 export function joinCut(text: string, more: string): string {
   return joinCandidates(text, more)[0];
+}
+
+/** meta.ai's own refusal (spam filter / unknown error code), as opposed to a Kairo problem. */
+function isMetaRefusal(err: any): boolean {
+  const text = String(err?.message || err || "");
+  return /security system|refused the turn|\bUNKNOWN\b/i.test(text);
 }

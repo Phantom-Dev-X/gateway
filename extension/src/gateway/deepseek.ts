@@ -592,9 +592,13 @@ export class DeepSeekConnection {
     try { this.logger?.write(entry); } catch { /* */ }
   }
 
+  /** Set by the host: a copy of every saved login, so it can outlive this workspace's state. */
+  onSavedLogin?: (login: DeepSeekLogin) => void;
+
   setLogin(login: DeepSeekLogin | null) {
     this.login = login ? { ...login, token: normalizeDeepSeekToken(login.token) } : undefined;
     try { this.workspace?.update(LOGIN_KEY, this.login); } catch { /* */ }
+    if (this.login?.token) { try { this.onSavedLogin?.(this.login); } catch { /* mirror only */ } }
   }
   hasLogin(): boolean { return !!this.login?.token; }
 

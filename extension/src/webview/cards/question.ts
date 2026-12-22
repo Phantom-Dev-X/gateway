@@ -2,7 +2,7 @@ import { $, $$, el, esc } from "../core/dom";
 import { ICON } from "../core/icons";
 import { record } from "../core/state";
 import { send } from "../core/vscode";
-import { activeStepNote, append, bumpThinking, mountRequest, settleRequest } from "../chat/conversation";
+import { activeStepNote, append, bumpThinking, mountRequest, settleRequest, settleToolRow } from "../chat/conversation";
 import { renderInline, renderMarkdown } from "../core/markdown";
 import { splitQuestion } from "../chat/questionText";
 import { attachStepNote } from "../chat/stepNotes";
@@ -72,6 +72,8 @@ export function addQuestionCard(callId: string, question: string, options?: stri
     settleRequest(card);
     if (silent) return;
     send({ type: "answer", callId, answer });
+    // The step that asked is done the moment you answer it; it must not sit there saying "working".
+    settleToolRow(callId);
     bumpThinking("Continuing");
   };
   const submit = () => {

@@ -80,6 +80,19 @@ export function addUser(text: string, attachments: { name: string; selection?: b
   return row;
 }
 
+/**
+ * The row the composer already drew is now the real one: keep the element (no flicker, no
+ * duplicate) and record it so a reload replays it exactly once.
+ */
+export function finishUserRow(row: HTMLElement, text: string, attachments: { name: string; selection?: boolean; kind?: "image" | "text" }[] = [], turnId?: string) {
+  if (turnId) {
+    const r = rewindButton(turnId, "before");
+    r.hidden = !state.turns.has(turnId);
+    $(".msgactions", row).appendChild(r);
+  }
+  record({ kind: "user", text, attachments, ...(turnId ? { turnId } : {}) });
+}
+
 function assistantShell(chip: string, route = "") {
   const row = el("div", "msg assistant");
   row.innerHTML = `<div class="avatar">${ICON.spark}</div><div class="msgmain"><div class="msghead"><span class="sender">Kairo</span>${chip ? `<span class="modechip">${esc(chip)}</span>` : ""}</div><div class="bubble"></div><div class="msgfoot"><span class="time">${timeLabel()}</span>${route ? `<span class="msgmodel" title="Answered by ${esc(route)}">${esc(route)}</span>` : ""}<span class="msgactions"></span></div></div>`;
@@ -529,6 +542,21 @@ function forgetError(text: string) {
     if (e?.kind === "error" && e.text === text) { state.entries.splice(i, 1); break; }
   }
   schedulePersist();
+}
+
+/** Mark a tool row done from the UI (e.g. the question it asked has been answered). */
+export function settleToolRow(callId: string) {
+  const row = worklog?.rows.get(callId);
+  if (!row) return;
+  row.classList.remove("active");
+  row.classList.add("done");
+  const st = $(".rowstate", row) as HTMLElement | null;
+  if (st) st.textContent = "done";
+  const box = worklog?.box;
+  if (!box) return;
+  const n = $(".workbody", box).children.length;
+  const stateEl = $(".workstate", box) as HTMLElement | null;
+  if (stateEl) stateEl.textContent = `${n} step${n === 1 ? "" : "s"}`;
 }
 
 export function clearResumeButtons() { conv().querySelectorAll(".resume-actions").forEach((n) => n.remove()); }
