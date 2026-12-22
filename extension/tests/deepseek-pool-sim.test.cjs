@@ -154,3 +154,45 @@ test('five profiles: round-robin, one chat each, deltas bounded, chain resumed',
   assert.ok(sent < naive * 0.55, `overall traffic beats full replay (${sent} vs ${naive}, ${(sent / naive * 100).toFixed(0)}%)`);
   console.log(`#    cold start ${fullSize} chars · total sent ${(sent / 1024).toFixed(0)} KB vs ${(naive / 1024).toFixed(0)} KB replaying everything`);
 });
+
+/* ---------------- parked profiles do not end the turn ---------------- */
+
+test('three invalid logins park themselves; the turn is served by the next healthy profile', async () => {
+  const store = {
+    data: new Map(),
+    get(k, d) { return this.data.has(k) ? this.data.get(k) : d; },
+    update(k, v) { this.data.set(k, v); return Promise.resolve(); },
+  };
+  deepseekAccounts.reset(); // a fresh pool: the profiles from the test above are not part of this one
+  deepseekAccounts.initialize(store);
+  deepseekRotator.reset();
+  deepseekRotator.restMs = 0;
+  deepseekRotator.minIntervalMs = 0;
+
+  const NAMES = ['W', 'X', 'Y', 'Z', 'V'];
+  const dead = new Set(['W', 'X', 'Y']); // three profiles whose login is invalid
+  const ids = {};
+  for (const n of NAMES) {
+    ids[n] = deepseekAccounts.upsert({ token: `park-${n}`, deviceId: `park-${n}-0000`, hifLeim: 'h', shumeiDeviceId: `sp-${n}` }, { label: `Parked ${n}` });
+    const st = stats();
+    const base = makeFetch(st, n);
+    deepseekAccounts.conn(ids[n]).setFetch(async (url, init) => {
+      // A dead login fails on the send itself, the way DeepSeek answers an invalidated token.
+      if (dead.has(n) && String(url).includes('chat/completion')) {
+        return new Response(JSON.stringify({ code: 40003, msg: 'Authorization Failed' }), { status: 401, headers: { 'content-type': 'application/json' } });
+      }
+      return base(url, init);
+    });
+  }
+
+  const provider = new DeepSeekProvider();
+  const r = await provider.chat(
+    { model: 'DEEPSEEK', gateway_meta_chat_id: 'parked-turn', messages: [{ role: 'user', content: 'build it' }], tools: [], stream: true },
+    { onDelta: () => {}, onReasoning: () => {}, onRoute: () => {} }, undefined,
+  );
+  assert.ok(r.content.length > 0, 'the healthy profile answered');
+  const snap = deepseekRotator.snapshot();
+  assert.equal(snap.filter((a) => a.blocked === 'token').length, 3, 'the three bad logins are parked, not the turn');
+  assert.equal(snap.filter((a) => !a.blocked).length, 2, 'the healthy ones are still counted');
+  for (const n of ['W', 'X', 'Y']) assert.equal(deepseekAccounts.get(ids[n]).blocked, 'token', 'parked state is written to the pool');
+});

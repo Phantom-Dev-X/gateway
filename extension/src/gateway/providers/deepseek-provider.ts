@@ -31,6 +31,13 @@ export class DeepSeekProvider implements ModelProvider {
     return out;
   }
 
+  /** Healthy, not-parked profiles this turn has not tried yet. */
+  private remainingHealthy(tried: ReadonlySet<string>): number {
+    try {
+      return deepseekRotator.snapshot().filter((a) => !a.blocked && !tried.has(a.accountId)).length;
+    } catch { return 0; }
+  }
+
   private hasPool(): boolean {
     try { return deepseekRotator.snapshot().length > 0; } catch { return false; }
   }
@@ -59,8 +66,15 @@ export class DeepSeekProvider implements ModelProvider {
 
     // One account means a captcha has to be solved by hand; several mean the next profile can
     // simply take the turn, and the parked one waits for the user to fix it.
-    const poolSize = (() => { try { return deepseekRotator.snapshot().length; } catch { return 0; } })();
+    const snapshot = (() => { try { return deepseekRotator.snapshot(); } catch { return []; } })();
+    const poolSize = snapshot.length;
     const allowBrowserRescue = poolSize <= 1;
+    // HOW MANY PROFILES MAY BE TRIED. A parked profile (captcha / invalid login) is not a reason to
+    // fail the turn while healthy ones are still standing: it is a reason to use one of them. So the
+    // budget is the number of profiles that are not parked, not a fixed two. The ceiling keeps a
+    // pathological pool from looping forever.
+    const healthyCount = snapshot.filter((a) => !a.blocked).length;
+    const maxAttempts = Math.max(2, Math.min(healthyCount || poolSize || 2, 10));
 
     if (this.hasPool()) {
       const tried = new Set<string>();
@@ -74,13 +88,16 @@ export class DeepSeekProvider implements ModelProvider {
       // the retry opens a fresh chat and resends. That used to stop the turn and ask the user to
       // press Continue for something Kairo can fix itself.
       let staleRetried = false;
-      for (let attempt = 0; attempt < 2 && !done; attempt++) {
+      let waitedOnce = false;
+      for (let attempt = 0; attempt < maxAttempts && !done; attempt++) {
         let target = deepseekRotator.pick(tried);
         if (!target) {
-          // Every profile has been used and is still cooling down. QUEUE the turn and
-          // send it the moment one frees up, instead of failing.
-          if (lastErr) break;
-          // The profile panel shows the queue and its countdown, so nothing more to say here.
+          // Nothing free right now: either every usable profile is resting, or all of them were
+          // tried. Wait for the earliest one to free up once — the panel shows the countdown —
+          // instead of failing a turn that has healthy profiles behind it.
+          if (waitedOnce) break;
+          if (healthyCount && tried.size >= healthyCount) break;
+          waitedOnce = true;
           await deepseekRotator.waitForSlot(signal);
           target = deepseekRotator.pick(tried);
           if (!target) break;
@@ -113,8 +130,9 @@ export class DeepSeekProvider implements ModelProvider {
           const outcome = DeepSeekRotator.classify(err);
           deepseekRotator.report(target.accountId, outcome, String(err?.message || err).slice(0, 200));
           lastErr = err;
-          // A rejected token needs re-pairing, not another account: surface it now.
-          if (outcome === "auth") throw err;
+          // A rejected token parks that profile (report() did it). It is NOT a reason to fail the
+          // whole turn while another healthy profile can serve it — only when it was the last one.
+          if (outcome === "auth" && this.remainingHealthy(tried) === 0) throw err;
           // A captcha / rate drop produced no answer, so nothing was lost — move on.
         } finally {
           deepseekRotator.release(target.accountId);
