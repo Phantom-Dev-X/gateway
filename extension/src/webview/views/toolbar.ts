@@ -312,6 +312,12 @@ function paintPanel() {
   if (foot) foot.textContent = panelAccounts.length ? `${panelAccounts.length} account(s) in the rotation · newest first` : "";
   const el = document.getElementById("accountsBody");
   if (!el) return;
+  // The account list is repainted whenever DeepSeek reports a change (every few seconds). That used
+  // to replace the token box under the user's fingers: focus vanished mid-paste and the box came
+  // back empty. Remember where the caret was and put it back after the rebuild.
+  const active = document.activeElement as HTMLInputElement | null;
+  const keepId = active && el.contains(active) && (active as HTMLInputElement).dataset ? (active as HTMLInputElement).dataset.token || "" : "";
+  const keepCaret = keepId ? active!.selectionStart : null;
   if (!panelAccounts.length && !panelQueue) { el.innerHTML = `<p class="accounts-empty">No DeepSeek account is linked yet. Use “+ Connect another account”, or “Link Chrome profiles” to pair the profiles you are already logged in with.</p>`; return; }
 
   const parts: string[] = [];
@@ -368,4 +374,20 @@ function paintPanel() {
     toast("Testing that token…");
     delete tokenDrafts[id];
   }));
+
+  // A paste or a drop can land before the input event does; keep the draft in step either way.
+  el.querySelectorAll("[data-token]").forEach((i) => {
+    const input = i as HTMLInputElement;
+    const save = () => { tokenDrafts[input.dataset.token || ""] = input.value; };
+    input.addEventListener("paste", () => setTimeout(save, 0));
+    input.addEventListener("change", save);
+  });
+
+  if (keepId) {
+    const again = Array.from(el.querySelectorAll<HTMLInputElement>("[data-token]")).find((i) => (i.dataset.token || "") === keepId);
+    if (again) {
+      again.focus();
+      if (keepCaret != null) { try { again.setSelectionRange(keepCaret, keepCaret); } catch { /* */ } }
+    }
+  }
 }

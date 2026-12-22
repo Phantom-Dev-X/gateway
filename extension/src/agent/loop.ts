@@ -1154,8 +1154,30 @@ export class AgentLoop {
     /** A check command, or one of this project's saved verify commands. */
     const isCheckLike = (c: string) => isCheckCommand(c) || (verify.commands.length > 0 && verifyHits(c, verify.commands).length > 0);
     let fileChanges = 0;
+    let carriedProblemsSent = false;
     /** The editor's errors before and after each file edit, added to the edit's result. */
     const editProblems = new EditProblemTracker(inspectOnly ? null : this.diagnostics(), (abs) => { try { return toWorkspaceRelative(abs); } catch { return abs; } });
+    /**
+     * The editor's errors do not reset between requests: a previous request can leave many broken
+     * files behind, and the next request used to start as if the workspace were clean. Read the
+     * current error list once, at the start, and say it plainly.
+     */
+    const carriedProblems = (() => {
+      if (inspectOnly) return "";
+      try {
+        const api = this.diagnostics();
+        if (!api) return "";
+        const files = api.all()
+          .map((f) => ({ rel: (() => { try { return toWorkspaceRelative(f.abs); } catch { return f.abs; } })(), errs: f.problems.filter((p) => p.severity === "error") }))
+          .filter((f) => f.errs.length)
+          .sort((a, b) => b.errs.length - a.errs.length);
+        if (!files.length) return "";
+        const total = files.reduce((n, f) => n + f.errs.length, 0);
+        const top = files.slice(0, 8).map((f) => `- ${f.rel}: ${f.errs.length} error${f.errs.length === 1 ? "" : "s"} (first: line ${f.errs[0].line}: ${f.errs[0].message.replace(/\s+/g, " ").slice(0, 120)})`).join("\n");
+        return `[Kairo: the workspace already has ${total} editor error${total === 1 ? "" : "s"} in ${files.length} file${files.length === 1 ? "" : "s"} from earlier work:\n${top}\n` +
+          `These are not yours yet. Before extending anything, check the files your work touches with get_problems and fix what is broken there; do not build on a broken file and do not describe the project as working while these exist.]`;
+      } catch { return ""; }
+    })();
 
     let error: string | undefined;
     if (model === "CHATGPT" && !opts?.quiet) this.post({ type: "notice", caption: "ChatGPT privacy & context", text: "Your request, instructions, selected content and tool results are sent to ChatGPT in your selected Chrome tab. Avoid secrets. Existing approvals still apply. No automatic fallback to another model." });
@@ -1314,6 +1336,11 @@ export class AgentLoop {
           }
         }
         if (retryHint) outgoing.push({ role: "user", content: retryHint });
+        // Once per request, not per round: the note is context, not a task.
+        if (carriedProblems && !carriedProblemsSent) {
+          carriedProblemsSent = true;
+          outgoing.push({ role: "user", content: carriedProblems });
+        }
         let result: Awaited<ReturnType<GatewayClient["chatStream"]>>;
         try {
         result = await this.gateway.chatStream(
