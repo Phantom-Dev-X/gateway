@@ -334,6 +334,9 @@ body.kairo:before { display: none; }               /* the grid haze */
   font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .kairo .workrow .rowdetail { margin-left: auto; flex: none; font-size: 10.5px; color: var(--muted); }
+.kairo .workrow .rowstate { margin-left: 6px; }
+.kairo .workrow:not(.failed) .rowdetail { margin-left: 8px; }
+.kairo .workrow:not(.failed) .rowstate { display: none; }
 
 /* 13. Narrow panels: one mode chip, no hint line, tighter padding — same as the approved preview. */
 @media (max-width: 430px) {
@@ -790,3 +793,25 @@ body.kairo:before { display: none; }               /* the grid haze */
 /* 38. The gear is a real cog now: keep it optically centred in its 22px button. */
 .kairo #settingsBtn svg { width: 15px; height: 15px; }
 .kairo .titleactions .iconbtn { display: inline-flex; align-items: center; justify-content: center; }
+
+/* 39. Step rows: the dot is painted by the old sheet at left:0, but section 12 removed the row's
+   left padding, so it landed on top of the first letter ("●diting index.html"). Give the dot a
+   gutter and its own colour, and let a long failure reason wrap instead of clipping. */
+.kairo .workrow { padding-left: 15px; }
+.kairo .workrow:before { left: 2px; top: 6px; width: 5px; height: 5px; }
+.kairo .workrow.failed:before { background: var(--red); box-shadow: none; }
+.kairo .workrow.done:before { background: var(--green); box-shadow: none; }
+.kairo .workrow.active:before { background: var(--purple); }
+.kairo .workrow .rowerror { white-space: normal; overflow-wrap: anywhere; }
+.kairo .rowrepeat {
+  flex: none; margin-left: 3px; padding: 0 4px; border-radius: 4px; font-size: 9.5px;
+  color: var(--muted); background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .25));
+}
+.kairo .workrow.failed .rowrepeat { color: var(--red); background: none; padding: 0; }
+
+/* 40. A step row is two lines at most: label + state on the first, a long failure reason under it.
+   The repeat badge sits beside the state, never pushing the label into an ellipsis. */
+.kairo .workrow { flex-wrap: wrap; row-gap: 1px; }
+.kairo .workrow .rowlabel { flex: 0 1 auto; min-width: 0; }
+.kairo .workrow .rowstate, .kairo .rowrepeat { flex: none; }
+.kairo .workrow .rowerror { flex: 1 1 100%; margin: 1px 0 0; padding: 0; }

@@ -420,7 +420,11 @@ const staticNotes = new WeakMap<HTMLElement, { segments: string[]; seconds: numb
 
 /* ---------------- work log (tool activity) ---------------- */
 
-let worklog: { box: HTMLElement; rows: Map<string, HTMLElement>; count: number; failed: number; labels: string[] } | null = null;
+type WorklogState = { box: HTMLElement; rows: Map<string, HTMLElement>; count: number; failed: number; labels: string[]; seen: Map<string, HTMLElement> };
+let worklog: WorklogState | null = null;
+/** The booklet this request already owns. Steps from a later stage join it instead of opening a
+ *  second "Work complete" block — reasoning breaks per stage, the work record does not. */
+let turnWorklog: WorklogState | null = null;
 
 function worklogBox(title: string): HTMLElement {
   const box = el("div", "worklog expanded");
@@ -434,8 +438,9 @@ function worklogBox(title: string): HTMLElement {
 
 function workRow(label: string, detail: string, stateText: string, cls: string, note?: string | null) {
   const row = el("div", `workrow ${cls}`);
+  row.dataset.label = label;
   // The state floats right, so it must come first to sit on the label's line.
-  row.innerHTML = `<span class="rowstate">${esc(stateText)}</span><span class="rowlabel">${esc(label)}</span>${detail ? `<span class="rowdetail">${esc(detail)}</span>` : ""}`;
+  row.innerHTML = `<span class="rowlabel">${esc(label)}</span><span class="rowstate">${esc(stateText)}</span>${detail ? `<span class="rowdetail">${esc(detail)}</span>` : ""}`;
   attachStepNote($(".rowlabel", row) as HTMLElement, note, (panel) => row.appendChild(panel));
   return row;
 }
@@ -443,15 +448,43 @@ function workRow(label: string, detail: string, stateText: string, cls: string, 
 export function toolStart(callId: string, name: string, args: string) {
   hideThinking();
   if (live) finishAssistant();
+  // A later stage of the same request re-opens its booklet instead of starting a new one.
+  if (!worklog && turnWorklog && turnWorklog.box.isConnected) {
+    worklog = turnWorklog;
+    const box = worklog.box;
+    box.classList.remove("done", "collapsed");
+    box.classList.add("expanded");
+    $(".worklog-sum", box)?.remove();
+    ($(".worktitle", box) as HTMLElement).textContent = state.planRunning ? "Working on the current stage" : "Working on your request";
+    ($(".workstate", box) as HTMLElement).textContent = "In progress";
+    append(box); // ...and sits below the prose that streamed after it
+  }
   if (!worklog) {
     const box = worklogBox(state.planRunning ? "Working on the current stage" : "Working on your request");
-    worklog = { box, rows: new Map(), count: 0, failed: 0, labels: [] };
+    worklog = { box, rows: new Map(), count: 0, failed: 0, labels: [], seen: new Map() };
+    turnWorklog = worklog;
     append(box);
   }
   const d = describeTool(name, args);
   const note = takeStepNote();
+  // The same call again after it failed is a retry, not a new step: one row, with a ×N badge.
+  const repeatKey = `${name}\u0000${args}`;
+  const seenRow = worklog.seen.get(repeatKey);
+  if (seenRow && seenRow.isConnected) {
+    const n = Number(seenRow.dataset.tries || "1") + 1;
+    seenRow.dataset.tries = String(n);
+    let badge = $(".rowrepeat", seenRow) as HTMLElement | null;
+    if (!badge) { badge = el("span", "rowrepeat"); ($(".rowstate", seenRow) || seenRow).insertAdjacentElement("afterend", badge); }
+    badge.textContent = `×${n}`;
+    seenRow.classList.add("active");
+    worklog.rows.set(callId, seenRow);
+    if (note) rowNotes.set(callId, note);
+    scrollDown();
+    return;
+  }
   const row = workRow(d.label, d.detail, "working", "active", note);
   worklog.labels.push(d.label);
+  worklog.seen.set(repeatKey, row);
   if (note) rowNotes.set(callId, note);
   $(".workbody", worklog.box).appendChild(row);
   worklog.rows.set(callId, row);
@@ -463,8 +496,11 @@ export function toolStart(callId: string, name: string, args: string) {
 function showRowError(row: HTMLElement, summary: string) {
   const text = String(summary || "").replace(/\s+/g, " ").trim();
   if (!text) return;
-  const line = el("span", "rowerror");
+  // A retried step keeps ONE reason line: the ×N badge says how many attempts there were.
+  const existing = row.querySelector(".rowerror") as HTMLElement | null;
+  const line = existing ?? el("span", "rowerror");
   line.textContent = text.slice(0, 400);
+  if (existing) return;
   const panel = row.querySelector(".step-note-panel");
   if (panel) row.insertBefore(line, panel); else row.appendChild(line);
 }
@@ -473,9 +509,11 @@ export function toolEnd(callId: string, name: string, ok: boolean, summary: stri
   const row = worklog?.rows.get(callId);
   if (row) {
     row.classList.remove("active");
+    row.classList.remove(ok ? "failed" : "done");
     row.classList.add(ok ? "done" : "failed");
     ($(".rowstate", row) as HTMLElement).textContent = ok ? "done" : "failed";
     if (!ok) { row.title = summary; showRowError(row, summary); }
+    else { row.removeAttribute("title"); $(".rowerror", row)?.remove(); }
     if (!ok && worklog) worklog.failed++;
   }
   const note = rowNotes.get(callId);
@@ -486,19 +524,26 @@ export function toolEnd(callId: string, name: string, ok: boolean, summary: stri
 /** Mark the current work log finished (collapses it once the answer starts). */
 export function closeWorklog(collapse = true) {
   if (!worklog) return;
-  const { box, count, failed, labels } = worklog;
+  const { box } = worklog;
   worklog = null;
+  // Counted from the rows themselves, so folded repeats ("×4") are one step and a retry that
+  // worked is not still called a failure.
+  const rows = Array.from(box.querySelectorAll<HTMLElement>(".workrow"));
+  const count = rows.length;
+  const failed = rows.filter((r) => r.classList.contains("failed")).length;
   box.classList.add("done");
   ($(".worktitle", box) as HTMLElement).textContent = failed ? "Work finished with issues" : "Work complete";
   ($(".workstate", box) as HTMLElement).textContent = `${count} step${count === 1 ? "" : "s"}${failed ? ` · ${failed} failed` : ""}`;
   // The booklet line: what kind of work it was, in words you can read without expanding.
-  const sum = workSummary(labels);
+  $(".worklog-sum", box)?.remove();
+  const sum = workSummary(rows.filter((r) => r.classList.contains("done")).map((r) => String(r.dataset.label || "")));
   if (sum) {
     const line = el("div", "worklog-sum");
     line.textContent = sum;
     $(".worklog-head", box).insertAdjacentElement("afterend", line);
   }
   if (collapse || count > 3) { box.classList.add("collapsed"); box.classList.remove("expanded"); }
+  if (!box.isConnected) turnWorklog = null;
 }
 
 /** "Read 3 files · edited 1 · ran 2 commands" — the steps of a finished turn at a glance. */
@@ -530,6 +575,15 @@ export function addToolStatic(name: string, ok: boolean, args: string, note?: st
     append(box);
   }
   const d = describeTool(name, args);
+  const lastRow = $(".workbody", box).lastElementChild as HTMLElement | null;
+  if (!ok && lastRow && lastRow.classList.contains("failed") && lastRow.dataset.label === d.label) {
+    const n = Number(lastRow.dataset.tries || "1") + 1;
+    lastRow.dataset.tries = String(n);
+    let badge = $(".rowrepeat", lastRow) as HTMLElement | null;
+    if (!badge) { badge = el("span", "rowrepeat"); ($(".rowstate", lastRow) || lastRow).insertAdjacentElement("afterend", badge); }
+    badge.textContent = `×${n}`;
+    return;
+  }
   const row = workRow(d.label, d.detail, ok ? "done" : "failed", ok ? "done" : "failed", note);
   if (!ok && summary) { row.title = summary; showRowError(row, summary); }
   $(".workbody", box).appendChild(row);
@@ -621,6 +675,7 @@ export function endTurn() {
   notesEndTurn();
   finishAssistant();
   closeWorklog(true);
+  turnWorklog = null; // a new request starts its own booklet
   hideThinking(); // notesEndTurn may have put the "Working" indicator back
 }
 
@@ -631,6 +686,7 @@ export function clearConversation() {
   stepNote = null;
   rowNotes.clear();
   worklog = null;
+  turnWorklog = null;
   conv().innerHTML = "";
 }
 

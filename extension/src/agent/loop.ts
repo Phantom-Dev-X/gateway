@@ -1143,6 +1143,8 @@ export class AgentLoop {
     // Meta's transport assigns fresh IDs for every reply, so ID deduplication
     // cannot detect a model that repeatedly requests the same read.
     const metaReads = new Map<string, { output: string; same: number; warned: boolean }>();
+    /** Identical mutating calls that already failed: the third one cannot succeed unchanged. */
+    const repeatFails = new Map<string, number>();
     let metaToolRounds = 0;
     /**
      * Check commands (tsc, lint, tests…) that passed in this send(), with the number of file changes
@@ -1653,6 +1655,17 @@ export class AgentLoop {
             this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
             continue;
           }
+          // The same edit fired four times in a row against a stale read fails four times. Say so once
+          // instead of burning a model round on each repeat.
+          if (isMutating(tc.name) && (repeatFails.get(`${tc.name}\0${tc.arguments}`) || 0) >= 2) {
+            const toolOutput = `Kairo did not run ${tc.name} again: this exact call already failed twice in this request and nothing has changed since, so it would fail the same way. Re-read the file first (read_file) or take a different approach, then continue.`;
+            const modelToolOutput = model === "META" ? metaToolFailureFeedback(tc.name, toolOutput) : toolOutput;
+            const toolMsg: ChatMessage = { role: "tool", tool_call_id: tc.id, content: modelToolOutput };
+            messages.push(toolMsg); this.history.push(toolMsg);
+            this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
+            this.post({ type: "toolEnd", callId: tc.id, name: tc.name, ok: false, summary: toolOutput });
+            continue;
+          }
           if (opts?.stage && !opts.reviewOnly && ["edit_file", "write_file", "save_image", "generate_image"].includes(tc.name)) this.post({ type: "stageProgress", stage: this.currentStage, total: this.totalStages, phase: "editing", detail: `Attempting ${tc.name}.` });
           if (!OWN_CARD_TOOLS.has(tc.name)) this.post({ type: "toolStart", callId: tc.id, name: tc.name, args: tc.arguments });
 
@@ -1827,6 +1840,11 @@ export class AgentLoop {
 
           // After real changes, prior read results may no longer be current.
           if ((model === "META" || model === "CHATGPT") && toolOk && isMutating(tc.name)) metaReads.clear();
+          // Count failures of mutating calls; any success (a re-read included) resets the count.
+          if (isMutating(tc.name)) {
+            const failKey = `${tc.name}\0${tc.arguments}`;
+            if (toolOk) repeatFails.clear(); else repeatFails.set(failKey, (repeatFails.get(failKey) || 0) + 1);
+          } else if (toolOk) repeatFails.clear();
 
           // A redirected search command is a wrong-tool choice, not a failed change: it never stops the turn or stage.
           const readOnlyFailure = !toolOk && (!isMutating(tc.name) || !!redirect) && !userRejected;
