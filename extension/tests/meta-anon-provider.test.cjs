@@ -500,3 +500,54 @@ test('the diagnostic note keeps only known fields and bounds every value', () =>
     r();
   }, 120));
 });
+
+/* ---------------- refusals say what meta.ai actually said ---------------- */
+
+test('a refused turn quotes meta.ai and its own length instead of a canned sentence', async () => {
+  const mod = load(`export { MetaAnonProvider } from "./src/gateway/providers/meta-anon-provider";
+                   export { setAnonLogger, explainAnonError } from "./src/gateway/meta-anon";`);
+  const told = [];
+  mod.setAnonLogger((event, fields) => told.push({ event, fields }));
+  const refusal = () => new Error('GraphQL failed: 403 blocked by our security system (refused the turn)');
+  const client = new FakeClient([refusal(), refusal()]);
+  const p = new mod.MetaAnonProvider(() => client);
+  const res = p.chat({
+    model: "META_ANON", stream: true, gateway_meta_chat_id: "chat-r",
+    messages: [{ role: "user", content: "x".repeat(12000) }], tools: TOOLS,
+  }, { onDelta: () => {}, onRoute: () => {}, onChatGPTCorrection: () => {} });
+  await assert.rejects(res, (e) => {
+    assert.match(e.message, /refused this turn/);
+    assert.match(e.message, /blocked by our security system/, "Meta's own words survive");
+    assert.match(e.message, /1[0-9],[0-9]{3} characters/, "the length is named");
+    assert.match(e.message, /logged in|Your login/i, "a long guest prompt gets the right advice");
+    return true;
+  });
+  const line = told.find((t) => t.event === "meta_refused");
+  assert.ok(line, "the refusal is written to the diagnostic log");
+  assert.equal(line.fields.code, "refused_large");
+  assert.match(line.fields.detail, /security system/);
+});
+
+test('a short refusal stays short: no lecture about length when the send was small', async () => {
+  const mod = load(`export { MetaAnonProvider } from "./src/gateway/providers/meta-anon-provider";
+                   export { setAnonLogger } from "./src/gateway/meta-anon";`);
+  mod.setAnonLogger(() => {});
+  const refuse = () => new Error('blocked by our security system');
+  const p = new mod.MetaAnonProvider(() => new FakeClient([refuse(), refuse()]));
+  await assert.rejects(p.chat({
+    model: "META_ANON", stream: true, gateway_meta_chat_id: "chat-s",
+    messages: [{ role: "user", content: "hi" }], tools: [],
+  }, { onDelta: () => {}, onRoute: () => {}, onChatGPTCorrection: () => {} }), (e) => {
+    assert.match(e.message, /blocked by our security system/);
+    assert.doesNotMatch(e.message, /get far less leeway/);
+    return true;
+  });
+});
+
+test('a long refusal of the anonymous transport explains guest leeway, a short one does not', () => {
+  const anon = load(`export { explainAnonError } from "./src/gateway/meta-anon";`);
+  const err = new Error('blocked by our security system');
+  assert.match(anon.explainAnonError(err, 40000), /40,000|guest account gets far less leeway/);
+  assert.doesNotMatch(anon.explainAnonError(err, 500), /far less leeway/);
+  assert.match(anon.explainAnonError(new Error('This service is not available in your region.'), 40000), /geo-block/);
+});

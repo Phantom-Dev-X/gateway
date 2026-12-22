@@ -290,6 +290,30 @@ export function activate(context: vscode.ExtensionContext) {
         { location: vscode.ProgressLocation.Notification, title: "Testing anonymous Meta AI…", cancellable: false },
         () => probeAnon(),
       );
+      // "OK" getting through says the transport works. It says nothing about the 40 000-character
+      // prompt a real turn sends, so ask about the size too — that is the difference users hit.
+      if (result.ok) {
+        const big = await vscode.window.showInformationMessage(
+          `Short test passed (${result.detail}). Meta also refuses long guest prompts more often than short ones. ` +
+          "Test a realistic one — about 40 000 characters of ordinary text, one message, no workspace content?",
+          "Test a long prompt", "No thanks",
+        );
+        if (big === "Test a long prompt") {
+          const large = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: "Testing anonymous Meta AI with a long prompt…", cancellable: false },
+            () => probeAnon(120_000, { chars: 40_000 }),
+          );
+          const copy = await vscode.window.showInformationMessage(
+            large.ok
+              ? `Long prompt also works: ${large.detail}. So the refusal you saw is about the content of that particular turn, not its size.`
+              : `Long prompt failed (${large.kind}): ${large.detail.slice(0, 400)}`,
+            "Copy result", "Open log",
+          );
+          if (copy === "Copy result") await vscode.env.clipboard.writeText(`${large.ok ? "ok" : large.kind}: ${large.detail}`);
+          if (copy === "Open log") await vscode.commands.executeCommand("kairo.openMetaDiagnostics");
+          metaDiagnostics.note("anon_probe_shown", { ok: large.ok, code: large.kind, detail: large.detail });
+        }
+      }
       const file = await metaDiagnostics.ensure().catch(() => "");
       const actions = result.ok ? ["Copy result"] : ["Copy result", "Open log"];
       const shown = await vscode.window.showInformationMessage(

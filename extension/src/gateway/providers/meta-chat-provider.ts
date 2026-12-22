@@ -1,7 +1,7 @@
 import { buildDeltaPrompt, toolNameMap } from "../deepseek";
 import { parseDeepSeekActionReply } from "../deepseek-reply";
 import { createHash } from "crypto";
-import { closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
+import { anonLog, closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
 import type { ModelBackend } from "../../shared/models";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
 
@@ -200,11 +200,15 @@ export class MetaChatProvider implements ModelProvider {
     };
     // meta.ai's spam filter rejects perfectly normal turns now and then (the model never sees them).
     // One silent retry after a moment clears most of them — the same text, so nothing is lost.
+    let lastRefusal = "";
+    let lastPromptChars = 0;
     const ask = async (prompt: string, conversationId: string | null, files?: MetaFileInput[]): Promise<string> => {
+      lastPromptChars = prompt.length;
       try {
         return await runAsk(prompt, conversationId, files);
       } catch (err: any) {
         if (signal?.aborted || !isMetaRefusal(err)) throw err;
+        lastRefusal = String(err?.message || err || "").replace(/\s+/g, " ").trim();
         await new Promise((r) => setTimeout(r, 1200));
         if (signal?.aborted) throw err;
         return await runAsk(prompt, conversationId, files);
@@ -331,8 +335,22 @@ export class MetaChatProvider implements ModelProvider {
       this.dropChat(chatId);
       if (err instanceof Unusable) throw new Error(err.message);
       if (isMetaRefusal(err)) {
-        throw new Error(`${this.config.where} refused this turn: that is meta.ai's own spam filter, not Kairo — it never reached the model. ` +
-          "It was retried once. Press Continue, or switch the Meta AI row to \"Your login\" (a signed-in account is filtered far less).");
+        // Say what meta.ai actually said. A canned sentence hides the difference between "your network is
+        // blocked", "this prompt is too long for a guest" and "that word set off the filter", and those
+        // need different answers from the user.
+        const said = (lastRefusal || String(err?.message || err || "")).replace(/\s+/g, " ").trim().slice(0, 240);
+        const size = lastPromptChars ? `${lastPromptChars.toLocaleString("en-US")} characters` : "unknown length";
+        const long = lastPromptChars > 8_000;
+        anonLog("meta_refused", {
+          ok: false, code: long ? "refused_large" : "refused", stage: "ask",
+          detail: `${this.config.where} · ${size} · ${said}`,
+        });
+        throw new Error(`${this.config.where} refused this turn before the model saw it — that is meta.ai's own filter, not Kairo. ` +
+          `It was retried once. The message was ${size}. Meta said: “${said || "nothing"}”. ` +
+          (long
+            ? "A guest account gets far less leeway than a signed-in one, and a long agent prompt looks like automated traffic: switch this row to \"Your login\", or keep anonymous mode for short sends. "
+            : "") +
+          "Press Continue to retry.");
       }
       throw new Error(`${this.config.where} could not answer: ${reasonFor(err)}`);
     }

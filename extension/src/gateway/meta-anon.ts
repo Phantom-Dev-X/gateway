@@ -183,21 +183,38 @@ export function anonFailureKind(raw: string): string {
  * about a task: if this fails, nothing Kairo does with anonymous Meta AI can work, and the reason
  * is whatever this returns.
  */
-export async function probeAnon(timeoutMs = 60_000): Promise<{ ok: boolean; detail: string; kind: string }> {
+/** Write one line to the Meta diagnostics log, if anything is listening (Kairo wires this up). */
+export function anonLog(event: string, fields: { ok?: boolean; code?: string; stage?: string; detail?: string; httpStatus?: number }): void {
+  try { anonLogger?.(event, fields); } catch { /* a log line must never break a turn */ }
+}
+
+/**
+ * `chars` pads the prompt so the probe can ask a second question the transport alone cannot answer:
+ * does meta.ai refuse anonymous requests because of the *network*, or because of the *size* of what
+ * Kairo sends? The word "OK" getting through proves nothing about a 40 000-character agent prompt.
+ */
+export async function probeAnon(timeoutMs = 60_000, opts: { chars?: number } = {}): Promise<{ ok: boolean; detail: string; kind: string; chars: number }> {
   const client = new AnonMetaChat();
+  const chars = Math.max(0, Math.floor(opts.chars || 0));
+  const ask = chars > 0
+    // Real prose, not one repeated symbol: a run of the same character is a different (and easier) filter test.
+    ? "Reply with exactly: OK\n\nFor context, here is a sample of the sort of text my agent sends:\n" +
+      Array.from({ length: Math.ceil(chars / 240) }, (_, i) =>
+        `Note ${i + 1}: read the file, keep the layout, and write the result back. The point is that a real turn is long and ordinary.`).join(" ").slice(0, chars)
+    : "Reply with exactly: OK";
   const signal = (() => { const c = new AbortController(); const t = setTimeout(() => c.abort(), timeoutMs); (t as any)?.unref?.(); return { signal: c.signal, done: () => clearTimeout(t) }; })();
   const started = Date.now();
   try {
-    const reply = await client.ask("Reply with exactly: OK", { signal: signal.signal, mode: "instant" });
-    const detail = `round-trip in ${Date.now() - started} ms · reply ${JSON.stringify(String(reply.text || "").slice(0, 80))}`;
-    anonLogger?.("anon_probe", { ok: true, stage: "complete", detail });
-    return { ok: true, detail, kind: "ok" };
+    const reply = await client.ask(ask, { signal: signal.signal, mode: "instant" });
+    const detail = `round-trip in ${Date.now() - started} ms · prompt ${ask.length} chars · reply ${JSON.stringify(String(reply.text || "").slice(0, 80))}`;
+    anonLog("anon_probe", { ok: true, stage: "complete", detail, code: chars > 0 ? "large" : "small" });
+    return { ok: true, detail, kind: "ok", chars: ask.length };
   } catch (err: any) {
     const raw = String(err?.message || err || "").slice(0, 400);
     const kind = anonFailureKind(raw);
-    const detail = `${explainAnonError(err)} (after ${Date.now() - started} ms)`;
-    anonLogger?.("anon_probe", { ok: false, stage: "createTempUser/complete", code: kind, detail: raw });
-    return { ok: false, detail, kind };
+    const detail = `${explainAnonError(err)} (after ${Date.now() - started} ms, prompt ${ask.length} chars)`;
+    anonLog("anon_probe", { ok: false, stage: "createTempUser/complete", code: kind, detail: `prompt ${ask.length} chars · ${raw}` });
+    return { ok: false, detail, kind, chars: ask.length };
   } finally {
     signal.done();
     try { client.close?.(); } catch { /* */ }
@@ -212,8 +229,16 @@ export async function probeAnon(timeoutMs = 60_000): Promise<{ ok: boolean; deta
  * to `UNKNOWN_ERROR`. Nothing Kairo can retry fixes a geo-block, so say what it is instead of
  * failing three times with a shrug.
  */
-export function explainAnonError(err: unknown): string {
+export function explainAnonError(err: unknown, promptChars = 0): string {
   const raw = String((err as any)?.message || err || "").replace(/\s+/g, " ").trim();
+  if (!/not available in your region|ABRAApiException/i.test(raw) && /security system|refus|unknown|abuse|spam/i.test(raw) && promptChars > 8_000) {
+    // Same service, much less trust: a guest has no account to lose, so a long automated-looking
+    // message is exactly what meta.ai's filter is built to stop.
+    return `meta.ai refused the message before the model saw it (it said: “${raw.slice(0, 200)}”). ` +
+      `This turn was ${promptChars.toLocaleString("en-US")} characters long — a guest account gets far less leeway than a signed-in one, ` +
+      "and a long agent prompt looks like automated traffic to Meta's filter. Meta AI (logged in) does not hit this as often. " +
+      "Meta AI (anonymous) is best used for short sends.";
+  }
   if (/not available in your region|ABRAApiException|\b403\b/i.test(raw)) {
     return "Meta AI refused the anonymous request from this network: “This service is not available in your region.” " +
       "That is Meta's own geo-block, not a Kairo fault. Anonymous Meta AI goes straight from VS Code to meta.ai, so a " +
@@ -259,13 +284,15 @@ export class AnonMetaChat implements MetaAnonClient {
       options.onThinking = ({ text }: { text: string }) => { try { opts.onReasoning!(text); } catch { /* UI */ } };
     }
     let raw: any;
+    const size = `${prompt.length} chars · ${opts.files?.length || 0} file(s) · ${opts.conversationId ? "reply" : "first"} message · ${opts.mode || "default"}`;
     try {
       raw = await chat.complete(prompt, options);
     } catch (err: any) {
       if (opts.signal?.aborted) throw err;
       const raw = String(err?.message || err || "").slice(0, 400);
-      anonLogger?.("anon_failed", { ok: false, stage: "ask", code: anonFailureKind(raw), detail: raw });
-      throw new Error(explainAnonError(err));
+      // The size belongs in the line: it is the one thing that differs between the probe ("OK") and a real turn.
+      anonLog("anon_failed", { ok: false, stage: "ask", code: anonFailureKind(raw), detail: `${size} · ${raw}` });
+      throw new Error(explainAnonError(err, prompt.length));
     }
     const text = typeof raw === "string" ? raw : JSON.stringify(raw);
     this.lastRaw = text;
