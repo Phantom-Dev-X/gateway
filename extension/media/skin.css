@@ -460,3 +460,28 @@ body.kairo:before { display: none; }               /* the grid haze */
 .kairo #modelDropdown #deepseekConnectRow > .connect-btn { width: 100%; }
 .kairo #modelDropdown .connect-note { margin: 0; }
 .kairo #modelDropdown .accounts-summary { margin: 0; }
+
+/* 22. Header: the wordmark was taking the vertical space; the spark alone identifies the panel. */
+.kairo .titlebar { height: 28px; padding: 0 5px 0 9px; }
+.kairo .brandname { display: none; }
+.kairo .brandmark, .kairo .brandmark svg { width: 13px; height: 13px; }
+.kairo .workspacebar { height: 22px; }
+
+/* 23. A grouped model row: one entry, with its variants as a small switch underneath. */
+.kairo .modelgroup { border-radius: 3px; }
+.kairo .modelgroup + .modelgroup, .kairo .modelgroup + .modelopt { margin-top: 1px; }
+.kairo .modelgroup .modelopt { padding-bottom: 2px; }
+.kairo .modelgroup.selected .modelsigil { border-color: var(--purple); color: var(--purple); }
+.kairo .variants {
+  display: flex; gap: 4px; padding: 0 6px 5px 36px; flex-wrap: wrap;
+}
+.kairo .variant {
+  height: 20px; padding: 0 7px; border-radius: 3px; font-size: 10.5px;
+  border: 1px solid var(--line2); background: none; color: var(--muted);
+}
+.kairo .variant:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .3)); color: var(--text); }
+.kairo .variant.selected {
+  border-color: var(--vscode-button-background, #0078d4);
+  background: color-mix(in srgb, var(--vscode-button-background, #0078d4) 18%, transparent);
+  color: var(--text); font-weight: 600;
+}

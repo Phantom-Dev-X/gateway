@@ -27,6 +27,37 @@ export const MODELS = [
   { id: "HAIKU", backend: "gateway", label: "Haiku", sigil: "HK", blurb: "Focused tasks & verification" },
 ] as const satisfies readonly ModelInfo[];
 
+/**
+ * Choices that are really one entry with a mode inside it. The three Meta AI variants share one
+ * row in the picker, with a switch; their ids stay exactly as before, so routing is untouched.
+ */
+export const MODEL_GROUPS = [
+  {
+    key: "meta",
+    label: "Meta AI",
+    sigil: "MA",
+    blurb: "meta.ai — anonymous, your own login, or the WhatsApp bot",
+    pick: "META_ANON",
+    variants: [
+      { id: "META_ANON", label: "Anonymous", hint: "no account" },
+      { id: "META_THINK", label: "Your login", hint: "Thinking mode, needs cookies" },
+      { id: "META", label: "WhatsApp", hint: "via Studio Bot" },
+    ],
+  },
+] as const;
+
+/** Ids that live inside a group row rather than getting a row of their own. */
+export const GROUPED_IDS: readonly string[] = MODEL_GROUPS.flatMap((g) => g.variants.map((v) => v.id));
+
+/** A label that names the group and its variant: "Meta AI · Your login". */
+export function modelDisplayLabel(id: string | undefined): string {
+  for (const g of MODEL_GROUPS) {
+    const v = g.variants.find((x) => x.id === id);
+    if (v) return `${g.label} · ${v.label}`;
+  }
+  return modelLabel(id);
+}
+
 export type GatewayModel = (typeof MODELS)[number]["id"];
 export const DEFAULT_MODEL: GatewayModel = "OPUS";
 

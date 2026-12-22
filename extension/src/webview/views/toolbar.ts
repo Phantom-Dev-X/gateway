@@ -2,7 +2,7 @@ import { $, $$, esc } from "../core/dom";
 import { state } from "../core/state";
 import { send } from "../core/vscode";
 import { toast } from "../core/toast";
-import { MODELS, modelLabel, GatewayModel } from "../../shared/models";
+import { MODELS, MODEL_GROUPS, GROUPED_IDS, modelLabel, modelDisplayLabel, GatewayModel } from "../../shared/models";
 import type { GatewayMode, DeepSeekAccountView, DeepSeekQueueView } from "../../shared/protocol";
 import { openLinkWizard } from "./linkWizard";
 
@@ -14,7 +14,7 @@ export function initToolbar() {
   on("chatgptFreshBtn", () => send({ type: "chatgptFresh" }));
   on("chatgptStopBtn", () => send({ type: "chatgptStop" }));
   on("chatgptStatusBtn", () => { chatgpt.expanded = !chatgpt.expanded; renderChatgpt(); });
-  $("#modelOptions").innerHTML = MODELS.map((m) => `<button class="modelopt" data-model="${m.id}"><span class="modelsigil">${esc(m.sigil)}</span><span><strong>${esc(m.label)}</strong><small>${esc(m.blurb)}</small></span><span class="tick"></span></button>`).join("")
+  $("#modelOptions").innerHTML = modelRows()
     + `<label id="deepthinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="deepthinkToggle" checked style="margin-right:8px"><span><strong>DeepThink</strong><small>DeepSeek reasoning · on/off per request</small></span><span class="tick"></span></label>`
     + `<label id="metaThinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="metaThinkToggle" checked style="margin-right:8px"><span><strong>Thinking</strong><small>Meta AI · reasons before answering (+3-4s) · on/off per chat</small></span><span class="tick"></span></label>`
     + `<div id="metaConnectRow" class="modelopt" style="display:none"><button id="metaConnectBtn" type="button" class="connect-btn">Open Chrome &amp; connect Meta AI</button><small class="connect-note">One tap: your chosen profile hands its meta.ai login over. Needed for Thinking and for drawing pictures.</small></div>`
@@ -47,8 +47,28 @@ export function initToolbar() {
   $("#teachMode").addEventListener("click", () => chooseMode("teach"));
   const dd = $("#modelDropdown");
   $("#modelButton").addEventListener("click", (e) => { e.stopPropagation(); dd.classList.toggle("open"); $("#modelButton").setAttribute("aria-expanded", String(dd.classList.contains("open"))); });
+  $$<HTMLButtonElement>(".variant").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const m = b.dataset.model as GatewayModel;
+    renderModel(m);
+    send({ type: "setModel", model: m });
+    dd.classList.remove("open");
+    toast(`${modelDisplayLabel(m)} selected`);
+  }));
+  $$<HTMLButtonElement>("[data-group-pick]").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const g = MODEL_GROUPS.find((x) => x.key === b.dataset.groupPick);
+    if (!g) return;
+    // keep the variant you used last, otherwise the group's default
+    const active = state.model && g.variants.some((v) => v.id === state.model) ? state.model : (g.pick as GatewayModel);
+    renderModel(active as GatewayModel);
+    send({ type: "setModel", model: active as GatewayModel });
+    dd.classList.remove("open");
+    toast(`${modelDisplayLabel(active)} selected`);
+  }));
   $$<HTMLButtonElement>(".modelopt").forEach((b) => b.addEventListener("click", () => {
     const m = b.dataset.model as GatewayModel;
+    if (!m) return;   // the grouped "Meta AI" row answers through data-group-pick, not data-model
     renderModel(m);
     send({ type: "setModel", model: m });
     dd.classList.remove("open");
@@ -58,6 +78,26 @@ export function initToolbar() {
     if (!(e.target as HTMLElement).closest(".modelwrap")) { dd.classList.remove("open"); $("#modelButton").setAttribute("aria-expanded", "false"); }
     if (!(e.target as HTMLElement).closest(".morewrap")) $("#moreMenu").classList.remove("open");
   });
+}
+
+/** One row per choice; a group (Meta AI) gets a single row with its variants as a switch. */
+function modelRows(): string {
+  const out: string[] = [];
+  const done = new Set<string>();
+  for (const m of MODELS) {
+    if (!GROUPED_IDS.includes(m.id)) {
+      out.push(`<button class="modelopt" data-model="${m.id}"><span class="modelsigil">${esc(m.sigil)}</span><span><strong>${esc(m.label)}</strong><small>${esc(m.blurb)}</small></span><span class="tick"></span></button>`);
+      continue;
+    }
+    const g = MODEL_GROUPS.find((x) => x.variants.some((v) => v.id === m.id));
+    if (!g || done.has(g.key)) continue;
+    done.add(g.key);
+    out.push(`<div class="modelgroup" data-group="${esc(g.key)}">
+      <button class="modelopt" data-group-pick="${esc(g.key)}"><span class="modelsigil">${esc(g.sigil)}</span><span><strong>${esc(g.label)}</strong><small>${esc(g.blurb)}</small></span><span class="tick"></span></button>
+      <div class="variants">${g.variants.map((v) => `<button class="variant" data-model="${esc(v.id)}" title="${esc(v.hint)}">${esc(v.label)}</button>`).join("")}</div>
+    </div>`);
+  }
+  return out.join("");
 }
 
 function chooseMode(mode: GatewayMode) {
@@ -84,13 +124,19 @@ export function renderModel(model: GatewayModel) {
   const dtRow = document.getElementById("deepthinkRow");
   if (dtRow) dtRow.style.display = model === "DEEPSEEK" ? "flex" : "none";
   const mtRow = document.getElementById("metaThinkRow");
-  if (mtRow) mtRow.style.display = model === "META_ANON" || model === "META_THINK" ? "flex" : "none";
+  if (mtRow) mtRow.style.display = model === "META_THINK" || model === "META_ANON" ? "flex" : "none";
   const mcRow = document.getElementById("metaConnectRow");
-  if (mcRow) mcRow.style.display = model === "META_ANON" || model === "META_THINK" ? "block" : "none";
+  if (mcRow) mcRow.style.display = GROUPED_IDS.includes(model) ? "block" : "none";
   const dsRow = document.getElementById("deepseekConnectRow");
   if (dsRow) dsRow.style.display = model === "DEEPSEEK" ? "block" : "none";
   renderChatgpt();
-  $("#currentModel").textContent = modelLabel(model).toUpperCase();
+  $("#currentModel").textContent = modelDisplayLabel(model).toUpperCase();
+  $$<HTMLElement>(".modelgroup").forEach((g) => g.classList.toggle("selected", GROUPED_IDS.includes(model)));
+  $$<HTMLButtonElement>(".variant").forEach((v) => {
+    const on = v.dataset.model === model;
+    v.classList.toggle("selected", on);
+    v.setAttribute("aria-pressed", String(on));
+  });
   $$<HTMLButtonElement>(".modelopt").forEach((x) => {
     const on = x.dataset.model === model;
     x.classList.toggle("selected", on);

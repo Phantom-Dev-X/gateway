@@ -31,8 +31,12 @@ const body = `
             <button class="modelbtn"><span class="modeldot"></span><span>META AI ANONYMOUS (EXPERIMENTAL)</span>${chev}</button>
             <div class="dropdown" id="modelDropdown" style="display:block">
               <div class="drop-label">Default model</div>
-              ${opt("MA", "Meta AI anonymous (experimental)", "meta.ai anonymously · no Chrome, no account · no streaming", true)}
-              ${opt("MT", "Meta AI Thinking (experimental)", "meta.ai with your login · Thinking mode · needs cookies")}
+              ${opt("CG", "ChatGPT (experimental)", "Your selected Chrome tab · sends context to ChatGPT")}
+              <div class="modelgroup selected">
+                <button class="modelopt" data-group-pick="meta"><span class="modelsigil">MA</span><span><strong>Meta AI</strong><small>meta.ai — anonymous, your own login, or the WhatsApp bot</small></span><span class="tick"></span></button>
+                <div class="variants"><button class="variant selected">Anonymous</button><button class="variant">Your login</button><button class="variant">WhatsApp</button></div>
+              </div>
+              ${opt("DS", "DeepSeek (experimental)", "DeepSeek web · your account · DeepThink toggle")}
               ${opt("OP", "Optus", "Fast analysis &amp; coordination")}
               ${opt("SN", "Sonnet", "Reasoning &amp; implementation")}
               ${opt("HK", "Haiku", "Focused tasks &amp; verification")}

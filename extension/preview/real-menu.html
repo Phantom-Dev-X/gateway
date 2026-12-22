@@ -464,6 +464,31 @@ body.kairo:before { display: none; }               /* the grid haze */
 .kairo #modelDropdown .connect-note { margin: 0; }
 .kairo #modelDropdown .accounts-summary { margin: 0; }
 
+/* 22. Header: the wordmark was taking the vertical space; the spark alone identifies the panel. */
+.kairo .titlebar { height: 28px; padding: 0 5px 0 9px; }
+.kairo .brandname { display: none; }
+.kairo .brandmark, .kairo .brandmark svg { width: 13px; height: 13px; }
+.kairo .workspacebar { height: 22px; }
+
+/* 23. A grouped model row: one entry, with its variants as a small switch underneath. */
+.kairo .modelgroup { border-radius: 3px; }
+.kairo .modelgroup + .modelgroup, .kairo .modelgroup + .modelopt { margin-top: 1px; }
+.kairo .modelgroup .modelopt { padding-bottom: 2px; }
+.kairo .modelgroup.selected .modelsigil { border-color: var(--purple); color: var(--purple); }
+.kairo .variants {
+  display: flex; gap: 4px; padding: 0 6px 5px 36px; flex-wrap: wrap;
+}
+.kairo .variant {
+  height: 20px; padding: 0 7px; border-radius: 3px; font-size: 10.5px;
+  border: 1px solid var(--line2); background: none; color: var(--muted);
+}
+.kairo .variant:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .3)); color: var(--text); }
+.kairo .variant.selected {
+  border-color: var(--vscode-button-background, #0078d4);
+  background: color-mix(in srgb, var(--vscode-button-background, #0078d4) 18%, transparent);
+  color: var(--text); font-weight: 600;
+}
+
 </style></head><body class="kairo" data-text-size="md" data-notes-size="md">
 <div class="stage"><main class="window">
   <header class="titlebar"><div class="brand"><div class="brandmark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg></div><div class="brandline"><span class="brandname">KAIRO</span><span class="brandmeta">AI CODING AGENT</span></div></div>
@@ -484,8 +509,12 @@ body.kairo:before { display: none; }               /* the grid haze */
             <button class="modelbtn"><span class="modeldot"></span><span>META AI ANONYMOUS (EXPERIMENTAL)</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m7 10 5 5 5-5"/></svg></button>
             <div class="dropdown" id="modelDropdown" style="display:block">
               <div class="drop-label">Default model</div>
-              <button class="modelopt selected"><span class="modelsigil">MA</span><span><strong>Meta AI anonymous (experimental)</strong><small>meta.ai anonymously · no Chrome, no account · no streaming</small></span><span class="tick">✓</span></button>
-              <button class="modelopt"><span class="modelsigil">MT</span><span><strong>Meta AI Thinking (experimental)</strong><small>meta.ai with your login · Thinking mode · needs cookies</small></span><span class="tick"></span></button>
+              <button class="modelopt"><span class="modelsigil">CG</span><span><strong>ChatGPT (experimental)</strong><small>Your selected Chrome tab · sends context to ChatGPT</small></span><span class="tick"></span></button>
+              <div class="modelgroup selected">
+                <button class="modelopt" data-group-pick="meta"><span class="modelsigil">MA</span><span><strong>Meta AI</strong><small>meta.ai — anonymous, your own login, or the WhatsApp bot</small></span><span class="tick"></span></button>
+                <div class="variants"><button class="variant selected">Anonymous</button><button class="variant">Your login</button><button class="variant">WhatsApp</button></div>
+              </div>
+              <button class="modelopt"><span class="modelsigil">DS</span><span><strong>DeepSeek (experimental)</strong><small>DeepSeek web · your account · DeepThink toggle</small></span><span class="tick"></span></button>
               <button class="modelopt"><span class="modelsigil">OP</span><span><strong>Optus</strong><small>Fast analysis &amp; coordination</small></span><span class="tick"></span></button>
               <button class="modelopt"><span class="modelsigil">SN</span><span><strong>Sonnet</strong><small>Reasoning &amp; implementation</small></span><span class="tick"></span></button>
               <button class="modelopt"><span class="modelsigil">HK</span><span><strong>Haiku</strong><small>Focused tasks &amp; verification</small></span><span class="tick"></span></button>
