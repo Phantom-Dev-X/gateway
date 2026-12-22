@@ -882,3 +882,36 @@ body.dropping .kairo .conversation { filter: saturate(.85) brightness(.94); }
 }
 .kairo .approach-chev svg { width: 12px; height: 12px; display: block; }
 .kairo .approach-card.collapsed .approach-head > .approach-chev { transform: rotate(-90deg); }
+
+/* 45. DeepSeek accounts: the list belongs in its own dialog, not inside the model menu (ten linked
+   profiles made the menu a wall). The menu keeps one row that says how many are ready. */
+.kairo .ds-accounts-open {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 7px 8px; border: 1px solid var(--line2); border-radius: 6px;
+  background: var(--vscode-input-background, transparent); color: var(--text);
+  font-size: 11.5px; text-align: left; cursor: pointer;
+}
+.kairo .ds-accounts-open:hover { border-color: var(--vscode-focusBorder, var(--purple)); }
+.kairo .ds-accounts-open-title { font-weight: 600; }
+.kairo .ds-accounts-open-count { margin-left: auto; color: var(--muted); font-size: 10.5px; }
+.kairo .ds-accounts-open-chev { color: var(--muted); flex: none; }
+
+.kairo .accounts-popup {
+  position: absolute; inset: 0; z-index: 70; display: grid; place-items: center; padding: 12px;
+  background: rgba(0, 0, 0, .45);
+}
+.kairo .accounts-popup[hidden] { display: none; }
+.kairo .accounts-box {
+  display: flex; flex-direction: column; width: min(420px, 100%); max-height: 78%;
+  border: 1px solid var(--vscode-widget-border, var(--line2)); border-radius: 8px;
+  background: var(--vscode-editorWidget-background, var(--panel2));
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .45);
+}
+.kairo .accounts-head {
+  display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px;
+  border-bottom: 1px solid var(--line); flex: none;
+}
+.kairo .accounts-title { flex: 1; font-size: 12.5px; font-weight: 600; }
+.kairo .accounts-body { padding: 4px 12px 8px; overflow: auto; }
+.kairo .accounts-empty { margin: 10px 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.kairo .accounts-foot { padding: 6px 12px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10.5px; flex: none; }

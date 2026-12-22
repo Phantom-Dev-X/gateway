@@ -98,6 +98,13 @@ export function kairoHtml(webview: vscode.Webview, extensionUri: vscode.Uri, tex
       </section>
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
     </div>
+    <div class="accounts-popup" id="accountsPopup" hidden>
+      <div class="accounts-box" role="dialog" aria-label="DeepSeek accounts and Chrome profiles">
+        <div class="accounts-head"><span class="accounts-title">DeepSeek accounts</span><button class="iconbtn" id="accountsClose" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+        <div class="accounts-body" id="accountsBody"></div>
+        <div class="accounts-foot" id="accountsFoot"></div>
+      </div>
+    </div>
     <div class="panel-drop" id="panelDrop" hidden aria-hidden="true"><div class="panel-drop-card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/></svg><strong>Drop files to attach</strong><span>Images, logs, or any text file — they go with your next message</span></div></div>
     <div class="map-popup" id="mapPopup" hidden>
       <div class="map-popup-box" role="dialog" aria-label="Workspace map">

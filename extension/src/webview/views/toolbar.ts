@@ -18,7 +18,7 @@ export function initToolbar() {
     + `<label id="deepthinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="deepthinkToggle" checked style="margin-right:8px"><span><strong>DeepThink</strong><small>DeepSeek reasoning · on/off per request</small></span><span class="tick"></span></label>`
     + `<label id="metaThinkRow" class="modelopt" style="display:none;cursor:pointer"><input type="checkbox" id="metaThinkToggle" checked style="margin-right:8px"><span><strong>Thinking</strong><small>Meta AI · reasons before answering (+3-4s) · on/off per chat</small></span><span class="tick"></span></label>`
     + `<div id="metaConnectRow" class="modelopt" style="display:none"><button id="metaConnectBtn" type="button" class="connect-btn">Open Chrome &amp; connect Meta AI</button><small class="connect-note">One tap: your chosen profile hands its meta.ai login over. Needed for Thinking and for drawing pictures.</small></div>`
-    + `<div id="deepseekConnectRow" class="modelopt" style="display:none"><div id="deepseekAccountsSummary" class="accounts-summary"></div><button id="deepseekAddAccountBtn" type="button" class="connect-btn ghost">+ Connect another account</button><div id="deepseekLoginForm" class="ds-login" hidden><input id="deepseekLoginInput" type="text" placeholder="Paste the login JSON (DeepSeek bridge popup → Copy token)" aria-label="DeepSeek login JSON" /><div class="ds-login-actions"><button id="deepseekLoginCancel" type="button" class="ds-mini">Cancel</button><button id="deepseekLoginSave" type="button" class="connect-btn">Save login</button></div></div><button id="dsLinkBtn" type="button" class="connect-btn ghost ok">Link Chrome profiles</button><span class="tick"></span></div>`;
+    + `<div id="deepseekConnectRow" class="modelopt" style="display:none"><button id="accountsOpenBtn" type="button" class="ds-accounts-open"><span class="ds-accounts-open-title">DeepSeek accounts</span><span class="ds-accounts-open-count" id="accountsOpenCount">none linked</span><span class="ds-accounts-open-chev" aria-hidden="true">›</span></button><button id="deepseekAddAccountBtn" type="button" class="connect-btn ghost">+ Connect another account</button><div id="deepseekLoginForm" class="ds-login" hidden><input id="deepseekLoginInput" type="text" placeholder="Paste the login JSON (DeepSeek bridge popup → Copy token)" aria-label="DeepSeek login JSON" /><div class="ds-login-actions"><button id="deepseekLoginCancel" type="button" class="ds-mini">Cancel</button><button id="deepseekLoginSave" type="button" class="connect-btn">Save login</button></div></div><button id="dsLinkBtn" type="button" class="connect-btn ghost ok">Link Chrome profiles</button><span class="tick"></span></div>`;
   const dtToggle = document.getElementById("deepthinkToggle") as HTMLInputElement | null;
   if (dtToggle) dtToggle.addEventListener("change", () => send({ type: "deepseekThink", enabled: !!dtToggle.checked }));
   const mtToggle = document.getElementById("metaThinkToggle") as HTMLInputElement | null;
@@ -57,6 +57,19 @@ export function initToolbar() {
   });
 
   const dsLinkBtn = document.getElementById("dsLinkBtn") as HTMLButtonElement | null;
+  // The list has a home of its own now: one row in the menu opens it.
+  document.getElementById("accountsOpenBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    document.getElementById("modelDropdown")?.classList.remove("open");
+    openAccountsPopup();
+  });
+  document.getElementById("accountsClose")?.addEventListener("click", closeAccountsPopup);
+  document.getElementById("accountsPopup")?.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).id === "accountsPopup") closeAccountsPopup();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !(document.getElementById("accountsPopup")?.hidden ?? true)) { e.stopPropagation(); closeAccountsPopup(); }
+  }, true);
   if (dsLinkBtn) dsLinkBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     openLinkWizard(send);
@@ -257,6 +270,19 @@ function secsLeft(until: number): number {
   return Math.max(0, Math.round((until - Date.now()) / 1000));
 }
 
+/** The popup that holds the whole list, so the model menu stays a menu. */
+export function openAccountsPopup() {
+  const popup = document.getElementById("accountsPopup");
+  if (!popup) return;
+  popup.hidden = false;
+  paintPanel();
+  document.getElementById("accountsClose")?.focus();
+}
+export function closeAccountsPopup() {
+  const popup = document.getElementById("accountsPopup");
+  if (popup) popup.hidden = true;
+}
+
 export function renderDeepseekAccounts(accounts: DeepSeekAccountView[], queue?: DeepSeekQueueView | null) {
   panelAccounts = accounts || [];
   panelQueue = queue ?? null;
@@ -276,9 +302,17 @@ const STATUS_DOT: Record<string, string> = {
 };
 
 function paintPanel() {
-  const el = document.getElementById("deepseekAccountsSummary");
+  // The menu shows a one-line count; the list itself is in its own popup.
+  const count = document.getElementById("accountsOpenCount");
+  if (count) {
+    const ready = panelAccounts.filter((a) => a.status === "ready").length;
+    count.textContent = panelAccounts.length ? `${panelAccounts.length} linked · ${ready} ready` : "none linked";
+  }
+  const foot = document.getElementById("accountsFoot");
+  if (foot) foot.textContent = panelAccounts.length ? `${panelAccounts.length} account(s) in the rotation · newest first` : "";
+  const el = document.getElementById("accountsBody");
   if (!el) return;
-  if (!panelAccounts.length && !panelQueue) { el.textContent = ""; return; }
+  if (!panelAccounts.length && !panelQueue) { el.innerHTML = `<p class="accounts-empty">No DeepSeek account is linked yet. Use “+ Connect another account”, or “Link Chrome profiles” to pair the profiles you are already logged in with.</p>`; return; }
 
   const parts: string[] = [];
 

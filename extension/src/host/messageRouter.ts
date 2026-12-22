@@ -229,6 +229,8 @@ export async function routeMessage(host: KairoViewProvider, msg: FromWebview) {
         session: new LinkSession(deepseekAccounts.list().map((a) => a.id)),
         progress: [`Linking ${queue.length} profile(s) \u2014 keep other Chrome windows closed so the right one pairs.`],
         busy: true,
+        paired: {},
+        shared: [],
       };
       deepseekConnection.ensureListening();
       self.dsLinkAdvance();

@@ -678,6 +678,11 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     session: LinkSession;
     progress: string[];
     busy: boolean;
+    /** account id → the first Chrome profile that paired it in this run. Ten profiles logged into
+     *  one DeepSeek account are ONE account: say so instead of printing ten cheerful ticks. */
+    paired: Record<string, string>;
+    /** profile names that turned out to share an account already used in this run. */
+    shared: string[];
   } | null = null;
 
   private postDsLinkState() {
@@ -698,7 +703,11 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     const link = this.dsLink;
     if (!link) return;
     if (link.i >= link.queue.length) {
-      link.progress.push("All profiles linked \u2713 — done. You can close this panel.");
+      const accounts = Object.keys(link.paired).length;
+      const shared = link.shared.length;
+      link.progress.push(shared
+        ? `All profiles handled \u2713 \u2014 ${link.queue.length} Chrome profile(s), ${accounts} DeepSeek account(s). ${shared} profile(s) shared a login, so the rotation has ${accounts} slot(s), not ${link.queue.length}.`
+        : `All profiles linked \u2713 \u2014 ${accounts} DeepSeek account(s) in the rotation. Done; you can close this panel.`);
       link.busy = false;
       deepseekConnection.autoCloseNext = false;
       this.postDsLinkState();
@@ -746,7 +755,14 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
       deepseekAccounts.replaceByLabel(item.name, hit);
       deepseekAccounts.setProfile(hit, item.dir);
     } catch { /* */ }
-    link.progress.push(`\u2713 "${item.name}" linked`);
+    const first = link.paired[hit];
+    if (!first) {
+      link.paired[hit] = item.name;
+      link.progress.push(`\u2713 "${item.name}" linked`);
+    } else {
+      link.shared.push(item.name);
+      link.progress.push(`\u2713 "${item.name}" paired \u2014 it uses the same DeepSeek login as "${first}", so it shares that account instead of adding a slot. Log in to a different DeepSeek account inside this Chrome profile to add one.`);
+    }
     this.postDsLinkState();
     setTimeout(() => this.dsLinkAdvance(), 1500);
   }
