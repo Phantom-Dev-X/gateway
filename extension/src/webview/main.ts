@@ -12,7 +12,7 @@ import { $ } from "./core/dom";
 import { state, flushPersist, persistNow } from "./core/state";
 import { send, webviewState } from "./core/vscode";
 import { toast, muteToasts } from "./core/toast";
-import { showView, wireBackButtons, onViewChange } from "./core/views";
+import { showView, wireBackButtons, onViewChange, currentView } from "./core/views";
 import * as chat from "./chat/conversation";
 import { initComposer, addAttachment, clearAttachments, onVoiceState } from "./chat/composer";
 import { showWelcome } from "./chat/welcome";
@@ -54,7 +54,31 @@ function sendMessage(text: string) {
 
 /** Always allowed: a chat that is working keeps working in the background. */
 function newSession() {
+  // Pressed from the history or settings view, it must come back to the chat it just cleared.
+  showView("chatView");
   send({ type: "newChat" });
+  syncNewSession();
+}
+
+/**
+ * The + means "throw this chat away", which is nothing to do on a chat that has not started yet.
+ * Grey it out until a message exists, then let the transcript drive it back to life.
+ */
+function syncNewSession() {
+  const btn = $<HTMLButtonElement>("#newSessionBtn");
+  if (!btn) return;
+  const conv = $("#conversation");
+  const started = !!conv && !!conv.querySelector(".msg.user, .userbubble");
+  // Off the chat view the + is a way back to a fresh chat, so it stays live there.
+  const idle = !started && !state.busy && currentView() === "chatView";
+  btn.disabled = idle;
+  btn.title = idle ? "This is already a new chat" : "New session";
+}
+
+function watchNewSession() {
+  const conv = $("#conversation");
+  if (conv) new MutationObserver(syncNewSession).observe(conv, { childList: true, subtree: true });
+  syncNewSession();
 }
 
 /* ---------------- init ---------------- */
@@ -106,6 +130,17 @@ function init() {
       void navigator.clipboard.writeText(code).then(() => { copy.textContent = "Copied"; setTimeout(() => (copy.textContent = label), 1200); }, () => { copy.textContent = "Copy failed"; setTimeout(() => (copy.textContent = label), 1500); });
     }
   });
+  watchNewSession();
+  onViewChange(() => syncNewSession());
+  document.addEventListener("pointerdown", (e) => {
+    const b = (e.target as HTMLElement | null)?.closest<HTMLElement>("button");
+    if (!b || (b as HTMLButtonElement).disabled) return;
+    b.classList.remove("tap");
+    void b.offsetWidth;   // restart the animation even when pressed twice quickly
+    b.classList.add("tap");
+    window.setTimeout(() => b.classList.remove("tap"), 320);
+  }, true);
+
   window.addEventListener("beforeunload", flushPersist);
   window.addEventListener("message", (e) => onHost(e.data as ToWebview));
   send({ type: "ready" });
@@ -113,6 +148,7 @@ function init() {
 
 /** Turn finished or stopped: close every live element. */
 function closeTurn() {
+  syncNewSession();
   chat.endTurn();
   closeOpenQuestions();
   closeOpenTerminals();
@@ -156,6 +192,7 @@ function loadChat(id: string, entries: typeof state.entries, turns?: TurnView[],
   else showWelcome();
   renderFiles();
   chat.scrollDown(true);
+  syncNewSession();
 }
 
 /**

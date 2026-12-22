@@ -269,7 +269,13 @@ body.kairo:before { display: none; }               /* the grid haze */
 }
 .kairo .modebtn svg { width: 11px; height: 11px; }
 .kairo .modebtn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31)); color: var(--text); }
-.kairo .modebtn.active { background: none; color: var(--text); font-weight: 600; box-shadow: none; }
+.kairo .modebtn { border: 1px solid transparent; }
+.kairo .modebtn.active {
+  color: var(--vscode-button-foreground, #ffffff);
+  background: var(--vscode-button-background, #0078d4);
+  border-color: var(--vscode-button-background, #0078d4);
+  font-weight: 600;
+}
 .kairo .modelbtn {
   height: 22px; padding: 0 6px; border-radius: 4px; border: 0; background: none;
   font-size: 11.5px; color: var(--muted); gap: 4px;
@@ -506,3 +512,19 @@ body.kairo:before { display: none; }               /* the grid haze */
 }
 .kairo .menucount:empty { display: none; }
 .kairo .moremenu .menuitem { display: flex; align-items: center; gap: 8px; width: 100%; }
+
+/* 25. Press feedback: in a panel the view changes instantly, which reads as a dead button. */
+.kairo button { transition: background .12s ease, color .12s ease, border-color .12s ease, transform .1s ease; }
+.kairo button:active:not(:disabled) { transform: scale(.94); }
+.kairo button.tap { animation: kairoTap .3s ease-out both; }
+@keyframes kairoTap {
+  0% { transform: scale(.9); }
+  55% { transform: scale(1.05); }
+  100% { transform: scale(1); }
+}
+.kairo .iconbtn:disabled { opacity: .32; }
+.kairo .iconbtn:disabled:hover { background: none; color: var(--vscode-icon-foreground, var(--text)); }
+@media (prefers-reduced-motion: reduce) {
+  .kairo button.tap { animation: none; }
+  .kairo button:active:not(:disabled) { transform: none; }
+}

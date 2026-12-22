@@ -14,6 +14,7 @@ const html = fs.readFileSync(path.join(root, "src", "host", "webviewHtml.ts"), "
 const header = html.slice(html.indexOf('<header class="titlebar">'), html.indexOf("</header>") + "</header>".length)
   .replace("${SPARK}", `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg>`)
   .replace(">workspace<", ">deepseek_test<")
+  .replace('id="newSessionBtn"', 'id="newSessionBtn" disabled')   // nothing to clear yet
   .replace('class="dropdown moremenu" id="moreMenu"', 'class="dropdown moremenu open" id="moreMenu"')
   .replace('<span class="menucount" id="fileCountLabel"></span>', '<span class="menucount" id="fileCountLabel">3</span>');
 

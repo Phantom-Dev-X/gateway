@@ -24,7 +24,6 @@ export function initComposer(onSend: (text: string) => void) {
     setTimeout(() => { const b = $<HTMLButtonElement>("#stopButton"); if (b) { b.disabled = false; } syncSendButton(); }, 2500);
   }
   $("#attachBtn").addEventListener("click", () => send({ type: "attachImage" }));
-  $("#contextBtn").addEventListener("click", () => send({ type: "attachActiveFile" }));
   initVoice(input, grow);
 
   function submit() {
