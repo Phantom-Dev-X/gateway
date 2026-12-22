@@ -484,6 +484,8 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
    * login, a countdown while the profile rests).
    */
   private dsRotatorUnsub?: () => void;
+  /** Accounts already announced as parked, so the notice appears once each. */
+  private dsParkedSeen = new Set<string>();
 
   private dsAccountList(): DeepSeekAccountView[] {
     try {
@@ -679,7 +681,29 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     // Keep the profile panel live: any rotation state change (rest, park, queue) repaints.
     try { this.dsRotatorUnsub?.(); } catch { /* */ }
     let pending = false;
+    this.dsParkedSeen = new Set();
     this.dsRotatorUnsub = deepseekRotator.subscribe(() => {
+      // A profile that got parked mid-turn: say so once, and say who took over. The user needs to
+      // know a login/captcha is waiting for them, or the rotation silently shrinks.
+      try {
+        const parked = new Set(deepseekRotator.snapshot().filter((a) => a.blocked).map((a) => a.accountId));
+        for (const id of parked) {
+          if (this.dsParkedSeen.has(id)) continue;
+          this.dsParkedSeen.add(id);
+          const a = deepseekRotator.snapshot().find((x) => x.accountId === id)!;
+          const others = deepseekRotator.snapshot().filter((x) => !x.blocked && x.accountId !== id).length;
+          this.post({
+            type: "notice",
+            caption: a.blocked === "captcha" ? "Captcha — profile parked" : "Login invalidated — profile parked",
+            text: a.blocked === "captcha"
+              ? `“${a.label}” hit a captcha, so it is out of the rotation until you fix it: open that Chrome profile, solve the captcha, then tap Solved on its row.${others ? ` The other ${others} profile(s) carry on in the meantime.` : " No other profile is free right now, so Kairo will wait."}`
+              : `“${a.label}”'s login was invalidated, so it is out of the rotation until you paste a fresh token on its row (or re-link that profile).${others ? ` The other ${others} profile(s) carry on in the meantime.` : " No other profile is free right now, so Kairo will wait."}`,
+          });
+        }
+        for (const id of [...this.dsParkedSeen]) {
+          if (!parked.has(id)) { this.dsParkedSeen.delete(id); }
+        }
+      } catch { /* the panel still repaints */ }
       if (pending) return;
       pending = true;
       setTimeout(() => { pending = false; try { this.dsPostAccounts(); } catch { /* */ } }, 120);

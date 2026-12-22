@@ -62,6 +62,31 @@ export function detectVerify(root: string): string[] {
   return [];
 }
 
+const JS_FILE = /\.(m?js|cjs)$/i;
+const TS_FILE = /\.(ts|tsx|mts|cts)$/i;
+
+/**
+ * A check for projects that have no build system at all — a hand-written site, a folder of pages.
+ *
+ * Nothing here can type-check JSX without TypeScript installed, so the honest answers are: use the
+ * TypeScript that IS installed if there is one, otherwise `node --check` every changed JavaScript
+ * file (that catches syntax errors: a missing brace, a stray comma, a broken template literal).
+ * Returns "" when there is nothing truthful to run.
+ */
+export function fallbackCheckCommand(root: string, changed: string[]): string {
+  const files = [...new Set(changed.map((f) => String(f || "").replace(/\\/g, "/").trim()).filter(Boolean))];
+  const js = files.filter((f) => JS_FILE.test(f) && f === path.basename(f) ? true : JS_FILE.test(f));
+  const ts = files.filter((f) => TS_FILE.test(f));
+  const hasLocalTsc = exists(root, "node_modules/typescript/bin/tsc") || exists(root, "node_modules/.bin/tsc");
+  if ((ts.length || js.length) && hasLocalTsc) return "npx --no-install tsc --noEmit";
+  if (js.length) return js.slice(0, 12).map((f) => `node --check ${JSON.stringify(f)}`).join(" && ");
+  if (ts.length) {
+    // No TypeScript in the project: say so rather than pretend something checked it.
+    return "";
+  }
+  return "";
+}
+
 /** What to verify with: the saved file first, else what the project's files show. */
 export function loadVerify(root: string): VerifyInfo {
   if (!root) return { commands: [], source: "none" };

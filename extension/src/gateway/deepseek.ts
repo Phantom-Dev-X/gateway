@@ -1193,6 +1193,8 @@ export class DeepSeekConnection {
     /** Prebuilt prompt (corrections); skips prompt building and does not advance sentUpTo. */
     prompt?: string;
     thinking?: boolean;
+    /** The Chrome captcha rescue: only worth it when no other profile can take the turn. */
+    allowBrowserRescue?: boolean;
     signal?: AbortSignal;
     onThinking?: (delta: string) => void;
     onDelta?: (delta: string) => void;
@@ -1418,7 +1420,10 @@ export class DeepSeekConnection {
         // Rescue: send the same message through the real Chrome page (the bridge drives it),
         // where the user can solve the captcha; the reply comes back through the bridge.
         this.log({ ev: "turn.drop", chatId: opts.chatId, code: "EMPTY", hint, events: eventCount, promptChars: prompt.length });
-        const useFallback = !!this.onFallbackNeeded && opts.prompt == null;
+        // With other profiles in the rotation, a captcha is NOT worth stopping for: park this
+        // account and let the next one serve the turn. Opening a Chrome window and waiting two
+        // minutes for a human is only right when this is the only account there is.
+        const useFallback = !!this.onFallbackNeeded && opts.prompt == null && opts.allowBrowserRescue !== false;
         if (useFallback) {
           try { this.onFallbackNeeded!(st.sessionId || null); } catch { /* */ }
           const r = await this.sendViaBrowser(prompt, opts.thinking !== false && st.thinking !== false, st.sessionId || null, 240000, opts.signal);

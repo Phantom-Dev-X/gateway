@@ -98,7 +98,7 @@ import { loadOutput, viewText } from "../tools/outputStore";
 import { diffLines } from "diff";
 import { draftPlanSubject, parseReview, proposalSubject, reviewerModel, reviewMessages, reviewSchemaEvidence, reviewSubject, ReviewSubject, reviewThinking, stagePlanSubject } from "./review";
 import { turnReviewMessages } from "./turnReview";
-import { isTrivialCheck, loadVerify, saveVerify, verifyHits, VERIFY_FILE, VerifyInfo } from "./verify";
+import { fallbackCheckCommand, isTrivialCheck, loadVerify, saveVerify, verifyHits, VERIFY_FILE, VerifyInfo } from "./verify";
 import { modelLabel } from "../shared/models";
 import { DiagnosticsApi, EditProblemTracker } from "../tools/problems";
 import { vscodeDiagnosticsApi } from "../tools/editorTools";
@@ -1584,9 +1584,17 @@ export class AgentLoop {
           // Final check: the reply ends but the code changed since the last check, or the last check failed.
           if (mode === "build" && !opts?.stage && !opts?.reviewOnly && !opts?.quiet && !signal.aborted && (checkState === "needed" || checkState === "failed") && checkReminders < 2) {
             checkReminders++;
+            // No build system at all (a hand-written site): name a check that really exists instead
+            // of asking the model to invent one.
+            const fallbackCheck = verifyTracked && !verify.commands.length && verifyRoot
+              ? fallbackCheckCommand(verifyRoot, touched) : "";
             const checkNote = model === "META" && checkState === "needed" && verifyTracked && !verify.commands.length
               ? "[Kairo: final check] A file edit already succeeded. Do not repeat it. Check the edited files with get_problems and read_file as appropriate. Run an existing relevant check only if one applies; do not invent a command. If no meaningful check exists or diagnostics are unavailable, say so honestly. Report what the actual tool results show, not an earlier outdated answer. Return only the required JSON object."
-              : finalCheckPrompt(checkState, verifyTracked ? verify.commands : undefined, lastCheck) + (model === "META" ? " The edit already happened; do not repeat it. Use the actual recent tool results, not outdated answers. Return only the required JSON object." : "");
+              : finalCheckPrompt(checkState, verifyTracked ? verify.commands : undefined, lastCheck)
+                // A suggestion, not a saved command: say what would actually work here without
+                // claiming it is already the project's check.
+                + (fallbackCheck ? ` Kairo found a check that works here: \`${fallbackCheck}\` — run it with \"verify\": true and it becomes this project's check for every later request.` : "")
+                + (model === "META" ? " The edit already happened; do not repeat it. Use the actual recent tool results, not outdated answers. Return only the required JSON object." : "");
             const note: ChatMessage = { role: "user", content: checkNote };
             messages.push(note);
             this.history.push(note);

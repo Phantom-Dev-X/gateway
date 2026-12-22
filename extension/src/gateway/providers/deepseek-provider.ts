@@ -57,6 +57,11 @@ export class DeepSeekProvider implements ModelProvider {
     let usedLabel = "DeepSeek web";
     let first: DeepSeekTurnResult;
 
+    // One account means a captcha has to be solved by hand; several mean the next profile can
+    // simply take the turn, and the parked one waits for the user to fix it.
+    const poolSize = (() => { try { return deepseekRotator.snapshot().length; } catch { return 0; } })();
+    const allowBrowserRescue = poolSize <= 1;
+
     if (this.hasPool()) {
       const tried = new Set<string>();
       let lastErr: any = null;
@@ -84,7 +89,7 @@ export class DeepSeekProvider implements ModelProvider {
         deepseekRotator.lease(target.accountId);
         try {
           const result = await target.conn.turn({
-            chatId, messages, tools, thinking, signal,
+            chatId, messages, tools, thinking, signal, allowBrowserRescue,
             ...(images.length ? { files: images } : {}),
             onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
             onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },
@@ -122,7 +127,7 @@ export class DeepSeekProvider implements ModelProvider {
       deepseekRotator.lease("");
       try {
         first = await deepseekConnection.turn({
-          chatId, messages, tools, thinking, signal,
+          chatId, messages, tools, thinking, signal, allowBrowserRescue: true,
           ...(images.length ? { files: images } : {}),
           onThinking: (t) => { try { onReasoning?.(t); } catch { /* */ } },
           onDelta: (t) => { if (!tools.length) { try { onDelta(t); } catch { /* */ } } },

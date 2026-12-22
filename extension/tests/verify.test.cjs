@@ -140,3 +140,31 @@ test('final check reminders guide the model to inspect editor diagnostics and re
     assert.match(note, /do not infer build, UI, lint or test success from a type check/);
   }
 });
+
+/* ---------------- projects with no build system ---------------- */
+
+test('a hand-written site gets a real check: node --check for its JavaScript', () => {
+  const os = require('node:os');
+  const fsx = require('node:fs');
+  const pathx = require('node:path');
+  const root = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'kairo-static-'));
+  fsx.writeFileSync(pathx.join(root, 'index.html'), '<!doctype html>');
+  fsx.writeFileSync(pathx.join(root, 'app.js'), 'const a = 1;');
+  const cmd = verify.fallbackCheckCommand(root, ['index.html', 'app.js', 'styles.css']);
+  assert.match(cmd, /^node --check "app\.js"/, cmd);
+  // Nothing checkable changed → no invented command.
+  assert.equal(verify.fallbackCheckCommand(root, ['index.html', 'styles.css']), '');
+});
+
+test('installed TypeScript is used for a TSX project with no build script', () => {
+  const os = require('node:os');
+  const fsx = require('node:fs');
+  const pathx = require('node:path');
+  const root = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'kairo-tsx-'));
+  fsx.mkdirSync(pathx.join(root, 'node_modules', '.bin'), { recursive: true });
+  fsx.writeFileSync(pathx.join(root, 'node_modules', '.bin', 'tsc'), '');
+  assert.equal(verify.fallbackCheckCommand(root, ['src/App.tsx']), 'npx --no-install tsc --noEmit');
+  // No TypeScript installed and only TSX changed: nothing truthful to run.
+  const bare = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'kairo-tsx-bare-'));
+  assert.equal(verify.fallbackCheckCommand(bare, ['src/App.tsx']), '');
+});
