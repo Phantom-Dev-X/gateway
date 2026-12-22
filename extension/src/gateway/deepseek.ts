@@ -367,6 +367,121 @@ function withBriefing(prompt: string, existingMessages: number): string {
   return existingMessages > 1 ? `${prompt}\n\n${TEAM_BRIEFING}` : prompt;
 }
 
+/** Above this a first-contact prompt is a replay of every file body: send a digest instead. */
+const HANDOVER_TRIGGER_BYTES = 40_000;
+/** Same rule in turns: past this many, a fresh chat gets the digest rather than the transcript. */
+const HANDOVER_TRIGGER_MESSAGES = 24;
+/** The digest itself is bounded, so one long task cannot produce another long prompt. */
+const HANDOVER_DIGEST_CHARS = 6_000;
+
+/**
+ * A profile whose DeepSeek chat is new should not be handed the whole transcript. On a long task
+ * that transcript is mostly file bodies the model itself wrote, which is exactly what makes the
+ * prompt enormous and the reply slow. This builds a compact record instead: what was asked, what
+ * was touched, what failed, and the newest turns. The workspace is the source of truth, and the
+ * model can read any file it needs.
+ */
+export function handoverDigest(messages: any[], names: Map<string, string>): string {
+  const requests: string[] = [];
+  const files = new Map<string, { writes: number; edits: number }>();
+  const commands: string[] = [];
+  let lastNote = "";
+
+  for (const m of messages) {
+    if (!m) continue;
+    if (m.role === "user") {
+      const text = textOf(m.content).replace(/\s+/g, " ").trim();
+      if (text && !/^\[Kairo(\s|:|\])/.test(text)) requests.push(text.slice(0, 140));
+    }
+    if (m.role === "assistant") {
+      for (const tc of m.tool_calls || []) {
+        const name = tc?.function?.name || "";
+        let args: any = {};
+        try { args = JSON.parse(tc?.function?.arguments || "{}"); } catch { args = {}; }
+        const path = typeof args?.path === "string" ? args.path : "";
+        if (path && (name === "write_file" || name === "edit_file")) {
+          const f = files.get(path) || { writes: 0, edits: 0 };
+          if (name === "write_file") f.writes += 1; else f.edits += 1;
+          files.set(path, f);
+        }
+        if (name === "run_command" && typeof args?.command === "string") commands.push(args.command.replace(/\s+/g, " ").slice(0, 90));
+      }
+      const text = textOf(m.content).replace(/\s+/g, " ").trim();
+      if (text) lastNote = text.slice(0, 300);
+    }
+  }
+
+  const lines = [
+    "WORK SO FAR — a compact record of this task. The full transcript was not resent (it is mostly file bodies, which is what makes these chats slow). The files on disk are current: read one when you need its exact text.",
+  ];
+  if (requests.length) {
+    lines.push("", "Requests, in order:");
+    requests.slice(-8).forEach((r, i) => lines.push(`${i + 1}. ${r}`));
+  }
+  if (files.size) {
+    lines.push("", "Files created or edited (the workspace holds the current content):");
+    for (const [path, f] of [...files].slice(-20)) {
+      lines.push(`- ${path} — ${[f.writes ? `written ${f.writes}x` : "", f.edits ? `edited ${f.edits}x` : ""].filter(Boolean).join(", ")}`);
+    }
+  }
+  if (commands.length) {
+    lines.push("", "Commands run:", ...commands.slice(-6).map((c) => `- ${c}`));
+  }
+  if (lastNote) lines.push("", `Last thing you said: ${lastNote}`);
+  return lines.join("\n").slice(0, HANDOVER_DIGEST_CHARS);
+}
+
+/** The conversation a fresh chat gets: instructions, the original ask, the digest, the newest turns. */
+export function handoverConversation(messages: any[]): any[] {
+  const system = messages.filter((m) => m?.role === "system");
+  const rest = messages.filter((m) => m?.role === "system" ? false : true);
+  if (!rest.length) return messages;
+  const digest = handoverDigest(messages, toolNameMap(messages));
+  const firstUser = rest.find((m) => m?.role === "user");
+  const kept = rest.slice(-4);
+  const out: any[] = [...system];
+  if (firstUser && !kept.includes(firstUser)) {
+    out.push({ role: "user", content: textOf(firstUser.content).slice(0, 600) });
+    out.push({ role: "assistant", content: "[Kairo: the original request, kept for context.]" });
+  }
+  out.push({ role: "user", content: digest });
+  out.push({ role: "assistant", content: "[Kairo: noted. Continuing from the record; reading files only as needed.]" });
+  for (const m of kept) {
+    if (m?.role === "tool") {
+      const body = textOf(m.content);
+      out.push({ ...m, content: body.length > 1200 ? `${body.slice(0, 1200)}\n…[trimmed: read_output with its id for the rest]` : body });
+    } else if (m?.role === "assistant") {
+      const calls = (m.tool_calls || []).map((tc: any) => ({ ...tc, function: { ...tc.function, arguments: String(tc?.function?.arguments || "").slice(0, 400) } }));
+      out.push({ ...m, content: textOf(m.content).slice(0, 800), ...(calls.length ? { tool_calls: calls } : {}) });
+    } else out.push(m);
+  }
+  return out;
+}
+
+/** First contact: the full contract, but a digest instead of a replayed transcript when it is big. */
+export function firstContactPrompt(messages: any[], tools: any[]): string {
+  // A long task never gets a replayed transcript: past this many turns the digest is both faster
+  // and the thing that keeps the prompt the same size however many files were written.
+  if (messages.length > HANDOVER_TRIGGER_MESSAGES) {
+    return withBriefing(buildChatGPTPrompt(handoverConversation(messages), tools), messages.length);
+  }
+  // buildChatGPTPrompt THROWS once the transport limit is passed, so the size cannot be measured
+  // afterwards: a long task must fall back to the digest instead of failing the whole turn.
+  let full: string | null = null;
+  try {
+    full = buildChatGPTPrompt(messages, tools);
+  } catch {
+    full = null;
+  }
+  if (full && Buffer.byteLength(full, "utf8") <= HANDOVER_TRIGGER_BYTES) return withBriefing(full, messages.length);
+  return withBriefing(buildChatGPTPrompt(handoverConversation(messages), tools), Math.max(2, messages.length));
+}
+
+/** True when a prompt was built from the handover digest rather than the full transcript. */
+export function isHandoverPrompt(prompt: string): boolean {
+  return prompt.includes("WORK SO FAR —");
+}
+
 function formatFooter(_tools: unknown[]): string {
   return [
     "",
@@ -1039,15 +1154,15 @@ export class DeepSeekConnection {
         prompt = buildWrapPrompt(messages, opts.tools || [], wrappedAt);
       } else {
         // First contact for this profile's chat: full contract + standing team note.
-        prompt = withBriefing(buildChatGPTPrompt(messages, opts.tools || []), messages.length);
+        prompt = firstContactPrompt(messages, opts.tools || []);
       }
     } else if (st.sentUpTo === 0) {
       // nothing has landed yet (earlier sends were dropped) — send the full contract again
-      prompt = withBriefing(buildChatGPTPrompt(messages, opts.tools || []), messages.length);
+      prompt = firstContactPrompt(messages, opts.tools || []);
     } else if (needsFullPrompt(messages.length, st.sentUpTo)) {
       // Same history as the last send (a request re-sent after a failure, or one edited in place):
       // the delta would be empty, so the model would answer with nothing new in front of it.
-      prompt = withBriefing(buildChatGPTPrompt(messages, opts.tools || []), messages.length);
+      prompt = firstContactPrompt(messages, opts.tools || []);
     } else if (messages.length > st.sentUpTo) {
       prompt = buildDeltaPrompt(messages.slice(st.sentUpTo), opts.tools || [], toolNameMap(messages));
     } else {
@@ -1055,6 +1170,9 @@ export class DeepSeekConnection {
       wrappedAt = 60;
       st.wrapPending = true;
       prompt = buildWrapPrompt(messages, opts.tools || [], wrappedAt);
+    }
+    if (isHandoverPrompt(prompt)) {
+      this.log({ ev: "turn.handover", chatId: opts.chatId, messages: messages.length, bytes: Buffer.byteLength(prompt, "utf8") });
     }
     const toolNames = (opts.tools || []).map((t: any) => t?.function?.name).filter(Boolean).join(",");
 

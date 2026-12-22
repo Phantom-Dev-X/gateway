@@ -691,3 +691,69 @@ test("Stop cancels the captcha rescue wait immediately (AbortError)", async () =
   conn.dispose();
 });
 
+
+/* ---------------- first contact on a long task: digest, not a replay ---------------- */
+
+function longHistory() {
+  const big = 'const x = 1;\n'.repeat(3000); // ~39 KB of file body
+  const msgs = [
+    { role: 'system', content: 'SYSTEM CONTRACT' },
+    { role: 'user', content: 'Build me a timer web app with stats and a dark theme.' },
+  ];
+  for (let i = 0; i < 20; i++) {
+    msgs.push({ role: 'assistant', content: `Step ${i}: writing the page.`, tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: `app${i}.html`, content: big }) } }] });
+    msgs.push({ role: 'tool', tool_call_id: `c${i}`, content: big });
+  }
+  msgs.push({ role: 'assistant', content: 'Finished the markup; tests still failing on the timer reset.', tool_calls: [{ id: 'c9', type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ command: 'npm test' }) } }] });
+  msgs.push({ role: 'tool', tool_call_id: 'c9', content: 'FAIL: reset leaves the display at 00:01' });
+  msgs.push({ role: 'user', content: 'Fix the reset bug.' });
+  return msgs;
+}
+
+test('handover digest names the files and requests but carries no file bodies', () => {
+  const msgs = longHistory();
+  const digest = ds.handoverDigest(msgs, ds.toolNameMap(msgs));
+  assert.match(digest, /WORK SO FAR/);
+  assert.match(digest, /app0\.html — written 1x/);
+  assert.match(digest, /npm test/);
+  assert.match(digest, /Fix the reset bug\./);
+  assert.ok(digest.length <= 6000);
+  assert.ok(!digest.includes('const x = 1;'));
+});
+
+test('a transcript too large for the transport falls back to the digest instead of failing', () => {
+  const msgs = longHistory();
+  // This history blows the 60 KB browser-transport limit if it is replayed in full; before the
+  // fallback the whole turn failed with "This request is too large…".
+  const prompt = ds.firstContactPrompt(msgs, []);
+  assert.ok(Buffer.byteLength(prompt, 'utf8') < 60000, `prompt ${Buffer.byteLength(prompt, 'utf8')} bytes`);
+  assert.equal(ds.isHandoverPrompt(prompt), true);
+  assert.match(prompt, /SYSTEM CONTRACT/);
+  assert.match(prompt, /WORK SO FAR/);
+  assert.match(prompt, /Fix the reset bug\./);
+  assert.match(prompt, /app19\.html/);
+  assert.match(prompt, /TEAM CONTEXT/);
+  // Only the newest turns survive, trimmed: no long replayed bodies anywhere.
+  assert.ok(Buffer.byteLength(prompt, 'utf8') < 20000, `${Buffer.byteLength(prompt, 'utf8')} bytes`);
+});
+
+test('a short task still gets the ordinary full first-contact prompt', () => {
+  const msgs = [
+    { role: 'system', content: 'SYSTEM CONTRACT' },
+    { role: 'user', content: 'hello there' },
+    { role: 'assistant', content: 'Hi. What are we building?' },
+  ];
+  const prompt = ds.firstContactPrompt(msgs, []);
+  assert.match(prompt, /hello there/);
+  assert.ok(!prompt.includes('WORK SO FAR'));
+});
+
+test('handover keeps the system message and the newest turns verbatim-ish', () => {
+  const msgs = longHistory();
+  const conv = ds.handoverConversation(msgs);
+  assert.equal(conv[0].content, 'SYSTEM CONTRACT');
+  assert.equal(conv.at(-1).role, 'user');
+  assert.match(conv.at(-1).content, /Fix the reset bug/);
+  const bytes = Buffer.byteLength(JSON.stringify(conv), 'utf8');
+  assert.ok(bytes < Buffer.byteLength(JSON.stringify(msgs), 'utf8') / 20, `digest ${bytes} vs full`);
+});
