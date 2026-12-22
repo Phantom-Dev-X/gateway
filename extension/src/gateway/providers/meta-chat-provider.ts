@@ -1,7 +1,7 @@
 import { buildDeltaPrompt, toolNameMap } from "../deepseek";
 import { parseDeepSeekActionReply } from "../deepseek-reply";
 import { createHash } from "crypto";
-import { anonLog, closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
+import { anonLog, anonToolsNote, compactAnonTools, closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
 import type { ModelBackend } from "../../shared/models";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
 
@@ -215,15 +215,31 @@ export class MetaChatProvider implements ModelProvider {
       }
     };
 
+      // meta.ai refuses an anonymous message much past ~16 k characters, and the tool list is most of it.
+      // The anonymous turn therefore carries a schema budget: the tools a coding turn needs, with prose
+      // trimmed, and every other tool named in one line so it stays callable.
+      const packed = this.config.backend === "meta_anon" ? compactAnonTools(tools as any[]) : null;
+      const sendTools = packed ? (packed.tools as any) : tools;
+      const toolsTail = packed ? anonToolsNote(packed.demoted) : "";
+      if (packed) {
+        try {
+          anonLog("anon_prompt_sizes", {
+            ok: true, stage: "ask",
+            detail: `${buildPrompt(messages, tools as any).length} chars with full tools, ` +
+              `${buildPrompt(messages, sendTools).length + toolsTail.length} chars for the anonymous turn ` +
+              `(${sendTools.length} schemas, ${packed.demoted.length} tools named only)`,
+          });
+        } catch { /* measuring must never break a turn */ }
+      }
     try {
       // ---- the turn itself: full prompt for a new conversation, delta when it continues ----
       let prompt: string;
       let nextSentUpTo: number;
       if (fresh) {
-        prompt = buildPrompt(messages, tools) + FILE_NOTE + META_NOTE;
+        prompt = buildPrompt(messages, sendTools) + toolsTail + FILE_NOTE + META_NOTE;
         nextSentUpTo = messages.length;
       } else {
-        prompt = withDeltaNote(messages.slice(st.sentUpTo), tools);
+        prompt = withDeltaNote(messages.slice(st.sentUpTo), sendTools);
         nextSentUpTo = messages.length;
       }
 
@@ -232,6 +248,16 @@ export class MetaChatProvider implements ModelProvider {
       // Meta accepted the turn, so these images are now in the conversation: never send them again.
       markSent(sending);
       let parsed = attempt(reply);
+      // "{"answer":"Hey — what are we building?"}" is a chat answer, not a broken action. Accept it
+      // before the correction round: correcting a friendly sentence just burns the turn.
+      const answered = parsed instanceof Error ? answerFromJson(reply) : null;
+      if (answered) {
+        callbacks.onRoute?.(routeFor(this.config) as any);
+        callbacks.onDelta(answered);
+        st.sentUpTo = nextSentUpTo;
+        return { content: answered, reasoning: "", nativeReasoning: sawReasoning, tool_calls: [], finish_reason: "stop",
+          route: routeFor(this.config) as any, modelName: this.config.modelName };
+      }
 
       // ---- a reply that stopped mid-file: finish it in pieces rather than lose the turn ----
       // The reply is the judge of how the pieces join: a continuation may repeat the tail it
@@ -278,7 +304,7 @@ export class MetaChatProvider implements ModelProvider {
         // asked about an image that is no longer in front of it.
         st.sentImages.clear();
         const rebuildImages = unsent();
-        reply = await ask(buildPrompt(messages, tools) + FILE_NOTE + META_NOTE, null, rebuildImages);
+        reply = await ask(buildPrompt(messages, sendTools) + toolsTail + FILE_NOTE + META_NOTE, null, rebuildImages);
         markSent(rebuildImages);
         nextSentUpTo = messages.length;
         parsed = attempt(reply);
@@ -286,8 +312,9 @@ export class MetaChatProvider implements ModelProvider {
 
       if (parsed instanceof Error) {
         // It answered in words instead of the harness format — that is still an answer. Show it
-        // rather than an error wall: nothing ran, but the user gets what the model said.
-        const prose = usableProse(reply);
+        // rather than an error wall: nothing ran, but the user gets what the model said. A reply that
+        // IS JSON but only carries "answer" (no actions) is an answer too, not an invalid action.
+        const prose = answerFromJson(reply) || usableProse(reply);
         if (prose) {
           callbacks.onRoute?.(routeFor(this.config) as any);
           if (prose) callbacks.onDelta(prose);
@@ -406,6 +433,25 @@ function isMetaRefusal(err: any): boolean {
 /** The route label the chat shows for this transport. */
 function routeFor(config: { backend: string; label: string }) {
   return { group: config.backend.toUpperCase(), label: config.label };
+}
+
+/**
+ * A JSON reply that carries an answer and no actions is a chat answer, not a broken action response.
+ * Meta does this when it decides the message was small talk ("{"answer":"Hey — what are we building?"}"),
+ * and reporting that as "invalid action response" tells the user nothing.
+ */
+export function answerFromJson(text: string): string | null {
+  const body = String(text || "").trim().replace(/^```[a-z]*\s*/i, "").replace(/```$/, "").trim();
+  if (!body.startsWith("{")) return null;
+  try {
+    const o = JSON.parse(body);
+    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+    if (Array.isArray(o.actions) && o.actions.length) return null;
+    const status = String(o.status || "").toLowerCase();
+    if (status && !["complete", "final", "done", "answer"].includes(status)) return null;
+    const said = [o.answer, o.message, o.content, o.reply, o.text].find((v) => typeof v === "string" && v.trim().length >= 15);
+    return said ? said.trim() : null;
+  } catch { return null; }
 }
 
 /**

@@ -227,37 +227,6 @@ export async function probeAnon(timeoutMs = 60_000, opts: { chars?: number } = {
 }
 
 /**
- * Send a real-size prompt the way Kairo now sends it — as several messages under the guest ceiling —
- * and report what came back. This is the test for "does the long turn work when it is not one blast".
- */
-export async function probeAnonChunked(prompt: string, timeoutMs = 240_000): Promise<{ ok: boolean; kind: string; detail: string; pieces: number }> {
-  const pieces = splitForChunks(prompt);
-  const client = new AnonMetaChat();
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  (timer as any)?.unref?.();
-  const started = Date.now();
-  try {
-    const reply = await client.ask(prompt, { signal: ctl.signal, mode: "instant" });
-    const text = String(reply.text || "");
-    const looksJson = /\{/.test(text) && /"status"|"answer"|"actions"/.test(text);
-    const detail = `${pieces.length} message(s), at most ${anonChunkChars} chars each, answered in ${Date.now() - started} ms · ` +
-      `${looksJson ? "reply looks like Kairo's JSON" : "reply is not JSON"}: ${JSON.stringify(text.replace(/\s+/g, " ").slice(0, 140))}`;
-    anonLog("anon_chunked_probe", { ok: true, code: looksJson ? "ok_json" : "ok_not_json", detail });
-    return { ok: true, kind: looksJson ? "ok_json" : "ok_not_json", detail, pieces: pieces.length };
-  } catch (err: any) {
-    if (ctl.signal.aborted) return { ok: false, kind: "timeout", detail: `${pieces.length} message(s), no answer within ${Math.round(timeoutMs / 1000)} s`, pieces: pieces.length };
-    const raw = String(err?.message || err || "").replace(/\s+/g, " ").trim();
-    const kind = anonFailureKind(raw);
-    anonLog("anon_chunked_probe", { ok: false, code: kind, detail: raw.slice(0, 380) });
-    return { ok: false, kind, detail: raw.slice(0, 380), pieces: pieces.length };
-  } finally {
-    clearTimeout(timer);
-    try { client.close?.(); } catch { /* */ }
-  }
-}
-
-/**
  * Turn a raw anonymous-transport failure into something the user can act on.
  *
  * The one that matters most: meta.ai answers `createTempUser` with 403 "This service is not
@@ -289,37 +258,68 @@ export function explainAnonError(err: unknown, promptChars = 0): string {
 }
 
 /**
- * How much text one anonymous message may carry.
+ * Anonymous guests get a hard-ish ceiling on one message (measured: ~8 900 characters always passed,
+ * 17 781 did not), and the tool list is what makes Kairo's first message enormous — 36 schemas are
+ * 37 199 characters, more than half of it descriptions.
  *
- * Measured on a real machine: a 17 781-character slice of Kairo's prompt was refused while its 17 782-
- * character sibling, sent seconds later on the same channel, was accepted — and 8 890-character slices
- * always passed. That is a guest size limit with a fuzzy edge, not a banned word, so long turns are cut
- * into pieces comfortably under it instead of being sent once and refused.
+ * So the anonymous backend sends the schemas a coding turn actually needs, and lists the rest by name:
+ * every tool stays callable, because Kairo dispatches on the name, but only the important ones take up
+ * room. Types, enums and `required` are never touched — only prose.
  */
-let anonChunkChars = 8_000;
-export function setAnonChunkChars(n: number): void { anonChunkChars = Math.max(1_000, Math.min(60_000, Math.floor(n) || 8_000)); }
-export function anonChunkLimit(): number { return anonChunkChars; }
+const PRIORITY = ["read_file", "edit_file", "write_file", "run_command", "list_files", "search_files", "search_code", "find_symbol", "get_problems"];
+const KEEP_MORE: Record<string, number> = { read_file: 200, edit_file: 200, write_file: 160, run_command: 160, search_files: 140 };
 
-/**
- * Cut a prompt into pieces no longer than `limit`, at line breaks where possible, so a tool schema or a
- * paragraph is not split mid-word. Nothing is dropped and the order is kept.
- */
-export function splitForChunks(text: string, limit = anonChunkChars): string[] {
-  if (text.length <= limit) return [text];
-  const out: string[] = [];
-  let rest = text;
-  while (rest.length > limit) {
-    const window = rest.slice(0, limit);
-    const at = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(". "));
-    const cut = at > limit * 0.6 ? at + 1 : limit;
-    out.push(rest.slice(0, cut));
-    rest = rest.slice(cut);
+/** How much room the schemas may take, in characters, before the rest become names only. */
+export const ANON_SCHEMA_BUDGET = 5_000;
+
+export function compactAnonTools<T extends { type: string; function: { name: string; description?: string; parameters?: any } }>(
+  tools: T[],
+  budget = ANON_SCHEMA_BUDGET,
+): { tools: T[]; demoted: string[] } {
+  const stripParams = (node: any): any => {
+    if (!node || typeof node !== "object") return node;
+    const out: any = Array.isArray(node) ? [...node] : { ...node };
+    if (!Array.isArray(out)) delete out.description;
+    if (out.properties) out.properties = Object.fromEntries(Object.entries(out.properties).map(([k, v]) => [k, stripParams(v)]));
+    if (out.items) out.items = stripParams(out.items);
+    if (Array.isArray(out.anyOf)) out.anyOf = out.anyOf.map(stripParams);
+    return out;
+  };
+  const short = (name: string, description: string) => {
+    const flat = String(description || "").replace(/\s+/g, " ").trim();
+    const limit = KEEP_MORE[name] ?? 110;
+    if (flat.length <= limit) return flat;
+    const sentence = flat.slice(0, limit).match(/^[\s\S]*[.!?](?=\s|$)/);
+    if (sentence) return sentence[0];
+    const cut = flat.slice(0, limit);
+    const space = cut.lastIndexOf(" ");
+    return (space > limit * 0.5 ? cut.slice(0, space) : cut).trim();
+  };
+  // Priority tools first, then whatever else this turn offers (plan mode, stages, read-only modes).
+  const rank = (n: string) => { const i = PRIORITY.indexOf(n); return i === -1 ? PRIORITY.length : i; };
+  const ordered = [...tools].sort((a, b) => rank(a.function.name) - rank(b.function.name));
+  const kept: T[] = [];
+  const demoted: string[] = [];
+  let used = 0;
+  for (const t of ordered) {
+    const compact = {
+      ...t,
+      function: { ...t.function, description: short(t.function.name, t.function.description || ""), parameters: stripParams(t.function.parameters) },
+    } as T;
+    const size = JSON.stringify(compact).length;
+    if (used + size <= budget) { kept.push(compact); used += size; }
+    else demoted.push(t.function.name);
   }
-  if (rest.length) out.push(rest);
-  return out;
+  return { tools: kept, demoted };
 }
 
-/** The prompt of the most recent anonymous send, in memory only, for bisecting a refusal. */
+/** The one-line list of tools that are callable but were not given a schema. */
+export function anonToolsNote(demoted: string[]): string {
+  if (!demoted.length) return "";
+  return `\n\nOther tools exist and can be called by name with the arguments you would expect: ${demoted.join(", ")}.`;
+}
+
+/** The prompt of the most recent anonymous send, in memory only, for bisecting a refusal. *//** The prompt of the most recent anonymous send, in memory only, for bisecting a refusal. */
 let lastPromptText = "";
 export function lastAnonPrompt(): string { return lastPromptText; }
 
@@ -493,35 +493,6 @@ export class AnonMetaChat implements MetaAnonClient {
     // Kept in memory only, and only so a refusal can be bisected against the exact text that was
     // refused. It is never written to the diagnostic log or sent anywhere but meta.ai.
     lastPromptText = prompt.slice(0, 400_000);
-    // A guest message has a soft ceiling around 10-16 k characters, so a long prompt is sent as several
-    // messages in the SAME conversation: the model still sees one request, Meta never sees one huge send.
-    const pieces = splitForChunks(prompt);
-    if (pieces.length > 1) {
-      anonLog("anon_chunked", { ok: true, stage: "ask", code: `pieces_${pieces.length}`, detail: `${prompt.length} chars in ${pieces.length} messages of at most ${anonChunkChars}` });
-      let rawLast: any;
-      let cid: string | null | undefined = options.conversationId;
-      for (let i = 0; i < pieces.length; i++) {
-        const isLast = i === pieces.length - 1;
-        const head = isLast
-          ? `(Part ${i + 1} of ${pieces.length}. That is the end of the message: answer the request now, in the required JSON format only.)\n`
-          : `(Part ${i + 1} of ${pieces.length} of one message. Do not answer yet — the rest follows.)\n`;
-        const tail = isLast ? "" : "";
-        const step: any = { ...options, ...(cid ? { conversationId: cid } : {}), ...(i === 0 && options.files ? { files: options.files } : { files: undefined }) };
-        try {
-          rawLast = await chat.complete(head + pieces[i] + tail, step);
-        } catch (err: any) {
-          if (opts.signal?.aborted) throw err;
-          const rawErr = String(err?.message || err || "").slice(0, 400);
-          anonLog("anon_failed", { ok: false, stage: `chunk_${i + 1}_of_${pieces.length}`, code: anonFailureKind(rawErr), detail: `${pieces[i].length} chars · ${rawErr}` });
-          throw new Error(explainAnonError(err, pieces[i].length));
-        }
-        cid = chat._lastResponse?.conversationId || cid;
-      }
-      const text0 = typeof rawLast === "string" ? rawLast : JSON.stringify(rawLast);
-      this.lastRaw = text0;
-      const fixed0 = repairJsonText(text0);
-      return { text: fixed0.text, repaired: fixed0.repaired, conversationId: chat._lastResponse?.conversationId || null };
-    }
     let raw: any;
     const size = `${prompt.length} chars · ${opts.files?.length || 0} file(s) · ${opts.conversationId ? "reply" : "first"} message · ${opts.mode || "default"}`;
     try {

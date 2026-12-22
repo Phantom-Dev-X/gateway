@@ -682,31 +682,52 @@ test('everything refused while the control passes is called content, not size', 
   assert.ok(r.sends.some((x) => x.control && x.ok), "the passing control is in the report");
 });
 
-/* ---------------- long turns go out in pieces under the guest ceiling ---------------- */
+/* ---------------- the anonymous ceiling is solved by compacting, not by splitting ---------------- */
 
-test('the splitter keeps every character, in order, under the ceiling', () => {
-  const { splitForChunks } = load(`export { splitForChunks } from "./src/gateway/meta-anon";`);
-  const text = Array.from({ length: 400 }, (_, i) => `line ${i}: some ordinary instruction text here.`).join("\n");
-  const parts = splitForChunks(text, 2000);
-  assert.ok(parts.length > 1);
-  assert.equal(parts.join(""), text, "nothing is dropped or reordered");
-  assert.ok(parts.every((p) => p.length <= 2000), "every piece is under the ceiling");
-  assert.ok(parts.slice(0, -1).every((p) => p.endsWith("\n") || p.endsWith(" ")), "pieces end at a break, not mid-word");
-  assert.deepEqual(splitForChunks("short", 2000), ["short"], "a small prompt is untouched");
+test('the anonymous turn gets a schema budget: the tools a coding turn needs, the rest by name', () => {
+  const { compactAnonTools, anonToolsNote } = load(`export { compactAnonTools, anonToolsNote } from "./src/gateway/meta-anon";`);
+  const { TOOL_DEFS } = load(`export { TOOL_DEFS } from "./src/tools/definitions";`);
+  const { buildChatGPTPrompt } = require("../src/gateway/chatgpt-prompt.cjs");
+  const msgs = [{ role: "user", content: "read notes.txt" }];
+  const full = buildChatGPTPrompt(msgs, TOOL_DEFS).length;
+  const { tools: small, demoted } = compactAnonTools(TOOL_DEFS);
+  const compact = buildChatGPTPrompt(msgs, small).length + anonToolsNote(demoted).length;
+  assert.ok(full > 30000, `the full list really is ${full} chars`);
+  assert.ok(compact < 8000, `the anonymous turn is ${compact} chars, under the guest ceiling`);
+  assert.ok(small.length >= 5, "enough schemas to do real work remain");
+  assert.ok(demoted.length >= 20, "the expensive tail is named only");
+  // Every tool is still callable: either it has a schema, or it is in the by-name list.
+  for (const t of TOOL_DEFS) {
+    const named = small.some((x) => x.function.name === t.function.name);
+    assert.ok(named || demoted.includes(t.function.name), `${t.function.name} is still reachable`);
+  }
+  // Schema detail that changes behaviour must survive for the tools that keep a schema.
+  for (const kept of small) {
+    const original = TOOL_DEFS.find((t) => t.function.name === kept.function.name);
+    assert.deepEqual(kept.function.parameters.required, original.function.parameters.required, `${kept.function.name} keeps required`);
+  }
+  // The first sentence is what survives, and it must still say what the tool does.
+  const readFile = small.find((t) => t.function.name === "read_file");
+  assert.ok(readFile, "read_file keeps a schema");
+  assert.match(readFile.function.description, /read the contents of one file/i);
+  assert.ok(readFile.function.description.length <= 200, "and it is still bounded");
 });
 
-test('a long prompt goes out as several messages in one conversation and the last one asks for the answer', async () => {
-  const { AnonMetaChat } = load(`export { AnonMetaChat } from "./src/gateway/meta-anon";`);
-  const calls = [];
-  const fake = { _lastResponse: { conversationId: "c1" }, close() {}, complete: async (p, o) => { calls.push({ p, o }); fake._lastResponse = { conversationId: "c1" }; return JSON.stringify({ status: "complete", answer: "done" }); } };
-  const client = new AnonMetaChat(() => ({ AnonChat: function () { return fake; } }));
-  const prompt = "instruction. ".repeat(2000); // ~26 000 chars
-  const r = await client.ask(prompt, { signal: new AbortController().signal, mode: "instant" });
-  assert.ok(calls.length >= 4, `sent in ${calls.length} messages`);
-  assert.ok(calls.every((c) => c.p.length <= 8_400), "no message is a blast");
-  assert.match(calls[0].p, /Part 1 of \d+/);
-  assert.match(calls[0].p, /Do not answer yet/);
-  assert.match(calls.at(-1).p, /answer the request now/i);
-  assert.equal(calls[1].o.conversationId, "c1", "the pieces share one conversation");
-  assert.equal(r.text.includes("done"), true);
+test('a JSON reply with an answer and no actions is shown, not reported as an invalid action', async () => {
+  const { answerFromJson } = load(`export { answerFromJson } from "./src/gateway/providers/meta-chat-provider";`);
+  assert.equal(answerFromJson('{"answer":"Hey — I\'m here. What are we building in this workspace today?"}'), "Hey — I'm here. What are we building in this workspace today?");
+  assert.equal(answerFromJson('{"status":"complete","answer":"All done, nothing to run."}'), "All done, nothing to run.");
+  assert.equal(answerFromJson('{"status":"needs_results","message":"Reading the file.","actions":[{"action":"read_file","arguments":{"path":"a"}}]}'), null, "a real action reply is untouched");
+  assert.equal(answerFromJson("just prose"), null);
+  assert.equal(answerFromJson('{"answer":"hi"}'), null, "too short to be an answer");
+});
+
+test('an anonymous reply of that shape finishes the turn instead of failing it', async () => {
+  const p = providerWith([['{"answer":"Hey — I\'m here. What are we building in this workspace today?"}']]);
+  const { done, seen } = await call(p);
+  const r = await done;
+  assert.match(r.content, /What are we building/);
+  assert.equal(r.finish_reason, "stop");
+  assert.equal(r.tool_calls.length, 0);
+  assert.equal(seen.deltas.join(""), r.content);
 });
