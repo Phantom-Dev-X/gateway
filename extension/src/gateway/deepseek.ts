@@ -66,6 +66,21 @@ export function redactLogin(login: DeepSeekLogin | undefined): Record<string, un
   return { loggedIn: true, tokenChars: login.token.length, tokenHead: login.token.slice(0, 4), deviceId: login.deviceId, hasHifLeim: !!login.hifLeim, hasShumei: !!login.shumeiDeviceId, timezoneOffset: login.timezoneOffset };
 }
 
+/** What a DeepSeek reply looked like, without any of its data (used when a shape is unexpected). */
+function describeReply(data: any): string {
+  try {
+    if (data == null) return "empty body";
+    if (typeof data !== "object") return `body: ${String(data).slice(0, 80)}`;
+    const code = data.code === undefined ? "?" : String(data.code);
+    const msg = typeof data.msg === "string" && data.msg ? `msg=\u0022${data.msg.slice(0, 120)}\u0022` : "";
+    const d = data.data;
+    const dKeys = d && typeof d === "object" ? Object.keys(d).slice(0, 6).join("|") : String(d);
+    return `code=${code}${msg ? " " + msg : ""} data=${dKeys || "(none)"}`;
+  } catch {
+    return "unreadable body";
+  }
+}
+
 export class DeepSeekError extends Error {
   code: string | number;
   constructor(message: string, code: string | number) { super(message); this.name = "DeepSeekError"; this.code = code; }
@@ -864,10 +879,22 @@ export class DeepSeekConnection {
   }
 
   private async createSession(signal?: AbortSignal): Promise<string> {
-    const data = await this.post("/api/v0/chat_session/create", {}, signal);
-    const s = data?.data?.biz_data?.chat_session;
-    if (!s?.id) throw new DeepSeekError("Could not create a DeepSeek session.", "BAD_SESSION");
-    return s.id;
+    // DeepSeek sometimes answers 200 without a session: a half-created session, a shape change, or
+    // a region/VPN exit. Say what it actually replied and give it one more go before failing.
+    let lastShape = "";
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const data = await this.post("/api/v0/chat_session/create", {}, signal);
+      const s = data?.data?.biz_data?.chat_session ?? data?.data?.chat_session ?? data?.chat_session;
+      if (s?.id) return String(s.id);
+      lastShape = describeReply(data);
+      this.log({ event: "deepseek_session_without_id", attempt, reply: lastShape });
+      if (attempt === 1) await new Promise((r) => setTimeout(r, 400));
+    }
+    throw new DeepSeekError(
+      `DeepSeek accepted the login but would not open a chat session (${lastShape}). ` +
+      "This is almost always a VPN/proxy exit or a region block — turn the VPN off (including a browser VPN extension such as Windscribe) and press Continue. " +
+      "If it still happens, open \u201cKairo: Open DeepSeek log\u201d: the raw reply is recorded there, and a fresh token from the bridge popup (Copy token \u2192 Kairo: Set DeepSeek login) is the next thing to try.",
+      "BAD_SESSION");
   }
 
   /** Uploaded images, so a retried turn reuses the id instead of uploading the same bytes again. */
