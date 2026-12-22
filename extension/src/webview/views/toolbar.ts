@@ -337,7 +337,7 @@ function paintPanel() {
       actions = `<button type="button" data-solved="${esc(a.id)}" style="margin-top:5px;padding:5px 10px;border-radius:7px;border:0;background:#d29922;color:#111;font-weight:600;cursor:pointer">Solved</button>`;
     } else if (a.status === "token") {
       actions = `<div style="display:flex;gap:6px;margin-top:5px">
-        <input data-token="${esc(a.id)}" placeholder="Paste token" value="${esc(tokenDrafts[a.id] || "")}"
+        <input data-token="${esc(a.id)}" placeholder="Paste Copy token (whole JSON is best)" value="${esc(tokenDrafts[a.id] || "")}"
           style="flex:1;min-width:0;padding:5px 7px;border-radius:7px;border:1px solid #333;background:#0d0d0d;color:#eee;font-size:11px">
         <button type="button" data-add="${esc(a.id)}" style="padding:5px 10px;border-radius:7px;border:0;background:#4f8cff;color:#fff;font-weight:600;cursor:pointer">Add</button>
       </div>`;

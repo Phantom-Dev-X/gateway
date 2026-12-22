@@ -1054,7 +1054,9 @@ export class DeepSeekConnection {
     if (!res.ok || (data && data.code)) {
       const msg = String((data && data.msg) || text.slice(0, 200));
       if (/authorization/i.test(msg) || res.status === 401) {
-        throw new DeepSeekError('DeepSeek login expired for this account (its token was rejected). Repair: tap "Link Chrome profiles" \u2192 "Start linking" \u2014 it re-reads fresh logins in place (takes seconds) \u2014 or paste a fresh token from the bridge popup. Then press Continue; nothing is lost.', "AUTH");
+        // One sentence: callers add their own repair line, and a triple-instruction message is what
+        // left the panel saying the same thing three times.
+        throw new DeepSeekError('DeepSeek rejected this account\u2019s login (the token is no longer valid).', "AUTH");
       }
       throw new DeepSeekError(`DeepSeek refused ${path}: ${msg}`, res.status);
     }

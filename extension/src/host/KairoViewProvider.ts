@@ -607,38 +607,90 @@ export class KairoViewProvider implements vscode.WebviewViewProvider {
     this.dsPostAccounts();
   }
 
+  /**
+   * Repair one profile's login in place.
+   *
+   * Accepts the bridge's whole Copy-token JSON or a bare token. A token alone is not a login: the
+   * request also carries that profile's x-device-id, and DeepSeek ties the two together, so pasting
+   * a token from a profile whose device id differs made a perfectly good token look rejected. The
+   * details in the JSON are used when they are there, then the old ones, then none.
+   */
   async dsAddToken(accountId: string, rawToken: string): Promise<void> {
-    const token = String(rawToken || "").trim();
-    if (!accountId || !token) return;
+    const text = String(rawToken || "").trim();
+    if (!accountId || !text) return;
     const info = deepseekAccounts.get(accountId);
     const label = info?.label || accountId;
-    try {
-      // Keep the profile's device/hif-leim fingerprint; only the token is replaced.
-      const prev = deepseekAccounts.conn(accountId).currentLogin();
-      const login = {
-        token,
-        deviceId: prev?.deviceId || "",
-        hifLeim: prev?.hifLeim || "",
-        shumeiDeviceId: prev?.shumeiDeviceId || "",
-        timezoneOffset: prev?.timezoneOffset,
-      };
+    let parsed: any = {};
+    if (text.startsWith("{")) { try { parsed = JSON.parse(text); } catch { parsed = {}; } }
+    const token = (() => {
+      if (typeof parsed.token === "string") return parsed.token;
+      if (typeof parsed.userToken === "string") return parsed.userToken;
+      if (typeof parsed.store?.userToken === "string") return parsed.store.userToken;
+      return text.startsWith("{") ? "" : text;
+    })().trim();
+    if (!token) {
+      this.post({ type: "notice", caption: "No token in that", text: "That looks like JSON without a token in it. Use the bridge popup's Copy token button and paste the whole value." });
+      return;
+    }
+    const prev = deepseekAccounts.conn(accountId).currentLogin();
+    const pastedDevice = String(parsed.deviceId ?? parsed.xDeviceId ?? "");
+    const base = {
+      token,
+      deviceId: pastedDevice || prev?.deviceId || "",
+      hifLeim: String(parsed.hifLeim ?? parsed.xHifLeim ?? "") || prev?.hifLeim || "",
+      shumeiDeviceId: String(parsed.shumeiDeviceId ?? "") || prev?.shumeiDeviceId || "",
+      timezoneOffset: typeof parsed.timezoneOffset === "number" ? parsed.timezoneOffset : prev?.timezoneOffset,
+    };
+    // The same token can be tried with a different device fingerprint: a token pasted from another
+    // Chrome profile is bound to THAT profile's device id, and sending the old one is what gets it
+    // rejected on a token that is perfectly alive.
+    const attempts = [base];
+    if (base.deviceId) attempts.push({ ...base, deviceId: "" });
+    if (pastedDevice && prev?.deviceId && pastedDevice !== prev.deviceId) attempts.push({ ...base, deviceId: prev.deviceId });
+    let accepted: typeof base | null = null;
+    let lastError = "";
+    for (const attempt of attempts) {
       const probe = new DeepSeekConnection();
-      probe.setLogin(login);
-      const verdict = await probe.checkLogin();
-      probe.dispose();
-      if (!verdict.ok) {
-        this.post({ type: "notice", caption: "Token not accepted",
-          text: `That token did not work for “${label}”: ${verdict.error || "rejected"}. Log in to chat.deepseek.com in that profile, copy a fresh token from the Kairo bridge popup, and paste it again.` });
-        this.dsPostAccounts();
-        return;
+      try {
+        probe.setLogin(attempt);
+        const verdict = await probe.checkLogin();
+        if (verdict.ok) { accepted = attempt; break; }
+        lastError = String(verdict.error || "rejected");
+      } catch (err: any) {
+        lastError = String(err?.message || err);
+      } finally {
+        try { probe.dispose(); } catch { /* */ }
       }
-      deepseekAccounts.conn(accountId).setLogin(login);
-      deepseekRotator.unblock(accountId);
-      this.post({ type: "notice", caption: "Token accepted",
-        text: `“${label}” is logged in again and back in the queue.` });
+    }
+    if (!accepted) {
+      this.post({
+        type: "notice",
+        caption: "Token not accepted",
+        text: `DeepSeek rejected that token for “${label}”${attempts.length > 1 ? " (tried it with and without the profile's device id)" : ""}: ${lastError.slice(0, 240)} ` +
+          "One of these will work: leave that Chrome profile open on chat.deepseek.com so its bridge posts a fresh login by itself (it does this every few seconds), or use Link Chrome profiles → Start linking for that profile, which re-reads the login in place.",
+      });
+      this.dsPostAccounts();
+      return;
+    }
+    try {
+      // A repaired login can belong to a DIFFERENT DeepSeek account (that is usually why the old
+      // token died). Move the row to that account instead of keeping an id that no longer matches
+      // its contents, and keep the profile's label and directory.
+      const newId = deepSeekAccountId(accepted);
+      if (newId !== accountId) {
+        deepseekAccounts.upsert(accepted, { label });
+        deepseekAccounts.relabel(newId, label);
+        if (info?.profilePath) deepseekAccounts.setProfile(newId, info.profilePath);
+        deepseekAccounts.replaceByLabel(label, newId); // drop the row whose id was the old login
+        deepseekRotator.unblock(newId);
+        if (deepseekConnection.accountId === accountId) deepseekConnection.accountId = newId;
+      } else {
+        deepseekAccounts.conn(accountId).setLogin(accepted);
+        deepseekRotator.unblock(accountId);
+      }
+      this.post({ type: "notice", caption: "Token accepted", text: `“${label}” is logged in again and back in the queue.` });
     } catch (err: any) {
-      this.post({ type: "notice", caption: "Token check failed",
-        text: `Could not verify that token for “${label}”: ${String(err?.message || err).slice(0, 200)}` });
+      this.post({ type: "notice", caption: "Token saved, but not applied", text: `The token passed its check but Kairo could not apply it to “${label}”: ${String(err?.message || err).slice(0, 200)}` });
     }
     this.dsPostAccounts();
   }
