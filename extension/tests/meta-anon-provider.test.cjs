@@ -731,3 +731,65 @@ test('an anonymous reply of that shape finishes the turn instead of failing it',
   assert.equal(r.tool_calls.length, 0);
   assert.equal(seen.deltas.join(""), r.content);
 });
+
+/* ---------------- long turns go as a file, short turns stay as text ---------------- */
+
+test('a long first turn goes as a file with a short JSON pointer, carrying the full prompt', async () => {
+  const { toFileSend, META_FILE_POINTER, META_FILE_THRESHOLD } = load(
+    `export { toFileSend, META_FILE_POINTER, META_FILE_THRESHOLD } from "./src/gateway/providers/meta-chat-provider";`,
+  );
+  // Unit: threshold behaviour.
+  const small = toFileSend("hello", []);
+  assert.equal(small.text, "hello", "short turns stay as text");
+  assert.equal(small.files.length, 0);
+  const big = "x".repeat(META_FILE_THRESHOLD + 1);
+  const large = toFileSend(big, []);
+  assert.equal(large.text, META_FILE_POINTER, "long turns send only the pointer as text");
+  assert.ok(large.text.length < 500, "the pointer itself is tiny, so the filter lets it through");
+  assert.equal(large.files.length, 1);
+  assert.equal(large.files[0].name, "kairo-instructions.md");
+  assert.equal(large.files[0].mime, "text/markdown");
+  assert.equal(large.files[0].bytes.toString("utf8"), big, "the file carries the full prompt, nothing compacted");
+  assert.equal(large.fullLength, big.length);
+
+  // Integration: a real provider turn over the threshold uploads the file.
+  const ok = '{"status":"complete","answer":"done"}';
+  const p = providerWith([[ok]]);
+  const longUser = "please do this: " + "y".repeat(9000);
+  const { done } = await call(p, { messages: [{ role: "user", content: longUser }] });
+  const r = await done;
+  assert.equal(r.content, "done");
+  const sent = made[0].seen[0];
+  assert.ok(sent.files && sent.files.length >= 1, "the long turn was sent with a file");
+  const instructions = sent.files.find((f) => f.name === "kairo-instructions.md");
+  assert.ok(instructions, "the instructions file is among the attachments");
+  assert.match(instructions.bytes.toString("utf8"), /please do this/, "the file carries the user's request");
+  assert.match(made[0].prompts[0], /output JSON only/, "the message text is the short pointer asking for JSON");
+  assert.ok(made[0].prompts[0].length < 500, "the text message itself is short");
+});
+
+test('a short first turn stays as text with no file, so nothing changes for small sends', async () => {
+  const ok = '{"status":"complete","answer":"hi"}';
+  const p = providerWith([[ok]]);
+  const { done } = await call(p, { messages: [{ role: "user", content: "hello" }] });
+  await done;
+  const sent = made[0].seen[0];
+  assert.equal("files" in sent, false, "no files key at all for a short text-only turn");
+  assert.match(made[0].prompts[0], /hello/, "the request travels as text");
+});
+
+test('a long turn with a picture sends the instructions file AND the picture', async () => {
+  const ok = '{"status":"complete","answer":"seen"}';
+  const p = providerWith([[ok]]);
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001", "hex");
+  const longUser = "look at this: " + "z".repeat(9000);
+  const { done } = await call(p, {
+    messages: [{ role: "user", content: longUser }],
+    gateway_images: [{ name: "red.png", mime: "image/png", bytes: png }],
+  });
+  await done;
+  const sent = made[0].seen[0];
+  assert.ok(sent.files.length >= 2, "instructions file plus picture");
+  assert.ok(sent.files.some((f) => f.name === "kairo-instructions.md"), "instructions file present");
+  assert.ok(sent.files.some((f) => f.name === "red.png" && f.bytes.equals(png)), "picture present and intact");
+});

@@ -1,8 +1,7 @@
 import { buildDeltaPrompt, toolNameMap } from "../deepseek";
 import { parseDeepSeekActionReply } from "../deepseek-reply";
 import { createHash } from "crypto";
-import { TOOL_GROUPS } from "../../tools/groups";
-import { anonLog, anonToolsNote, compactAnonTools, closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
+import { anonLog, closeTruncatedJson, isCutOffJson, metaModeFor, repairJsonText, type MetaAnonClient, type MetaAnonReply, type MetaFileInput } from "../meta-anon";
 import type { ModelBackend } from "../../shared/models";
 import type { ChatCallbacks, ChatRequestBody, ChatResult, CompleteResult, ModelProvider } from "./types";
 
@@ -56,6 +55,44 @@ const DELTA_NOTE =
 
 /** How many times one reply may be completed before the turn is declared broken. */
 const MAX_CONTINUATIONS = 3;
+
+/**
+ * meta.ai refuses a single text message much past ~8 900 characters (measured: 8 890 always
+ * passed, 17 781 did not) — rephrasing the same 14 k prompt did not help, but uploading it as a
+ * file did, and the model read the file and answered in JSON. So a long turn goes as a file
+ * attachment with a short pointer message, and a short turn stays as plain text (no upload cost).
+ * The file carries the FULL prompt — system instructions, request and every tool schema — so
+ * nothing is compacted and the model keeps its full intelligence.
+ */
+export const META_FILE_THRESHOLD = 8_000;
+export const META_FILE_NAME = "kairo-instructions.md";
+export const META_FILE_POINTER =
+  "Please read the attached file. It contains my coding assistant's instructions, my request, " +
+  "and the list of actions you can use. Follow the instructions in the file. " +
+  "Please ensure you output JSON only, in the format described in the file.";
+
+/** True for the instructions file (as opposed to an image attachment). */
+export function isInstructionsFile(f: MetaFileInput): boolean {
+  return f.name === META_FILE_NAME || f.mime === "text/markdown" || f.mime === "text/plain";
+}
+
+/**
+ * Split a turn into what goes on the wire: short turns as text, long turns as a file + pointer.
+ * `extra` (images) always ride along. Returns the message text, the files to send, and the full
+ * prompt length (for error reporting — the pointer length would be a lie).
+ */
+export function toFileSend(
+  prompt: string,
+  extra: MetaFileInput[] = [],
+): { text: string; files: MetaFileInput[]; fullLength: number } {
+  if (prompt.length <= META_FILE_THRESHOLD) return { text: prompt, files: extra, fullLength: prompt.length };
+  const instructions: MetaFileInput = {
+    bytes: Buffer.from(prompt, "utf8"),
+    name: META_FILE_NAME,
+    mime: "text/markdown",
+  };
+  return { text: META_FILE_POINTER, files: [instructions, ...extra], fullLength: prompt.length };
+}
 
 interface ChatState {
   client: MetaAnonClient;
@@ -201,10 +238,13 @@ export class MetaChatProvider implements ModelProvider {
     };
     // meta.ai's spam filter rejects perfectly normal turns now and then (the model never sees them).
     // One silent retry after a moment clears most of them — the same text, so nothing is lost.
+    // When the turn went as a file, the size that matters for the error message is the file's
+    // length, not the short pointer's — so measure the instructions file when there is one.
     let lastRefusal = "";
     let lastPromptChars = 0;
     const ask = async (prompt: string, conversationId: string | null, files?: MetaFileInput[]): Promise<string> => {
-      lastPromptChars = prompt.length;
+      const instructions = (files || []).find(isInstructionsFile);
+      lastPromptChars = instructions ? instructions.bytes.length : prompt.length;
       try {
         return await runAsk(prompt, conversationId, files);
       } catch (err: any) {
@@ -216,38 +256,30 @@ export class MetaChatProvider implements ModelProvider {
       }
     };
 
-      // meta.ai refuses an anonymous message much past ~16 k characters, and the tool list is most of it.
-      // The anonymous turn therefore carries a schema budget: the tools a coding turn needs, with prose
-      // trimmed, and every other tool named in one line so it stays callable.
-      const packed = this.config.backend === "meta_anon" ? compactAnonTools(tools as any[]) : null;
-      const sendTools = packed ? (packed.tools as any) : tools;
-      // Everything demoted is inside a group listed by load_tools, so nothing needs guessing.
-      const groupedNames = Object.values(TOOL_GROUPS).flatMap((g) => g.names);
-      const toolsTail = packed ? anonToolsNote(packed.demoted, groupedNames) : "";
-      if (packed) {
-        try {
-          anonLog("anon_prompt_sizes", {
-            ok: true, stage: "ask",
-            detail: `${buildPrompt(messages, tools as any).length} chars with full tools, ` +
-              `${buildPrompt(messages, sendTools).length + toolsTail.length} chars for the anonymous turn ` +
-              `(${sendTools.length} schemas, ${packed.demoted.length} tools named only)`,
-          });
-        } catch { /* measuring must never break a turn */ }
-      }
+    // Full tools for every Meta backend: the long turn goes as a file (see toFileSend), so the
+    // schemas no longer need compacting to fit a text ceiling — the model keeps every description.
+    const sendTools = tools;
     try {
       // ---- the turn itself: full prompt for a new conversation, delta when it continues ----
-      let prompt: string;
+      let fullPrompt: string;
       let nextSentUpTo: number;
       if (fresh) {
-        prompt = buildPrompt(messages, sendTools) + toolsTail + FILE_NOTE + META_NOTE;
+        fullPrompt = buildPrompt(messages, sendTools) + FILE_NOTE + META_NOTE;
         nextSentUpTo = messages.length;
       } else {
-        prompt = withDeltaNote(messages.slice(st.sentUpTo), sendTools);
+        fullPrompt = withDeltaNote(messages.slice(st.sentUpTo), sendTools);
         nextSentUpTo = messages.length;
       }
 
       const sending = unsent();
-      let reply = await ask(prompt, fresh ? null : st.conversationId, sending);
+      const wire = toFileSend(fullPrompt, sending);
+      try {
+        anonLog("meta_send", {
+          ok: true, stage: "ask",
+          detail: `${wire.fullLength} chars · ${wire.files.some(isInstructionsFile) ? "file + pointer" : "text"} · ${sending.length} image(s)`,
+        });
+      } catch { /* measuring must never break a turn */ }
+      let reply = await ask(wire.text, fresh ? null : st.conversationId, wire.files.length ? wire.files : sending);
       // Meta accepted the turn, so these images are now in the conversation: never send them again.
       markSent(sending);
       let parsed = attempt(reply);
@@ -307,7 +339,8 @@ export class MetaChatProvider implements ModelProvider {
         // asked about an image that is no longer in front of it.
         st.sentImages.clear();
         const rebuildImages = unsent();
-        reply = await ask(buildPrompt(messages, sendTools) + toolsTail + FILE_NOTE + META_NOTE, null, rebuildImages);
+        const rebuildWire = toFileSend(buildPrompt(messages, sendTools) + FILE_NOTE + META_NOTE, rebuildImages);
+        reply = await ask(rebuildWire.text, null, rebuildWire.files.length ? rebuildWire.files : rebuildImages);
         markSent(rebuildImages);
         nextSentUpTo = messages.length;
         parsed = attempt(reply);

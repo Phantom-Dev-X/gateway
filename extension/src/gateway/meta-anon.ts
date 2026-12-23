@@ -499,9 +499,15 @@ export class AnonMetaChat implements MetaAnonClient {
     }
     // Kept in memory only, and only so a refusal can be bisected against the exact text that was
     // refused. It is never written to the diagnostic log or sent anywhere but meta.ai.
-    lastPromptText = prompt.slice(0, 400_000);
+    // A long turn goes as a file + short pointer: the text to keep for bisecting is the file's
+    // content, not the pointer — otherwise the bisect would only ever see the pointer.
+    const instructionsFile = (opts.files || []).find(
+      (f) => f.name === "kairo-instructions.md" || f.mime === "text/markdown" || f.mime === "text/plain",
+    );
+    const fullText = instructionsFile ? instructionsFile.bytes.toString("utf8") : prompt;
+    lastPromptText = fullText.slice(0, 400_000);
     let raw: any;
-    const size = `${prompt.length} chars · ${opts.files?.length || 0} file(s) · ${opts.conversationId ? "reply" : "first"} message · ${opts.mode || "default"}`;
+    const size = `${fullText.length} chars · ${opts.files?.length || 0} file(s) · ${opts.conversationId ? "reply" : "first"} message · ${opts.mode || "default"}`;
     try {
       raw = await chat.complete(prompt, options);
     } catch (err: any) {
@@ -509,7 +515,7 @@ export class AnonMetaChat implements MetaAnonClient {
       const raw = String(err?.message || err || "").slice(0, 400);
       // The size belongs in the line: it is the one thing that differs between the probe ("OK") and a real turn.
       anonLog("anon_failed", { ok: false, stage: "ask", code: anonFailureKind(raw), detail: `${size} · ${raw}` });
-      throw new Error(explainAnonError(err, prompt.length));
+      throw new Error(explainAnonError(err, fullText.length));
     }
     const text = typeof raw === "string" ? raw : JSON.stringify(raw);
     this.lastRaw = text;
